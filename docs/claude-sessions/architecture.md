@@ -485,7 +485,7 @@ Not a migration of existing data: a new plugin. All of it is v1 (owner decisions
 3. **Import wave.** C6, C7 (marker, ids, ledger), C9 against fakes for DSH services, then one live check.
 4. **Tree wave.** C10 (graph, tree preview, restore as a separate later call) and C8 (project rules and the three gates) against fakes, then a live check with synthetic parent and child transcripts.
 5. **Surface wave.** C11, C12, changelog, root README row.
-6. **Independent security review passes**, one per package or group as scheduled in [plan.md](plan.md) section 9 (Q6: each runs inside DSH on a capable model at its highest effort, by explicit owner approval for these passes only, recorded as a substitute for the highest-tier pass), then the review loop, before the owner's publication decision.
+6. **Independent security review passes**, one per package or group as scheduled in [plan.md](plan.md) section 9 (the Q6 approval covers the specification security pass only; whether package-level passes use the same route is a separate owner decision, asked at WP-00 of the plan, with the same route recommended and confirmed then), then the review loop, before the owner's publication decision.
 
 Rollback: uninstall the bundle; imported Sessions and restored teammates remain normal DSH Sessions and can be deleted from DSH; the ledger is a hint and can be deleted. The wave plan is [plan.md](plan.md); it elaborates this section and changes no design decision.
 
@@ -521,7 +521,7 @@ The repository has no decisions folder yet; these are drafted for `docs/claude-s
 | Q3 | Hook emulation | Decided 2026-12-19: emulate the blocking hooks in v1 (the recommendation was v2). | C8 is v1: restrict-only project rules plus three generic, opt-in gates (a stop gate on a measured amount of change, a cost-justification gate on delegation briefs, a model-policy gate on review delegations), native listeners driven by plugin config; no hook command is ever executed (DR-14). |
 | Q4 | Desktop registry | Decided 2026-12-19: transcripts only, as recommended. | No registry is read; part of the link graph stays unresolved and is reported (V11). |
 | Q5 | Tools without an equivalent | Decided 2026-12-19: disable and explain, as recommended. | Desktop-only tools (archive, stop, set model, usage and similar) stay unsupported with an explanation in the continued session's notice. |
-| Q6 | Independent security pass | Decided 2026-12-19: a security review pass run inside DSH on a capable model at its highest effort may substitute for the highest-tier pass, by explicit owner approval for this pass only. | The review step of section 12 is recorded as a substitute, not as the highest-tier pass. |
+| Q6 | Independent security pass | Decided 2026-12-19: the specification security pass may run inside DSH on a capable model at its highest effort as a substitute for the highest-tier pass, by explicit owner approval for that pass only. | That pass is recorded as a substitute, not as the highest-tier pass. Package-level security passes are a separate owner decision, asked at WP-00 of the plan (recommended: the same route, confirmed then). |
 
 ### Pending
 

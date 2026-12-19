@@ -78,7 +78,7 @@ Listed once here and once with effects and costs in architecture.md section 14.
 | Q3 | Hook emulation | Decided 2026-12-19: three opt-in blocking gates and restrict-only project rules in v1 |
 | Q4 | Desktop registry | Decided 2026-12-19: transcripts only |
 | Q5 | Tools without an equivalent | Decided 2026-12-19: disable and explain |
-| Q6 | Independent security pass | Decided 2026-12-19: run inside DSH at the highest effort, recorded as a substitute |
+| Q6 | Independent security pass | Decided 2026-12-19 for the specification pass only: run inside DSH at the highest effort, recorded as a substitute. Package-level passes: a separate owner decision asked at WP-00 of the plan (recommended: same route) |
 | OD-1 | Allowed roots for the mapped working directory | Owner decision pending; default: empty, explicit user choice per import |
 | OD-2 | Secret masking at import | Owner decision pending; default: `mask` |
 | OD-3 | Images and reasoning blocks | Owner decision pending; default: both off |
