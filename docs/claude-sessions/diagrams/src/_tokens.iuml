@@ -1,0 +1,45 @@
+' Colour tokens for this plugin's diagrams: fills, strokes, ink, accent, page, muted text and the warning mark.
+' Render with -DDARK=1 for the dark set. Colours live only in this file.
+!ifdef DARK
+' color.web.dark.bg: page behind the diagram
+!$bg        = "#121417"
+' color.web.dark.soft: packages, partitions, boxes
+!$container = "#1A1D21"
+' color.diagram.dark.fill: elements
+!$fill      = "#1E2227"
+' color.diagram.dark.fill2: headers, emphasis
+!$fill2     = "#1F2A44"
+' color.diagram.dark.fill3: notes
+!$fill3     = "#3A3020"
+' color.diagram.dark.stroke: borders and lines
+!$stroke    = "#6B7685"
+' color.diagram.dark.ink: text
+!$ink       = "#ECEEF1"
+' color.web.dark.muted: labels, stereotypes
+!$muted     = "#A0A7B1"
+' color.diagram.dark.accent: start, end, key borders
+!$accent    = "#7AA2FF"
+' color.web.dark.warn-mark: trust boundaries
+!$boundary  = "#F5B83D"
+!else
+!$bg        = "#FFFFFF"
+' color.web.light.card
+!$container = "#F8FAFC"
+' color.diagram.light.fill
+!$fill      = "#F5F7FA"
+' color.diagram.light.fill2
+!$fill2     = "#EAF1FE"
+' color.diagram.light.fill3
+!$fill3     = "#FDF3E1"
+' color.diagram.light.stroke
+!$stroke    = "#8794A3"
+' color.diagram.light.ink
+!$ink       = "#16191D"
+' color.web.light.muted
+!$muted     = "#556070"
+' color.diagram.light.accent
+!$accent    = "#2F6FED"
+' color.web.light.warn-mark
+!$boundary  = "#B45309"
+!endif
+!$font = "Helvetica"

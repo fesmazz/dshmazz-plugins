@@ -1,0 +1,73 @@
+@startuml claude-sessions-waves-surface
+!include _style.iuml
+title Claude Sessions: work packages, waves 4 to 8
+
+' Arrows point from a package to the package that needs it. The first box holds packages of earlier waves; arrows that repeat a longer path are omitted.
+package "Earlier waves" {
+  [WP-05 DSH fakes] as P05
+  [WP-06 Config] as P06
+  [WP-14 Budget, title,\nwiring] as P14
+  [WP-21 Results,\nnotes] as P21
+  [WP-22 Paths and\ninstructions] as P22
+  [WP-24 Agents, skills,\nloadPack] as P24
+  [WP-25 Links report] as P25
+  [WP-26 Hook text] as P26
+}
+package "W4 Import" {
+  [WP-30 Marker, ids,\nvalidateSeed] as P30
+  [WP-31 Seed] as P31
+  [WP-32 Import flow] as P32
+  [WP-33 Delivery] as P33
+}
+package "W5 Surface and v1 release" {
+  [WP-40 Service, gate,\nlist, preview] as P40
+  [WP-41 Import tool,\napproval] as P41
+  [WP-42 Command,\nguide, copy] as P42
+  [WP-43 Packaging] as P43
+  [WP-44 Acceptance\nsweep] as P44
+  [WP-45 Live check,\nrelease candidate] as P45
+}
+package "W6 to W8 (each needs an owner go-ahead)" {
+  [WP-50 Restrict-only\nrules] as P50
+  [WP-60 Links\nprovider] as P60
+  [WP-61 Restore, read] as P61
+  [WP-70 Cost and model\ngates] as P70
+  [WP-71 Stop gate] as P71
+}
+
+P05 --> P30
+P05 -[hidden]down-> P06
+P06 -[hidden]down-> P14
+P14 -[hidden]down-> P21
+P21 -[hidden]down-> P22
+P22 -[hidden]down-> P24
+P24 -[hidden]down-> P25
+P25 -[hidden]down-> P26
+P30 --> P31
+P21 --> P31
+P26 --> P31
+P31 --> P32
+P22 --> P32
+P31 --> P33
+P24 --> P33
+
+P06 --> P40
+P14 --> P40
+P24 --> P40
+P25 --> P40
+P40 --> P41
+P32 --> P41
+P41 --> P42
+P33 --> P42
+P42 --> P43
+P42 --> P44
+P43 --> P45
+P44 --> P45
+
+P45 --> P50
+P33 --> P50
+P45 --> P60
+P60 --> P61
+P45 --> P70
+P70 --> P71
+@enduml

@@ -1,0 +1,30 @@
+@startuml claude-sessions-import-sequence
+!include _style.iuml
+title Import and continue one session
+
+actor "User" as U
+participant "C11 Tool or command" as T
+participant "C1 Store and reader" as R
+participant "C2/C5 Reconstruct and normalize" as N
+participant "C6 Session import" as I
+participant "sessionPersistence" as SP
+participant "workspaceRegistry" as WR
+
+U -> T : list / select a transcript
+T -> R : list (head and tail probe only)
+R --> T : candidates (title, cwd, last activity)
+U -> T : import(transcriptId)
+T -> R : scan(file) : node table
+R --> T : tree index (no message bodies)
+T -> N : active chain, bounded
+N -> R : read lines by offset
+N --> T : NormalizedSession
+T --> U : preview (counts, dropped tools, cwd map)
+U -> T : confirm
+T -> I : seed(model, localCwd)
+I -> I : build events, check pairing, validate
+I -> SP : create, append, flush, close
+I -> WR : create(cwd), attachSession(id)
+I --> T : DSH session id
+T --> U : open the new session
+@enduml

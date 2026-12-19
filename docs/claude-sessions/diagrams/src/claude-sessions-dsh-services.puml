@@ -1,0 +1,36 @@
+@startuml claude-sessions-dsh-services
+!include _style.iuml
+title DSH services each component uses
+left to right direction
+
+package "Plugin components" {
+  [C6 Session import] as C6
+  [C3 Skill provider] as C3
+  [C9 Instruction delivery] as C9
+  [C11 Tools and command] as C11
+  [C8 Hook policy\n(v1.1, v2)] as C8
+  [C10 Linked sessions (v2)] as C10
+}
+package "DSH services via ctx" <<external>> {
+  interface "sessionPersistence" as SP
+  interface "workspaceRegistry" as WR
+  interface "sessions.prepare" as SPR
+  interface "sessionProjectionCache\n(optional)" as PC
+  interface "attachments" as AT
+  interface "systemPrompt" as SYS
+  interface "skills" as SK
+  interface "tools and commands\n(register, get, guard, events)" as TC
+  interface "subagents (v2)" as SUB
+}
+
+C6 --> SP
+C6 --> WR
+C6 --> SPR
+C6 --> PC
+C6 --> AT
+C9 --> SYS
+C3 --> SK
+C11 --> TC
+C8 --> TC
+C10 --> SUB
+@enduml

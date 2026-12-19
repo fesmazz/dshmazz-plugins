@@ -1,0 +1,14 @@
+@startuml claude-sessions-hooks-mapping
+!include _style.iuml
+title Claude hook events and the DSH points used
+component "PreToolUse" as A
+component "PostToolUse" as B
+component "Stop" as C
+component "tools/pre-execute + guard" as D
+component "tools/post-execute" as E
+component "agent/turn-stopping" as F
+A --> D : v1.1 project rules, v2 gates (deny or ask only)
+B --> E : v2 stop-gate counting
+C --> F : not emulated
+note right of F : steer forces another step; needs a loop guard
+@enduml

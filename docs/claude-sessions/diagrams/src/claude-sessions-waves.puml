@@ -1,0 +1,48 @@
+@startuml claude-sessions-waves
+!include _style.iuml
+title Claude Sessions: work packages, waves 1 to 3
+
+' Arrows point from a package to the package that needs it. WP-01 (needed by every package), WP-05, WP-06 and WP-08 (shown in the next chart or not needed here) are omitted, and so are arrows that repeat a longer path.
+package "W1 Contracts" {
+  [WP-02 Model, fence,\nResult, codes] as P02
+  [WP-03 Format, paths,\ntext] as P03
+  [WP-04 Synthetic\ngenerator] as P04
+  [WP-07 Redaction,\nimage checks] as P07
+}
+package "W2 Pipeline" {
+  [WP-10 Rooted\nread seam] as P10
+  [WP-11 Store and\nreader] as P11
+  [WP-12 Chain\nselection] as P12
+  [WP-13 Normalizer] as P13
+  [WP-14 Budget, title,\nwiring] as P14
+}
+package "W3 Policies and reports" {
+  [WP-20 Tool map] as P20
+  [WP-21 Results,\nnotes] as P21
+  [WP-22 Paths and\ninstructions] as P22
+  [WP-23 Settings\nrules] as P23
+  [WP-24 Agents, skills,\nloadPack] as P24
+  [WP-25 Links report] as P25
+  [WP-26 Hook text] as P26
+}
+
+P02 --> P03
+P03 --> P04
+P02 --> P07
+P04 --> P10
+P10 --> P11
+P03 --> P12
+P11 --> P13
+P12 --> P13
+P13 --> P14
+P07 --> P14
+P02 --> P20
+P20 --> P21
+P07 --> P21
+P10 --> P22
+P22 --> P23
+P20 --> P23
+P23 --> P24
+P13 --> P25
+P02 --> P26
+@enduml
