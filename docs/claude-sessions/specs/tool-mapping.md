@@ -10,7 +10,7 @@
 | Standards | None. Claude Code tool schemas are undocumented for this purpose; every alias list below is `Verify` until the key census in 8.2 has run on real data. |
 
 Source tags: **VF** verified facts record; **D-S**, **D-A** the DSH facts digests; **Arch** [architecture.md](../architecture.md). `Verify` marks an unconfirmed fact.
-Owner decision pending: **Q5** (tools without an equivalent). The spec follows the recommendation (disable and explain) and keeps the alternative cheap (section 7).
+Decided on 2026-12-19: **Q5** (tools without an equivalent are disabled and explained, not stubbed); the alternatives stay cheap (section 7).
 
 ## 1. Purpose
 
@@ -23,7 +23,7 @@ the active context:
 - how a **result** is shown, whatever its parts.
 
 It deliberately does **not**: execute, replay or schedule anything (a call in a transcript is history only, never run); decide placement of events in the Session (session-import
-does); read files; resolve linked sessions (linked-sessions does); change DSH tool policy (hooks-policy does).
+does); read files; resolve linked sessions (linked-sessions does; it supplies `ctx.linked`); change DSH tool policy (hooks-policy does).
 
 ### 1.1 Invariants
 
@@ -38,7 +38,7 @@ does); read files; resolve linked sessions (linked-sessions does); change DSH to
 All types are plain JSON-clean data. **The signatures below are the contract**: they replace the Arch 4.3 row (`mapCall(name, input) -> {name, arguments} or {note}`, `unavailable(tools) -> text`), which the architecture follows; the older shapes are not supported.
 
 ```text
-mapCall(use: ToolUse, ctx: { tsMs: int|null, config: ToolMapConfig }) -> CallMapping
+mapCall(use: ToolUse, ctx: { tsMs: int|null, config: ToolMapConfig, linked: Map<string,string>|null }) -> CallMapping     // linked: local id -> teammate name for the children confirmed at import (linked-sessions 5.3); null when none
   CallMapping = { kind: "call", dsh: string, arguments: object, dropped: string[], coerced: string[], drift: boolean, resultShape: "same"|"differs" }
               | { kind: "note", disposition: "note"|"unsupported"|"unknown", family: string, text: string, hint: string|null }
 
@@ -100,7 +100,7 @@ Calls per VF inventory. "Alias keys" are tried in order; the first key whose val
 | `ToolSearch` (0.9k) | unsupported | none | DSH has no tool search; all tools are listed | n/a | all |
 | `Monitor` (1.1k) | unsupported | none | hint: `bash` with `run_in_background` plus `job_output` with `wait` | n/a | all |
 | `PushNotification` (1) | unsupported | none | | n/a | all |
-| `SendMessage` (8.1k), `mcp__ccd_session_mgmt__send_message` (0.5k) | note | none in v1 | rendered by [linked-sessions.md](linked-sessions.md) 5 | n/a | all |
+| `SendMessage` (8.1k), `mcp__ccd_session_mgmt__send_message` (0.5k) | map when `to` is a `local_<hex>` id present in `ctx.linked`; otherwise note (`family: linked-session`, hint: "no restored teammate for that id"; a short teammate name in `to` is always a note) | `send_message` | `agent` ← `linked[to]` (`to` ← to, recipient); `message` ← message, content, text (all three can occur, first non-empty string wins) | differs (DSH delivers asynchronously; the answer arrives later as a notice) | summary and every other key |
 | `SubagentHandback` (0.5k) | note | none | the handed-back report is rendered as quoted text (3.7) | n/a | all |
 | `mcp__ccd_turn__wrap_up` (2.2k) | note | none | rendered as assistant text (3.7) | n/a | all |
 
@@ -122,10 +122,13 @@ Keys not named above are dropped, never forwarded: DSH tool schemas are the cont
 |---|---|---|---|
 | `^mcp__ccd_turn__update_plan$` | as table (`todo_write`) | plan | |
 | `^mcp__ccd_turn__wrap_up$` | note | end-of-turn | |
-| `^mcp__ccd_session__(start_session\|hand_off_to_session\|spawn_task)$` | note | linked-session | "Linked sessions are not live here. See the linked-session notes, if any." |
+| `^mcp__ccd_session__(start_session\|hand_off_to_session)$` | map | linked-session | `subagent`: `description` ← title, name, description (else first 40 chars of the prompt); `prompt` ← prompt, message, task, instructions; `cwd` ← cwd (`Verify` LS-V7: input keys; result differs: the recorded result names a desktop session, DSH's returns `started subagent <name>`) |
+| `^mcp__ccd_session__spawn_task$` | note | linked-session | "Linked sessions are restored as teammates; see the linked-session lines, if any." |
 | `^mcp__ccd_session__mark_chapter$` | note | chapter | |
-| `^mcp__ccd_session_mgmt__(list_sessions\|get_session\|list_events\|search_session_transcripts)$` | note | linked-session | as above |
-| `^mcp__ccd_session_mgmt__(archive_session\|stop_session\|set_session_model\|get_usage)$` | unsupported | desktop-host | none |
+| `^mcp__ccd_session_mgmt__(list_sessions\|get_session)$` | map | linked-session | `claude_sessions_links` with `{}` (history only; the recorded desktop result is kept; result differs) |
+| `^mcp__ccd_session_mgmt__list_events$` | map | linked-session | `claude_sessions_links_read`: `linkedId` ← session_id, sessionId, id; `before` ← before_uuid, before; `limit` |
+| `^mcp__ccd_session_mgmt__search_session_transcripts$` | map | linked-session | `claude_sessions_links_read`: `query` ← query, q; `linkedId` ← session_id when present |
+| `^mcp__ccd_session_mgmt__(archive_session\|stop_session\|set_session_model\|get_usage)$` | unsupported | desktop-host | none: these desktop-only operations are explained, not stubbed (Q5, decided) |
 | token `artifact` or `artifacts` | unsupported | artifacts | none |
 | token `browser`, `chrome` or `computer` | unsupported | browser-or-computer-use | none |
 | token `ios` or `simulator` | unsupported | ios-simulator | none |
@@ -231,11 +234,11 @@ Tools that exist here under another name or with other arguments:
 Rules: sorted by call count descending then name; at most `noticeMaxLines` lines, then `and {n} more`; `reason` is the family label text (copy deck, [ui.md](ui.md) 8);
 a tool whose DSH target is not in `available` appears in the first list with reason "the DSH tool {dsh} is not enabled here". The text never contains transcript content except tool names.
 
-## 7. Alternatives kept cheap (Q5, Owner decision pending)
+## 7. Alternatives kept cheap (Q5, decided: disable and explain)
 
 | Option | Cost | Risk | Switch |
 |---|---|---|---|
-| **Disable and explain (recommended, specified here)** | Low | The model cannot repeat old browser, artifact or monitor work. | default |
+| **Disable and explain (decided, specified here)** | Low | The model cannot repeat old browser, artifact or monitor work. | default |
 | Stubs that answer with a fixed "unavailable" result | Medium: a registered tool per Claude tool, a policy against fake results | The model keeps calling dead tools; looks like capability that is not there | would add a `stubs` list to the table; the disposition values already allow it (`stub`), no code uses it in v1 |
 | Later DSH equivalent (a monitor, an artifact store) | Depends on DSH | none | change a row from `unsupported` to `map`; the key census and schema test apply unchanged |
 
@@ -245,7 +248,7 @@ a tool whose DSH target is not in `available` appears in the first list with rea
 
 | File | Content |
 |---|---|
-| `test/toolmap.test.js` | One golden case per table row: input, expected `CallMapping`; empty-string `new_string` kept; alias precedence; dropped and coerced lists |
+| `test/toolmap.test.js` | One golden case per table row (including `SendMessage` with and without `ctx.linked`, `start_session`, `list_events`, `search_session_transcripts`): input, expected `CallMapping`; empty-string `new_string` kept; alias precedence; dropped and coerced lists |
 | `test/toolmap-drift.test.js` | Every alias key of every row (Edit `old_text`, Write `file_text`/`file_content`/`path`, Bash `timeout`/`timeout_ms`, `Agent` and `Task`); lowercase DSH names; names `*_placeholder` become `unknown` |
 | `test/toolmap-schema.test.js` | The live-schema check of 3.8 (a), (b), (c) |
 | `test/toolmap-results.test.js` | Every row of section 4 (string, null, text, image within and over limit, tool_reference, document, unknown part, error, truncated with and without sidecar) |

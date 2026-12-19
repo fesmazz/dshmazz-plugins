@@ -8,10 +8,10 @@ package "L5 Surface" {
 }
 package "L4 DSH adapters" {
   [C6 Session import] as C6
-  [C7 Marker and ids] as C7
+  [C7 Marker, ids\nand ledger] as C7
   [C9 Instruction delivery] as C9
-  [C8 Hook policy\n(v1.1, v2)] as C8
-  [C10 Linked sessions\n(v2)] as C10
+  [C8 Hook policy\nand gates] as C8
+  [C10 Linked sessions] as C10
 }
 package "L3 Policies" {
   [C3 Instructions and\nsettings loader] as C3

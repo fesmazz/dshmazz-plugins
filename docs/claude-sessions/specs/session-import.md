@@ -10,7 +10,7 @@
 | Standards | DSH Session format version 4 (D-S 2). Nothing else. |
 
 Source tags: **VF** verified facts; **D-S**, **D-A** the DSH facts digests; **Arch** [architecture.md](../architecture.md); **DSH:file:line** read in the installed tree (`node_modules/@deepseek-ai/`, 0.2.2-rc.5) for this spec.
-Owner decisions pending: **Q2** (write-back to the transcript: this spec never writes; the continuation record is text for the user). `Verify` markers are prefixed `SI-V`.
+Decided on 2026-12-19: Q1 (the orchestrator and its linked sessions are in v1), Q2 (never write into the Claude store; the plugin keeps a continuation ledger outside it, section 4.6), Q3, Q4, Q5. `Verify` markers are prefixed `SI-V`.
 
 ## 1. Purpose
 
@@ -25,8 +25,9 @@ Out of scope: reading transcripts and choosing the active chain (P2a); the user 
 ```text
 // continuation.js (C7), pure
 sessionIdFor(transcriptId: string, n: int = 1) -> string      // "claude-<uuid>" for n = 1, "claude-<uuid>-<n>" for n >= 2
-markerOf(model, {importedAtMs, rules}) -> Marker               // { v:1, transcript, importedAtMs, schema, mode, entries, dropped, bytes, stable, rules: "on"|"off" }; no cwd (the working directory lives only in the Session header)
+markerOf(model, {importedAtMs, rules}) -> Marker               // { v:1, transcript, importedAtMs, schema, mode, entries, dropped, bytes, stable, rules: "on"|"off", role: "root"|"child" }; no cwd (the working directory lives only in the Session header)
 markerLine(marker) -> string                                   // "claude-sessions-marker: {json}", one line
+readLinked(text) -> { [localId]: string }                        // the confirmed child list written in the seed notice; {} when absent or invalid
 readSkillNames(text) -> string[]                              // the previewed skill names written in the seed notice (5.1 item 6); [] when absent or invalid
 readMarker(text) -> Marker | undefined                         // strict; only reads the first matching line; validates fields; a missing `rules` reads as "on"
 
@@ -36,10 +37,17 @@ validateSeed(events, header) -> { ok: true } | { ok: false, code: "invalid-input
 
 // import.js (C6), effectful, services from ctx
 importSession(ctx, services, request, { signal }) -> Result       // called only by service.import (ui.md 6) inside its gate; never a second caller
-  request  = { ref: { folderKey, transcriptId }, cwd?: string, reimport?: boolean, rules?: "on"|"off", previewKey: string }
+  request  = { ref: { folderKey, transcriptId }, cwd?: string, reimport?: boolean, rules?: "on"|"off", children?: string[], map?: { [localId]: uuid }, cwds?: { [localId]: path }, previewKey: string }
   Result   = { ok: true, value: { sessionId, workspacePath, title, counts, warnings[], continuation: string, alreadyImported: boolean, verified: boolean } }
            | { ok: false, code, message, sessionId?: string }
   `alreadyImported: true` is a successful, informational result (nothing written); `verified` is false when the existing Session's marker could not be read back
+
+// ledger.js (C7, pure) and ledger-fs.js (C7, the only effectful file module besides store-fs.js)
+ledgerPathFor(config, env) -> Result<path>                       // default <DSH data root>/claude-sessions/ledger.json; rejected inside the store, the user Claude folder or any repository
+parseLedger(text, { maxEntries }) -> { entries, discarded: int }  // closed schema, per-entry validation, dedupe by session id
+ledgerEntryOf(marker, sessionId) -> LedgerEntry                   // { transcript, session, importedAtMs, role, root, counts:{entries,dropped,bytes}, rules }
+verifyEntry(entry, { stat, readMarker }) -> "ok"|"gone"|"mismatch"|"unverified"
+// ledger-fs.js: readLedger(path) / writeLedgerAtomic(path, text) / setAside(path); no other function, no other path
 
 // deliver.js (C9)
 noticeText(model, info) -> string                              // the seed notice (section 5.1)
@@ -151,12 +159,38 @@ G  C11: lock(transcriptId); scan; selectChain; reserve(charge)          nothing 
 6  persistence.create(header, {signal}) -> handle.append(events) -> flush -> close    in one batch (precedent)
 7  projectionCache?.coldSnapshot(header, 0, events)             fail-soft; a failure is a warning, not an error
 8  workspaces.create(cwd); workspace.attachSession(id)          attach-failed is reported with the id
+8b ledger.record(entry): fail-soft (4.6); a failure is the warning ledger-write-failed, never an import error
 9  C11 finally: release reservation, lock and listener; return Result (with the continuation text, section 8)
 ```
 
 If step 6 fails after `create`, call `handle.close()` best effort and return `persist-failed` with the id: persistence offers no removal (importer comment, DSH `importer.ts:~531`), so the orphan has to be deleted by the user
 in DSH. `Verify` SI-V10: resolves Arch V8 as "no removal API found"; a repeated import then sees the orphan through `stat` and answers `alreadyImported` with `verified: false` if the marker cannot be read.
 Validation precedes `create` precisely so that this case is limited to storage failure. The AbortSignal is checked before step 6; after `create` the write completes.
+
+### 4.5 Tree import and restore admission
+
+A tree import is one confirmation over a named list (linked-sessions 5): the root plus `children`. Admission rules, all in the C11 gate:
+
+1. **Preview** scans the root and each candidate child in turn (a scan keeps only the node table of one transcript at a time and, after `selectChain`, only the small list of selected offsets), then takes **one reservation for the whole tree** (the sum of the per-transcript charges) before any line of any transcript is read for normalization, and releases it when the preview returns. The preview key covers the root key, the sorted child keys (each: folder key, transcript id, size, mtime, mapped cwd), the skill names and the options.
+2. **Tree cap.** The sum of selected line bytes over the list must not exceed `links.maxTreeBytes` (default 128 MiB) and the list at most `links.maxChildren` children; otherwise `too-large` before anything is written.
+3. **Import** of the root runs as in 4.3 and writes the confirmed list into the notice (5.1 item 8). It does not read or write any child transcript's Session.
+4. **Restore** (linked-sessions 5.4) enters the gate once per call: the locks of every child in the call and **one reservation for the whole call** (the sum of the children's charges, taken before the first child's first line is read) are held until the last child's `startActivation` has returned, then released in one `finally`. Each child still gets its own re-scan, key comparison, `toSeed` and validation, sequentially. Two restore calls for one child give `busy` for the second; a call over the remaining budget gives `busy`, over the whole budget `too-large`; a child that fails does not release the call's reservation early.
+5. A child seed has its own header cwd (the child's mapped directory), its own marker (`role: "child"`, `rules`, transcript id of the child) and its own notice; it never contains the root's text. The child Session is written by DSH's subagent manager from the seed (`prepareContinuable`), not through `sessionPersistence`; the plugin therefore has no orphan to clean up on failure, and "already imported" for a child is the existence of its teammate name (`list_agents`).
+
+### 4.6 The continuation ledger (Q2: never write into the Claude store)
+
+The plugin never writes into the Claude store or the user Claude folder (read seam, no write API). The record that a transcript was continued in DSH is kept **outside** it, in one plugin-owned JSON file, the **ledger**. Owner: C7 (`continuation.js`, with `ledger.js` pure and `ledger-fs.js` effectful). **The Session log (id and marker) stays the source of truth; the ledger is derived, rebuildable and only a hint.**
+
+- **File.** `<DSH data root>/claude-sessions/ledger.json`, default `ledger.path` empty. The data root is the profile's DSH data directory (`$DSH_HOME`; there is no per-plugin data API, D-A 7: `Verify` SI-V16, threat model TV9). The resolved path must lie outside the Claude store, the user Claude folder and every repository (no ancestor directory contains `.git`); the check runs at config load and again before every write, by `realpath` of the directory. A configured `ledger.path` that fails is rejected with `ledger-path-refused` and the ledger is off for that run (imports still work, they are just not recorded).
+- **Content (closed schema, no transcript content).** `{ v: 1, updatedAtMs, entries: [ { transcript: <uuid>, session: <DSH Session id>, importedAtMs, role: "root"|"child", root: <uuid>|null, counts: {entries, dropped, bytes}, rules: "on"|"off" } ] }`. No title, text, path, cwd, rule text or permission. A child entry's `session` is the id DSH gave the teammate Session.
+- **Module.** `ledger-fs.js` is **the only module besides `store-fs.js` that imports `node:fs`** under `src/` (the static check of the threat model lists exactly these two). It exports three functions (`readLedger`, `writeLedgerAtomic`, `setAside`), writes only inside its fixed directory (`ledger.json`, `ledger.json.<n>.tmp`, `ledger.json.corrupt`), and has no code path to any other path. The reader spec does not own it.
+- **Write (at import end).** After step 8 of 4.3 (and after `startActivation` returns for a child), `ledger.record(entry)` runs under an in-process mutex (all ledger writes, rebuild included, are serialized; one writer): read and repair the file, replace the entry with the same `session`, append, drop the oldest entries beyond `ledger.maxEntries` (by `importedAtMs`), then `writeLedgerAtomic`: the directory is created mode 0700 if missing (its parent, the data root, must exist), a temp file is opened with `O_EXCL | O_WRONLY` mode 0600, written, `fsync`ed, closed and renamed over `ledger.json`. A crash leaves the old file or the new one, never a torn one. A failure of any step is the warning `ledger-write-failed`: the import is **not** failed (the Session exists, the marker is the truth).
+- **Read and repair.** `readLedger` does `lstat` first and refuses a symlink or a non-regular file; the file must be owned by the DSH user and have no group or world bits, else it is refused (`ledger-untrusted`) and set aside; a size over `ledger.maxBytes` is corrupt. `parseLedger` validates every entry against the closed schema (uuid regex, Session id charset `[A-Za-z0-9_-]{1,64}`, safe integers, `role`, `rules`), drops what does not validate, deduplicates by `session`, and counts the discards (`ledger-discarded`). Entries shown to the user are verified against the Session: `persistence.stat(session)` for each row on the page (at most `ui.listLimit`), and, when the marker can be read back (`SI-V9`), the marker must name the same transcript id; a missing Session is `gone` (dropped from the view and from the next write), a different transcript id is `mismatch` (ignored and counted, `ledger-mismatch`), no readable marker is `unverified` (shown as such).
+- **Corrupt file.** Invalid JSON, wrong `v`, oversize or untrusted: the file is renamed to `ledger.json.corrupt` (one copy, overwritten next time), the in-memory ledger is empty, the warning `ledger-corrupt` appears in list and preview with the hint "run rebuild", and nothing else changes (imports use `stat`, not the ledger).
+- **Never an authority (AC-45).** `importSession` and the gate never read the ledger. The ledger feeds only the list view ("continued in DSH") and the preview's `existingSessions[]`, each claim verified as above; no source, cwd, rule, policy or approval ever comes from it. "Already imported" stays decided by the store-wide id guard of 4.2.
+- **Rebuild.** `rebuildLedger(services, {signal})` (command `rebuild`, list option `rebuild`): list the DSH Sessions through `persistence.list()` headers (cap 20,000 headers), keep those whose id starts with `claude-` or whose header says `origin: 'subagent'`, read the first 16 events of each candidate for the plugin's notice, validate the marker (and `claude-sessions-linked` for roots), and build the entries from the **markers only**; then replace the file atomically. A Session without a readable marker is skipped and counted. Deleting the file and rebuilding yields the same entries as before (AC-46); no transcript is opened. `Verify` SI-V9 (the read API) decides whether rebuild can read markers; without it rebuild lists only `claude-` Sessions with `unverified` entries.
+- **Size bound.** At most `ledger.maxEntries` (default 5,000, about 1.5 MB) and at most `ledger.maxBytes` (default 4 MiB) when read.
+- **Disabled.** `ledger.enabled: false` writes nothing and the list view falls back to `stat` per row.
 
 ### 4.4 Size and memory bounds
 
@@ -183,8 +217,9 @@ One `user/message` per import, English, at most `import.seedNoticeMaxBytes`. Req
 4. The rules (same text as `rulesText()`, 6.2).
 5. Tool lists from `unavailable()` and `toolNotes()` (tool-mapping 6) and the `lastPlan` lines when present.
 6. When `skills.expose` is `imported`: the previewed skill names, in one machine-readable line `claude-sessions-skills: ["name", ...]` (JSON array on one line, at most 128 names, each matching `^[a-z0-9][a-z0-9-]{0,63}$`) placed right after the marker line, and one sentence saying that only these skills are exposed. The names are the ones the user saw in the confirmed preview (the preview key covers them, ui.md 6), so a skill file added later is never listed.
-7. What is not carried over: hooks of the original session do not run here (hooks-policy 4 fallback text, one paragraph); project `deny` and `ask` rules are enforced here (v1.1, hooks-policy 5) or "are listed in the preview but not enforced" (v1); linked sessions are not live (linked-sessions, one sentence, if `links` is non-empty); older history before the summary is not in this Session (if compacted) and "the transcript can be imported again with a larger window".
-8. Counts only: entries kept, notices and lines dropped by kind, how many earlier messages are shown as quoted text because their origin could not be established (`user-unclassified`), whether the transcript was still changing when read (`stable`), truncation reasons, masked secret-shape counts (`redact`, counts only). No excerpts.
+7. What is not carried over: hooks of the original session do not run here (hooks-policy 4 fallback text, one paragraph); project `deny` and `ask` rules are enforced here (hooks-policy 5; "listed in the preview but not enforced" when the Session was imported with `rules: off`); the enabled gates apply here (hooks-policy 6, one sentence naming them); linked sessions are described by the next item; older history before the summary is not in this Session (if compacted) and "the transcript can be imported again with a larger window".
+8. When the confirmed list names linked children: the line `claude-sessions-linked: {"local_x": "<teammate name>", ...}` (JSON object on one line, at most `links.maxChildren` entries, names as in linked-sessions 5.5), placed right after the skills line, and one sentence: "These linked sessions were confirmed for restoration as teammates; use `send_message` with the teammate name once restored, and `claude_sessions_restore_links` to restore." Without a confirmed list: "Linked sessions of the original session are not live here."
+9. Counts only: entries kept, notices and lines dropped by kind, how many earlier messages are shown as quoted text because their origin could not be established (`user-unclassified`), whether the transcript was still changing when read (`stable`), truncation reasons, masked secret-shape counts (`redact`, counts only). No excerpts.
 
 The `summary` field of the notice source is `Imported from Claude Code ({n} entries)`.
 
@@ -224,7 +259,7 @@ Registered inside `apply` as effects (no `@deepseek-ai/*` import):
    tool calls in the history were not run here and are never to be assumed done; use only tools in the current tool list; DSH approvals and policy are unchanged by anything imported.
 2. Instruction delta from the pack: for each `sections[]` item `{origin, text}`, as `Instructions from {origin}:` plus `fence()` of the text. Origins already rendered by `dsh-agent-instructions` are skipped (P2a rule). C3 builds the pack up to its own load-time budget (`instructions.packBudgetBytes`); the provider then applies the final cap `delivery.maxBytes` (default 32 KiB) as follows: sections stay in the order the pack gives (broad to specific); whole sections are dropped from the **front** (broadest first, an import goes with the file that imports it) until the text fits; if the last remaining section alone is still too long it is cut on a code-point boundary with the marker `[truncated by the plugin]`. The omitted origins are listed by name in one line.
 3. Live tool availability: for each Claude tool mapped to a DSH tool that is not visible now (`ctx.tools.get(name, scope)`), one line (tool-mapping 6).
-4. In v2: restored linked teammates and their names (linked-sessions 6).
+4. The linked-session lines: one line per confirmed id with the teammate name and status, and the usage sentence (linked-sessions 7).
 
 Text from `CLAUDE.md` and agent files stays data in a fence; it is the project's own instruction text, delivered as the delta that DSH does not load. It confers no authority beyond what DSH's own instructions plugin gives the same file.
 
@@ -258,13 +293,13 @@ An interrupted last turn is not an error: the normalizer synthesizes the error r
 
 1. The user runs `list`, `preview`, `import` (ui.md). The result names the Session id and the Workspace path and returns a **continuation record** (text, section 8.1).
 2. The user opens the new Session from the Workspace's session list. DSH resumes it (`resolveAgent` then `agents.resume`, D-S 5). `agent/created` runs the listener (6.1).
-3. The first prompt is a normal DSH turn. Model, approvals, tool set and instructions are those of the DSH profile; nothing is inherited from Claude Code settings except the restrict-only items of [hooks-policy.md](hooks-policy.md) (v1.1+).
+3. The first prompt is a normal DSH turn. Model, approvals, tool set and instructions are those of the DSH profile; nothing is inherited from Claude Code settings except the restrict-only items of [hooks-policy.md](hooks-policy.md) and the gates the DSH owner enabled there.
 4. The plugin never starts the agent and never injects into an idle agent (`agent.inject` does not wake it, D-S 4).
 
 ### 8.1 Continuation record (Q2)
 
 A short text the user may paste into a project note; the plugin writes it nowhere: "Continued Claude Code session {first 8 chars of uuid} in DSH Session {sessionId} on {date}. Transcript {bytes} bytes, last activity {lastAt}; {entries} entries imported ({mode}); {dropped} dropped;
-transcript {stable|still changing when read}." Contains no title or text. **Owner decision pending Q2**: write-back stays "never"; the alternative (a marker written into the transcript) needs a write path and a threat-model change (Arch 14).
+transcript {stable|still changing when read}." Contains no title or text. Q2 (owner selected write-back, clarification pending): write-back stays "never" in this design; the alternative (a marker written into the transcript) needs a write path and a threat-model change (Arch 14).
 
 ## 9. State ownership
 
@@ -278,7 +313,8 @@ transcript {stable|still changing when read}." Contains no title or text. **Owne
 | Workspace membership | DSH `workspaceRegistry` | C6 `create`, `attachSession` | chat-import does the same | none |
 | Import lock, global admission budget, preview cache | C11 (`service.js`, in memory, ui.md 6) | `service.import` acquires and releases in one `finally` (4.3); C6 never holds them | `dsh-delegation-models/index.js` uses module-level state of the same kind; no budget exists in DSH | none |
 | Title normalization rules | `text.js` `normalizeTitle` (C1, transcript-reader) | session-import calls it, never redefines it | `dsh-session-title/src/normalize.ts:22-61` is DSH's own, not importable | none |
-| Continuation record | none stored | returned as text to the user | the owner's project notes are outside the plugin (Q2) | none |
+| Continuation record (text for the user) | none stored | returned as text to the user | the owner's project notes are outside the plugin | none |
+| Continuation ledger | C7 (`ledger.js`, `ledger-fs.js`): a derived, rebuildable hint; the Session markers are the source of truth | C6 and C10 `record` at import and restore end; list and preview read it, each claim verified; `rebuild` rewrites it | `grep -rn "claude-sessions\|ledger" node_modules/@deepseek-ai/*/src`: no DSH ledger of imported Sessions; no per-plugin data API (D-A 7); `dsh-delegation-models/src/state.js` is a policy-state precedent for a profile-directory JSON file with atomic writes, a different concept | none |
 
 ## 10. Testing
 
@@ -289,12 +325,17 @@ Test file names that carry a threat-model acceptance criterion are fixed by the 
 
 | File | Content |
 |---|---|
-| `test/marker.test.js` (AC-22) | `markerLine`/`readMarker` round trip incl. `rules`; hostile text; a marker in a user prompt, in a tool result, in a late event or from another `source.kind` is ignored; field validation; a missing `rules` reads as "on" |
+| `test/marker.test.js` (AC-22) | `markerLine`/`readMarker` round trip incl. `rules`; hostile text; a marker in a user prompt, in a tool result, in a late event or from another `source.kind` is ignored; field validation; a missing `rules` reads as "on"; `role` is `root` or `child`, a missing `role` reads as `root`; the `claude-sessions-linked` line round trips and is read only from the plugin's notice at its position (names validated, at most `links.maxChildren`) |
 | `test/session-id.test.js` (AC-28) | id format, uuid validation, suffix sequence up to 9, hostile ids (`../x`, long, uppercase, NUL, unicode) refused before any DSH call |
 | `test/seed.test.js` (AC-10, AC-11) | golden event list for a compacted and a whole model; contiguous seq; envelope keys only; only the ten allowlisted event types; header has `cwd` and the standard fields only (no preset, provider or sandbox); transcript lines claiming approval or permission modes never reach events; times non-decreasing; turn and step grouping of 3.3; ids deterministic; end-to-end G24: a model with `user-unclassified` notices yields fenced quoted notices, no `source.kind:'user'` for them, and the preview count |
 | `test/no-replay.test.js` (AC-10, INV-4) | every `tool/call` in the seed is followed by its recorded or synthetic result; no seed event is unanswered; note calls produce none; mapped calls use DSH names only; a fake agent counts executions: zero after import and after a simulated resume; the plugin registers no listener that executes history |
 | `test/seed-valid.test.js` | `validateSeed` accepts all fixtures; rejects each mutation (gap in seq, open turn, orphan result, duplicate call id, `undefined`, `-0`, empty id, wrong role); code `invalid-input` with `rule` |
-| `test/seed-notice.test.js` | golden notice and summary text; the skills line (names only, valid charset, at most 128, absent unless `skills.expose` is `imported`); `</system-reminder>` and fence delimiters escaped; counts only, no excerpts; size cap; hook paragraph sources |
+| `test/import-tree.test.js` | 4.5: preview takes and releases one reservation per scan; the tree cap and `links.maxChildren` give `too-large`; the preview key changes when any child's size, mtime, mapped cwd or the skill names change; the root import writes the confirmed list to the notice and touches no child; a child seed has its own cwd, marker (`role: child`) and notice and none of the root's text; sequential restore admission, `busy` for a repeated child, partial failure |
+| `test/ledger-file.test.js` (AC-44) | the file is created mode 0600 in a 0700 directory with a temp file opened `O_EXCL` and renamed (a crash simulated after the temp write leaves the old file intact and no torn file); a symlink, a FIFO, a foreign owner (stat stub), group or world bits, an oversized or torn file are refused or set aside and rebuilt; the entry cap drops the oldest; one writer: concurrent `record` calls serialize (in-process mutex); a write failure is the warning `ledger-write-failed` and the import still succeeds; `ledger-fs.js` touches no path outside its fixed names |
+| `test/ledger-path.test.js` (AC-44) | the default path is under the DSH data root; a configured path inside the store, the user Claude folder, a directory with a `.git` ancestor, or reached through a symlink is rejected at load and before every write; `ledger.enabled: false` writes nothing; the data root must exist |
+| `test/ledger-hint.test.js` (AC-45) | a forged, stale or corrupt ledger changes no import: `importSession` never reads it (spy: zero reads); entries with a missing Session are `gone`, with another transcript id `mismatch` (ignored and counted), with no readable marker `unverified`; a forged entry cannot make a transcript look imported or not imported to the import path; no cwd, source, rule or approval is taken from it |
+| `test/ledger-rebuild.test.js` (AC-46) | the file holds only the closed schema: a sentinel title, text, path or cwd from the fixtures never appears in it (byte search); deleting it and running rebuild over fake Sessions with markers gives the same entries (sorted, equal) as the recorded ones; Sessions without a marker are skipped and counted; rebuild opens no transcript; the corrupt-file path sets the file aside and rebuild repairs it |
+| `test/seed-notice.test.js` | golden notice and summary text; the `claude-sessions-linked` line (names only, at most `links.maxChildren`, absent without a confirmed list); the skills line (names only, valid charset, at most 128, absent unless `skills.expose` is `imported`); `</system-reminder>` and fence delimiters escaped; counts only, no excerpts; size cap; hook paragraph sources |
 | `test/seed-hostile.test.js` | instruction-like text in summary, tool output, peer message and unclassified notice stays in `form:'recall'/'relay'/'notice'` fences; no event has `source.kind:'user'` unless `authority:'user'`; bidi/NUL in titles |
 | `test/seed-title-pin.test.js` | the pinned title event after the first turn; prefix plus cut through `normalizeTitle` (title rules themselves are tested by the title test of `text.js`); fallback title |
 | `test/no-new-events.test.js` | the set of event types in any seed is a subset of the ten in 3.2 |
@@ -331,16 +372,22 @@ Test file names that carry a threat-model acceptance criterion are fixed by the 
 | 12 | Token estimate within 25% of the provider's count | live check | Verify: SI-V12 |
 | 13 | No-assistant first step and trailing notices are accepted by the loop | live check | Verify: SI-V3 |
 | 14 | Only the previewed skill names are exposed, per agent, only in Sessions with the marker (AC-21, seed and delivery side) | `seed-notice.test.js`, `delivery.test.js` | Pending; Verify: `agent.ctx.skills.register` from plain JS (instructions-and-settings 6) |
-| 15 | The marker is accepted only from the plugin's notice at its position, carries no paths and no cwd (AC-22) | `marker.test.js` | Pending |
-| 16 | The charge, lock and abort listener are held until `close` returns and released on every path; concurrent imports of one id are refused (AC-31) | `import-lock.test.js` | Pending |
-| 17 | The seed uses only allowlisted event types and the standard header fields (AC-11) | `seed.test.js`, `no-new-events.test.js` | Pending |
-| 18 | The `prepare` canary at `apply` detects event-shape drift; a header-version failure at `create` maps to `unsupported-dsh` | `import-failure.test.js` (fake `prepare` and `create` failing) | Verify: SI-V1 (a plain-JS plugin cannot read DSH's format-version constant, so the canary plus the declared DSH range is the probe; whether it detects a header-only version change is unconfirmed) |
+| 15 | The continuation ledger is the only file the plugin writes, it lives outside the Claude store, the user Claude folder and every repository, mode 600, atomic, bounded, closed schema (AC-44) | `ledger-file.test.js`, `ledger-path.test.js` | Pending; Verify: SI-V16 |
+| 16 | The ledger is only a hint verified against the Session marker and never redirects an import (AC-45) | `ledger-hint.test.js` | Pending |
+| 17 | The ledger holds no transcript content and is rebuilt from the markers (AC-46) | `ledger-rebuild.test.js` | Pending |
+| 18 | A tree import is one confirmation over a named list with a total cap; the root import records the list and writes no child; child admission is sequential under the global budget | `import-tree.test.js`, `import-lock.test.js` | Pending |
+| 19 | The marker is accepted only from the plugin's notice at its position, carries no paths and no cwd (AC-22) | `marker.test.js` | Pending |
+| 20 | The charge, lock and abort listener are held until `close` returns and released on every path; concurrent imports of one id are refused (AC-31) | `import-lock.test.js` | Pending |
+| 21 | The seed uses only allowlisted event types and the standard header fields (AC-11) | `seed.test.js`, `no-new-events.test.js` | Pending |
+| 22 | The `prepare` canary at `apply` detects event-shape drift; a header-version failure at `create` maps to `unsupported-dsh` | `import-failure.test.js` (fake `prepare` and `create` failing) | Verify: SI-V1 (a plain-JS plugin cannot read DSH's format-version constant, so the canary plus the declared DSH range is the probe; whether it detects a header-only version change is unconfirmed) |
 
-Marker numbering: `SI-V5` is cleared and retired (the plugin never creates a directory). `SI-V1` is defined in row 18.
+Marker numbering: `SI-V5` is cleared and retired (the plugin never creates a directory). `SI-V1` is defined in the last row of this table. New: `SI-V16` (where the ledger lives under the DSH data root, threat model TV9).
 
 ## 13. Agreements with other specifications
 
 No question is open. Settled:
+
+- Tree import (4.5) and the notice lines `claude-sessions-skills` and `claude-sessions-linked` are written here; the graph, the confirmed list semantics and restore are in linked-sessions.md; the reader provides the reverse index of related transcripts and the per-child `loadPack` (each child's own root).
 
 - The model contract (`Entry.assistant` merge rule, `LinkRef.asserter`, `identity.mode`) is architecture revision 1.1 and later; the notice kinds are `peer-message`, `system-reminder`, `user-unclassified`, `other` (no `hook` or `queued`); notices are user-role events with the plugin's `source.kind`, and only `authority:"user"` entries get `source.kind:'user'`.
 - The `prepare` canary at `apply` plus the declared DSH range is the format-version probe (Arch 4.3); the store-wide id guard is Arch 4.2 step 6.

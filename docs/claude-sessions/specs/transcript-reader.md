@@ -6,12 +6,12 @@
 | Layer | L0 filesystem (architecture 4.1, component C1) |
 | Licence | Repository licence (`dshmazz-plugins`) |
 | Work package | Wave 2 reader wave (architecture 12); the wave plan assigns the number |
-| Depends on | Node built-ins only (`node:fs` and `node:fs/promises` in `store-fs.js` alone, `node:path`, `node:crypto`); [transcript-format.md](transcript-format.md) (`src/format.js`) |
+| Depends on | Node built-ins only (`node:fs` and `node:fs/promises` in `store-fs.js` and, for the ledger only, `ledger-fs.js`; `node:path`, `node:crypto`); [transcript-format.md](transcript-format.md) (`src/format.js`) |
 | Standards | [transcript-format.md](transcript-format.md) |
 
 ## Purpose
 
-C1 owns the read seam `store-fs.js` and is the only code that opens the Claude store. It lists sessions cheaply, scans one transcript once with bounded memory into a node table, reads single
+C1 owns the read seam `store-fs.js` and is the only code that opens the Claude store. It lists sessions cheaply, scans one transcript once with bounded memory into a node table, probes the heads of many transcripts to find the ones related to a linked session (the reverse index), reads single
 lines by offset, and reads the few allowed sidecar files (`custom-title.json` always; `tool-results/*.txt` only when `reader.readSidecars` is on, off by default). It never writes, never spawns, never reads anything outside the allowlist, and never returns an
 absolute path of this machine. It does not choose the active context (C2) or interpret messages (C5).
 
@@ -30,11 +30,15 @@ Store.readLine(ref, node) -> Result<object>                    parses and checks
 Store.readCustomTitle(ref) -> Result<string | null>
 Store.readSidecar(ref, name, { maxBytes? }) -> Result<{ text: string, truncated: boolean }>     `tool-results/<name>.txt` only; `sidecars-off` unless `reader.readSidecars` is true
 Store.stat(ref) -> Result<{ size, mtimeMs }>
+Store.probeHeads(refs, { signal? }) -> Result<HeadProbe[]>            head window only, no full scan; the `scanHead` function that the linked-sessions graph builder injects
+Store.relatedIndex({ folderKeys?, signal? }) -> Result<{ byLocalId: Map<string, RelatedEntry[]>, probed: int, truncated: boolean, notes: string[] }>      the reverse index of 2.5
 
 mapFolderName(path: string) -> string                          pure: path.replace(/[^A-Za-z0-9]/g, "-")   (Verify non-ASCII, 2.2)
 
 Ref        { folderKey: string, transcriptId: string }         both validated; never a path
 Candidate  { id, folderKey, bytes, mtimeMs, createdAtMs|null, lastAtMs|null, title|null, titleSource, cwdRecorded|null, partial: boolean }
+HeadProbe  { ref, firstAtMs|null, cwdRecorded|null, hints: Hint[], partial: boolean }          hints only from the `environment` attachment and the first `queue-operation` (transcript-format 3.5)
+RelatedEntry { ref, localIds: string[], firstAtMs|null, lastAtMs|null, cwdRecorded|null, title|null }      a transcript whose head claims at least one `local_<id>`
 TreeIndex  { ref, size, mtimeMs, headFingerprint, resume: { offset, size, mtimeMs }, stable: boolean,
              nodes: Node[], byUuid: Map<string, number>, boundaries: Map<string, CompactMeta>,
              latest: { customTitle, agentName, lastPrompt, mode, permissionMode, cwd, relocatedCwd },   each: { value, nodeIndex } | null
@@ -44,7 +48,7 @@ Node       { i, offset, length, type, subtype|null, uuid|null, parentUuid|null, 
 flags      bit set: SIDECHAIN, META, COMPACT_SUMMARY, BOUNDARY, HAS_TOOL_USE, HAS_TOOL_RESULT, PEER, OVERSIZE
 ```
 
-Error codes (stable): `store-missing`, `bad-ref`, `ambiguous-id`, `not-found`, `denied`, `file-too-large`, `too-many-nodes`, `scan-timeout`, `aborted`, `stale-index`, `sidecars-off`, `io-error`. Warning notes (never errors): `foreign-owner`, `rescan:<reason>`, `torn-tail`, `outside-sync-window-possible`.
+Warning notes also include `probe-limit` and `related-cap` (a truncated or capped related index). Error codes (stable): `store-missing`, `bad-ref`, `ambiguous-id`, `not-found`, `denied`, `file-too-large`, `too-many-nodes`, `scan-timeout`, `aborted`, `stale-index`, `sidecars-off`, `io-error`. Warning notes (never errors): `foreign-owner`, `rescan:<reason>`, `torn-tail`, `outside-sync-window-possible`.
 
 `TreeIndex.byUuid` and `Node` hold offsets and metadata only; line bodies are never kept (architecture 4.2 step 2).
 
@@ -65,6 +69,8 @@ One table; C12 validates and owns persistence (ui config table), this spec owns 
 | `limits.maxFolders` / `limits.maxCandidates` | int | 500 / 200 | reader | listing only |
 | `limits.maxSidecarBytes` | int | 1 MiB | reader | only with `reader.readSidecars` |
 | `limits.maxLinkHints` | int | 500 | reader | |
+| `limits.maxLinkProbes` | int | 500 (head probes per related-index call, newest files first) | reader | |
+| `limits.linkProbeTimeMs` | int | 30,000 (`Verify` by the scale test) | reader | |
 
 Shared leaf modules built by this component and used by every layer (L0, no dependency upward): `src/paths.js` (credential-name patterns, segment validators, `mapFolderName`) and `src/text.js` (`normalizeTitle`, control and bidi stripping, UTF-8-safe truncation; the title rules are written in context-reconstruction 6). Both files belong to C1's file list (architecture 4.1 is updated to match); C3 imports them.
 
@@ -82,6 +88,7 @@ One owner per stateful concept (state ownership rule, HD-0035). Searches ran on 
 | Transcript bytes | Claude Code and its sync script (outside this plugin) | C1 reads through `store-fs.js` only | see above: none in DSH or siblings | none |
 | `TreeIndex` (nodes, boundaries, latest metadata, hints) | The caller of `scan`; C1 builds it, returns it and keeps no copy | C2 and C5 read it; a resume token is the same object | none (D2 in architecture: derived, disposable) | none |
 | Persisted index or cache | none in v1 (architecture D2) | If added later: C1 writes `<profile dir>/claude-sessions/index/<key>.json`, offsets only, mode 600 | `dsh-delegation-models/src/state.js` is policy state, a different concept | none |
+| Related-transcript index | The caller of `relatedIndex` (the graph builder, linked-sessions); C1 builds it per call and keeps nothing | read-only, bounded, rebuilt per call; no file, no cache | `grep -rliE "claude|transcript" plugins --include=*.js` (no hit); no DSH service indexes foreign transcripts (architecture 8) | none |
 | Store root, switches and limits | Plugin config (C12) | C1 receives them at `createStore` and never writes them | architecture 8 "Plugin config" row | none |
 | Text helpers (`normalizeTitle`, truncation) | `src/text.js` (L0) | called by C1, C5 (context-reconstruction 6), C6 (session-import 3.5) and C11; one definition | one definition for the reader, C5, C6 and C11 | none |
 | Shared path rules (`paths.js`) | C1 (L0) | C1, C3 import it | `paths.js` is in C1's file list; no other module defines credential patterns | none |
@@ -91,7 +98,7 @@ One owner per stateful concept (state ownership rule, HD-0035). Searches ran on 
 
 ### 1. The single read seam `store-fs.js` (INV-2)
 
-`store-fs.js` is the **only** module under `src/` that imports `node:fs` or `node:fs/promises` (threat model INV-2; tests and the fixture generator are outside this check). It is read-only and rooted, and it serves every read of the plugin: the transcript store (this spec), and the user Claude folder and the project files read by C3
+`store-fs.js` is the only module under `src/` that imports `node:fs` or `node:fs/promises` for **reading**; `ledger-fs.js` (C7, session-import 4.6) is the one other importer, allowed for the continuation ledger alone (threat model INV-2 allows exactly these two; tests and the fixture generator are outside the `src/` check). It is read-only and rooted, and it serves every read of the plugin: the transcript store (this spec), and the user Claude folder and the project files read by C3
 ([instructions-and-settings.md](instructions-and-settings.md) 1). There is no second facade. Loaders receive the seam as a parameter and name a root on each call.
 
 - Exports exactly `createSeam({ store, userClaude, toolResults })` returning `{ open, read, close, stat, lstat, fstat, readdir, realpath, registerProject, candidate }`. Every call takes a **root** (`"store"`, `"userClaude"`, or a project handle returned by `registerProject`) and a **relative segment array**, never a path. It never references any `write*`, `append*`, `rename`, `unlink`, `rm`, `mkdir`, `chmod`, `utimes`, `copyFile`, `symlink`, `truncate` or `createWriteStream`; `open` passes only `O_RDONLY | O_NOFOLLOW | O_NONBLOCK`. The plugin creates no directory anywhere in v1 (no `mkdir`).
@@ -152,6 +159,23 @@ The sync script copies the last 30 days, every five minutes, two-way, newer wins
 3. A sidecar (`custom-title.json`) may be older or newer than its transcript, or missing: tolerated.
 4. The file may be replaced between `list` and `scan`: `scan` re-stats; the preview shows `stable: false` if it changes.
 
+#### 2.5 Related transcripts: the reverse index (linked sessions)
+
+The desktop app's linked sessions are separate transcripts. Two forms resolve a `local_<id>` to a transcript (verified facts): the parent's reminder gives local id and uuid (an extraction on the parent's own scan, transcript-format 3.5), and the **child's own head** carries the local id (an `environment` attachment near line 3 and the first `queue-operation` name a `side-session-notes/local_<id>` directory). The second form needs the heads of many transcripts, so C1 provides a bounded, read-only reverse index. The graph that uses it (resolution, `resumed` chains, ambiguity) belongs to linked-sessions; C1 only answers "which transcripts claim this local id".
+
+`Store.probeHeads(refs)`: for each ref, read at most `limits.probeHeadBytes` from the start through the seam; parse only complete lines inside the window (at most 200); take `cwdRecorded` and `firstAtMs` from the first conversation-like line, and `hints` **only** from `attachment` lines of `attachment.type` `environment` and the first `queue-operation` line, with the `side-notes` pattern of transcript-format 3.5 (so a hint can never come from a tool result or a prompt). Nothing else is parsed or kept; a window with no complete line gives `partial: true`.
+
+`Store.relatedIndex({ folderKeys? })`:
+
+1. Folder scope: the folder of the transcript being imported first, then the other folders under `store.dir` (up to `limits.maxFolders`), or exactly `folderKeys` when given. A child may live in a different folder than its parent (another working directory).
+2. Files: regular `<uuid>.jsonl` files as in 2.3, newest `mtimeMs` first across all scoped folders, at most `limits.maxLinkProbes` (`truncated: true` and the note `probe-limit` when more exist).
+3. For each file apply the `probeHeads` logic. A file whose head carries at least one valid id (`^local_[0-9a-f]{6,64}$`) becomes a `RelatedEntry`; for those only, the tail window (`limits.probeTailBytes`) gives `lastAtMs` (fallback `mtimeMs`) and the title as in 2.3.
+4. `byLocalId` maps each id to its entries ordered by `firstAtMs`, then `lastAtMs`, then uuid; more than 16 entries for one id keep the first 16 and add the note `related-cap` (a resumed session repeats its id: observed, 5 ids ambiguous). Two or more entries for one id are evidence of a resumed chain; whether that is ambiguous is the graph builder's decision.
+5. The call honors the `AbortSignal` and `limits.linkProbeTimeMs`: on a time breach it returns what it has with `truncated: true` and the note `probe-limit` (an index is useful when partial; a scan is not).
+6. Cost bound: at most `limits.maxLinkProbes` reads of `limits.probeHeadBytes` (about 32 MB at the defaults) plus the tails of the claiming files. No file is written and no cache is kept (the index is rebuilt per call).
+
+Coverage is partial by nature (verified facts: 9 of 14 links resolved in the probed orchestrator; 5 cannot be resolved from synced transcripts, and only 10 of 171 transcripts carry the child-head form); a missing claim is reported by the graph as unresolved and is never guessed. The index never follows a path found in a hint: the only values taken from a hint are ids, matched by pattern, and a uuid is accepted only if `Store.resolve` finds its file inside `store.dir`.
+
 ### 3. Streaming scan
 
 #### 3.1 Algorithm
@@ -204,12 +228,13 @@ Fakes: an in-memory seam over `Buffer`s; a temp directory for the real-fs path (
 | `test/reader-scan.test.js` | counts, oversize line skipped without growth of heap, bad JSON, blank lines, CRLF, BOM, trailing partial line, duplicate uuid, 100k-deep array line, abort and time budget, `readLine` staleness |
 | `test/reader-stability.test.js` | a stream stub that appends, shrinks or replaces the file mid-scan: `stable: false`, at most `size0` bytes read, torn tail counted; resume equals a full scan of the grown file; shrunk, replaced head and misaligned give `rescan:*` |
 | `test/seam-projects.test.js` | project roots: idempotent registration returns one handle per real path; two Sessions with different roots coexist in one process and neither handle reads the other's files; a root outside its `floor`, `/`, home, the user Claude folder and the store are refused; a dropped handle is re-registered on next use; ancestors are read only up to `floor` |
+| `test/related-index.test.js` | `probeHeads` and `relatedIndex` on generated linked sets (context-reconstruction 9, L01 to L05): a child claims a local id in its head, a resumed pair repeats it, an id with no claimant, a reminder planted in a tool result or prompt of a head window (no hint), hostile ids (`local_../..`, 10,000 distinct ids), `limits.maxLinkProbes` and the time budget truncate with `probe-limit`, abort, per-id cap 16, reads never exceed `limits.probeHeadBytes` plus the tail per claiming file, no file written |
 | `test/hostile-store.test.js` | mode 0666 file refused; foreign owner warns (stat stub); symlink to a synthetic credential-named file, symlink loop, FIFO (open must not hang: 1 s timeout), device-like and directory named `x.jsonl`, hard-linked file, symlink as the store folder |
-| `test/store-readonly.test.js` | static: `store-fs.js` export list and forbidden identifiers, and that it is the only `src/` module importing `node:fs`; runtime: an instrumented `fs` records every open flag and call during list, scan, readLine and a full import: only read-only; no `mkdir` anywhere |
+| `test/store-readonly.test.js` | static: `store-fs.js` export list and forbidden identifiers, and that exactly `store-fs.js` and `ledger-fs.js` are the `src/` modules importing `node:fs` and that `ledger-fs.js` touches only the ledger path; runtime: an instrumented `fs` records every open flag and call during list, scan, readLine and a full import: only read-only; no `mkdir` anywhere |
 | `test/allowlist.test.js` | traversal (`..`, absolute, encoded, NUL, backslash), credential-named segments, symlink out of a root, wrong id forms, the roots `store`, `userClaude`, `project` and the `candidate` handle (no `open`), `project` outside `floor`, the `settings*.json` exception only on `userClaude` and `project`, `tool-results/*.txt` untouched while `reader.readSidecars` is `false` (instrumented fs) |
 | `test/hostile-reader.test.js` | line of cap+1 bytes, line without newline over the cap, 100k distinct `type` values, `type: "__proto__"`, giant `uuid`, deep JSON, empty file, file of only newlines, binary garbage, abort mid-scan |
 | `test/fuzz-lines.test.js` | a seeded mutation fuzz over generated transcripts (and, once C3 exists, instruction files) through scan, selection and normalization: never a crash, hang, leaked sentinel or untyped error; fixed seeds, fixed iteration count, run under a heap limit |
-| `test/cache.test.js` | AC-32 in v1: no index or cache file exists; list, scan and import under a temp profile and data directory create no file there (instrumented fs and a before/after directory listing); nothing is written anywhere except by DSH's own Session store (the test double of `sessionPersistence`); if a cache is added later this test is extended with the mode, location and tamper cases of the threat model |
+| `test/cache.test.js` | AC-32 in v1: the reader writes nothing and keeps no index or cache; list, scan, related-index and import under a temp profile and data directory create no file there other than the continuation ledger (the one permitted exception, owned by C7 and `ledger-fs.js`, session-import 4.6: instrumented fs and a before/after directory listing allow exactly that path), nothing under the Claude store or a repository, and nothing else is written except by DSH's own Session store (the test double of `sessionPersistence`); if a cache is added later this test is extended with the mode, location and tamper cases of the threat model |
 | `test/no-spawn.test.js` | static: no `child_process`, `worker_threads`, `cluster`, `node:vm`, `eval`, `new Function` or non-literal `import()`/`require()` in `src/`; negative control on a fixture |
 | `node test/scale.js` (manual) | generates a 450 MB synthetic file (`make-transcript.js --bytes 450M`), scans it with `--max-old-space-size=512`, prints peak RSS, heap peak and time; records the figures for the `Verify` limits |
 
@@ -225,7 +250,7 @@ Fakes: an in-memory seam over `Buffer`s; a temp directory for the real-fs path (
 
 | # | Criterion | Proven by | Status |
 |---|---|---|---|
-| 1 | `store-fs.js` is the only `src/` module that imports `node:fs`/`node:fs/promises` (C1 and C3 included); it exposes only the listed read functions; no write flag is ever passed; no directory is created (INV-2, INV-3, AC-07) | `test/store-readonly.test.js` | Pending |
+| 1 | Only `store-fs.js` (all reads, C1 and C3 included) and `ledger-fs.js` (the ledger only) import `node:fs`/`node:fs/promises` in `src/`; it exposes only the listed read functions; no write flag is ever passed; no directory is created (INV-2, INV-3, AC-07) | `test/store-readonly.test.js` | Pending |
 | 2 | Any ref or path with traversal, absolute form, credential-like name, or a symlink pointing out of a root is refused with `denied` or `bad-ref`; only allowlisted names are opened; `tool-results/*.txt` is untouched while `reader.readSidecars` is `false` (AC-05) | `test/allowlist.test.js` | Pending |
 | 3 | A file with a 6 MiB line scans without heap growth beyond `limits.lineCapBytes` × 3 and counts the line as `oversize`; every cap breach is a typed code (AC-04) | `test/reader-scan.test.js`, `test/hostile-reader.test.js` | Pending |
 | 4 | Scanning a 450 MB synthetic file peaks below the stated memory bound and within `limits.scanTimeMs` | `node test/scale.js` | Verify (figures not yet measured) |
@@ -239,6 +264,7 @@ Fakes: an in-memory seam over `Buffer`s; a temp directory for the real-fs path (
 | 12 | `custom-title.json` (one key, `customTitle`, observed in one orchestrator session) is read; the `tool-results` pointer shape stays unmeasured | `test/store-list.test.js`; pointer shape: sanitized probe (transcript-format 6, row 12) | Pending; pointer shape Verify |
 | 13 | The seam serves `store`, `userClaude` and `project` roots and the stat-only `candidate` handle; a read of any other root, of a credential-named file, of a hard-linked, FIFO or device file, and of a world-writable transcript is refused (AC-01, AC-02); a foreign owner warns | `test/allowlist.test.js`, `test/hostile-store.test.js` | Pending |
 | 14 | A seeded mutation fuzz over generated transcripts never crashes, hangs, leaks a sentinel or returns an untyped error (AC-36) | `test/fuzz-lines.test.js` | Pending |
-| 15 | v1 writes no index or cache: a scan, a list and an import create no file under the profile or data directory, and nothing outside DSH's own Session store is written (AC-32) | `test/cache.test.js` | Pending |
+| 15 | The reader itself never writes and v1 keeps no index or cache: a scan, a list and an import create no file under the profile or data directory except the continuation ledger (C7, `ledger-fs.js`), and nothing under the Claude store or a repository, and nothing else outside DSH's own Session store is written (AC-32) | `test/cache.test.js` | Pending |
 | 16 | The seam holds several project roots at once (a map keyed by real path): registration is idempotent, the import and the delivery provider both register through `loadPack`, and one Session's handle cannot read another's root | `test/seam-projects.test.js` | Pending |
-| 17 | Folder keys are never converted back to a path and refs are pattern-checked (AC-27); proven by the AC-26/27 row of [instructions-and-settings.md](instructions-and-settings.md), which owns that test | see that row | Pending |
+| 17 | The related index finds transcripts that claim a `local_<id>` in their head by head probe only, orders resumed chains, is bounded by `limits.maxLinkProbes`, `limits.linkProbeTimeMs` and a per-id cap, never reads beyond the head (and the tail of claimants), takes ids only from the injected line classes of the head and never a path, and writes nothing | `test/related-index.test.js` | Pending |
+| 18 | Folder keys are never converted back to a path and refs are pattern-checked (AC-27); proven by the AC-26/27 row of [instructions-and-settings.md](instructions-and-settings.md), which owns that test | see that row | Pending |

@@ -28,8 +28,7 @@ Status: Draft. [Docs index](../README.md) · [Architecture](../architecture.md) 
 - `<uuid>` is lower-case hex in the 8-4-4-4-12 form (the plugin accepts that pattern only).
 - A synced copy may have a renamed folder prefix (VF: prefix rename), so the folder name is a locator, not evidence of the original path.
   Evidence of the original working directory is the `cwd` recorded inside lines (observed in one orchestrator session: key `cwd` on `user`, `assistant`, `attachment` and `system` lines) and the `relocated` line (1.3).
-- v1 reads only `<uuid>.jsonl`, `custom-title.json` and `tool-results/*.txt`. `subagents/` is listed (counts) but not parsed; it belongs to v2
-  linked sessions.
+- v1 reads `<uuid>.jsonl` (the root session and each restored linked session, every one as its own transcript), `custom-title.json` and, only when enabled, `tool-results/*.txt`. `subagents/` holds Claude Code's own Agent-tool subagent transcripts: it is listed (counts) but not parsed; the desktop app's linked sessions are separate top-level transcripts, not these files.
 
 ### 1.2 Lines
 
@@ -216,7 +215,7 @@ Fixed, anchored patterns (reader 3.3):
 - a `side-session-notes` path segment followed by a `local_<id>` directory name (observed form; the path itself is never stored, only the id);
 - the lines `continued-in` (`continuedInSessionId`) and `derived-from` (`sessions`): uuids of other Claude sessions (observed key names; the element shape of `sessions` is `Verify`). These are whole line types, not text patterns.
 
-Hints become `LinkRef` values (`via: "reminder" | "side-notes" | "continued-in" | "derived-from"`; `asserter` as in the architecture) in the model. The plugin never follows a hint to a file in v1. Test: `link-hints.test.js`, including a hint text placed inside a `tool_result` that must create no `LinkRef`.
+Hints become `LinkRef` values (`via: "reminder" | "side-notes" | "continued-in" | "derived-from"`; `asserter` as in the architecture) in the model. The reader never follows a hint itself: the graph builder (linked-sessions) resolves ids through the reader's related index (transcript-reader 2.5), which takes only ids from a hint, matched by pattern, never a path. Test: `link-hints.test.js`, including a hint text placed inside a `tool_result` that must create no `LinkRef`.
 
 ### 3.6 Hostile input
 

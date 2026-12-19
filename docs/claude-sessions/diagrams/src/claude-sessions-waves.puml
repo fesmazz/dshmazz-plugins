@@ -11,18 +11,18 @@ package "W1 Contracts" {
 }
 package "W2 Pipeline" {
   [WP-10 Rooted\nread seam] as P10
-  [WP-11 Store and\nreader] as P11
+  [WP-11 Store, reader,\nrelated index] as P11
   [WP-12 Chain\nselection] as P12
   [WP-13 Normalizer] as P13
   [WP-14 Budget, title,\nwiring] as P14
 }
-package "W3 Policies and reports" {
+package "W3 Policies and graph" {
   [WP-20 Tool map] as P20
   [WP-21 Results,\nnotes] as P21
   [WP-22 Paths and\ninstructions] as P22
   [WP-23 Settings\nrules] as P23
   [WP-24 Agents, skills,\nloadPack] as P24
-  [WP-25 Links report] as P25
+  [WP-25 Link graph,\nreport] as P25
   [WP-26 Hook text] as P26
 }
 
@@ -43,6 +43,8 @@ P10 --> P22
 P22 --> P23
 P20 --> P23
 P23 --> P24
+P11 --> P25
 P13 --> P25
+P20 --> P25
 P02 --> P26
 @enduml

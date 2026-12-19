@@ -1,6 +1,6 @@
 # Claude Sessions: documentation index
 
-Status: Draft (revision 3). Plugin: `@fesmazz/dsh-claude-sessions` (`plugins/dsh-claude-sessions/`). It imports one Claude Code session from its
+Status: Draft (revision 4). Plugin: `@fesmazz/dsh-claude-sessions` (`plugins/dsh-claude-sessions/`). It imports one Claude Code session from its
 on-disk transcript as a stored DeepSeek Harness Session and lets DSH continue it. It never runs `claude`, never reads Claude
 credentials, never writes into the Claude store, and treats all transcript text as data.
 
@@ -17,18 +17,18 @@ that produces or amends the document. Review state: the set has had two independ
 
 | Document | Purpose | Owner packet | Status |
 |---|---|---|---|
-| [architecture.md](architecture.md) | Context, options, chosen design, normalized model (schema 1.1), state ownership, failure modes, validation plan, decision records DR-01 to DR-11, owner decisions Q1 to Q5 and OD-1 to OD-8, register of every `Verify` marker | P1 | Draft, revision 3 |
+| [architecture.md](architecture.md) | Context, options, chosen design, normalized model (schema 1.1), state ownership (including the continuation ledger), failure modes, validation plan, decision records DR-01 to DR-14, owner decisions Q1 to Q6 (decided) and OD-1 to OD-8 (pending), register of every `Verify` marker | P1 | Draft, revision 4 |
 | [specs/transcript-format.md](specs/transcript-format.md) | What the plugin accepts from Claude Code transcripts (line types, keys, blocks, tree, compaction, sidecars, drift, unknown-type policy) | P2a | Draft |
 | [specs/transcript-reader.md](specs/transcript-reader.md) | Streaming reader, store discovery and folder mapping, session listing by head and tail probe, size and time bounds | P2a | Draft |
 | [specs/context-reconstruction.md](specs/context-reconstruction.md) | Active-chain rule, keep and drop rules, budget, title and mode, interrupted tail, golden tests and the synthetic fixture generator | P2a | Draft |
 | [specs/instructions-and-settings.md](specs/instructions-and-settings.md) | Working-directory mapping, `CLAUDE.md` with `@` imports, settings permissions as plain data, agents and skills exposure | P2a | Draft |
 | [specs/tool-mapping.md](specs/tool-mapping.md) | Every Claude tool seen mapped to a DSH tool or a disposition; argument drift; result shapes; history-only rule | P2b | Draft |
-| [specs/session-import.md](specs/session-import.md) | Normalized model to DSH Session, ids and marker, validation, durable preamble, errors, tests | P2b | Draft |
-| [specs/linked-sessions.md](specs/linked-sessions.md) | v2: rebuild linked sessions from transcripts and map them to DSH subagents; v1 reads and reports | P2b | Draft |
-| [specs/hooks-policy.md](specs/hooks-policy.md) | Hook kinds mapped to DSH events; v1 manual fallback; v2 blocking emulation with opt-in | P2b | Draft |
+| [specs/session-import.md](specs/session-import.md) | Normalized model to DSH Session, ids and marker, validation, durable preamble, multi-import admission, the continuation ledger (4.6), errors, tests | P2b | Draft |
+| [specs/linked-sessions.md](specs/linked-sessions.md) | Rebuild linked sessions from transcripts, preview the tree, restore children as DSH teammates, map desktop operations (v1, owner decision Q1) | P2b | Draft |
+| [specs/hooks-policy.md](specs/hooks-policy.md) | Hook kinds mapped to DSH events; manual fallback text; restrict-only project rules; three opt-in blocking gates (v1, owner decision Q3) | P2b | Draft |
 | [specs/ui.md](specs/ui.md) | Tools and slash command, preview and confirm flow, config fields and defaults, access, copy, verification plan | P2b | Draft |
 | [threat-model.md](threat-model.md) | Trust boundaries, threats, mitigations mapped to tests, invariants, per-release checklist, residual risks | P2c | Draft |
-| `decisions.md` | Decision records DR-01 to DR-11 drafted in architecture.md section 13, to be written in the repository's format | P1 (drafted), maintainer (adopts) | Drafted in architecture.md; file not yet written |
+| `decisions.md` | Decision records DR-01 to DR-14 drafted in architecture.md section 13, to be written in the repository's format | P1 (drafted), maintainer (adopts) | Drafted in architecture.md; file not yet written |
 | [plan.md](plan.md) | Implementation plan in waves, work packages, dependency chart, milestones (contracts first, as in architecture.md section 12) | Implementation planner | Draft |
 | [diagrams/src/](diagrams/src/) | PlantUML sources and SVG renders (light and dark) listed below | P1 and the owning spec of each diagram | Rendered by the maintainer; readability lint must pass |
 
@@ -38,13 +38,13 @@ Diagrams (each has a `.puml` source in `diagrams/src/` and a light and a dark SV
 |---|---|---|
 | [claude-sessions-components](diagrams/src/claude-sessions-components.puml) | Component: layers and components | architecture.md 4.1 |
 | [claude-sessions-dsh-services](diagrams/src/claude-sessions-dsh-services.puml) | Component: DSH services each component uses | architecture.md 4.1 |
-| [claude-sessions-import-sequence](diagrams/src/claude-sessions-import-sequence.puml) | Sequence: import and continue one session | architecture.md 4.2 |
+| [claude-sessions-import-sequence](diagrams/src/claude-sessions-import-sequence.puml) | Sequence: import a session tree and continue it (graph, one confirmation, root, restored children, ledger) | architecture.md 4.2 |
 | [claude-sessions-import-states](diagrams/src/claude-sessions-import-states.puml) | State machine: one import attempt | specs/session-import.md |
 | [claude-sessions-toolmap-decision](diagrams/src/claude-sessions-toolmap-decision.puml) | Activity: disposition of one tool call | specs/tool-mapping.md |
 | [claude-sessions-hooks-mapping](diagrams/src/claude-sessions-hooks-mapping.puml) | Component: hook kinds to DSH events | specs/hooks-policy.md |
 | [claude-sessions-trust-boundaries](diagrams/src/claude-sessions-trust-boundaries.puml) | Deployment: trust boundaries TB1 to TB9 | threat-model.md |
-| [claude-sessions-waves](diagrams/src/claude-sessions-waves.puml) | Package: work-package waves W1 to W3 | plan.md |
-| [claude-sessions-waves-surface](diagrams/src/claude-sessions-waves-surface.puml) | Package: work-package waves W4 to W8 | plan.md |
+| [claude-sessions-waves](diagrams/src/claude-sessions-waves.puml) | Package: work packages, waves 1 to 3 | plan.md |
+| [claude-sessions-waves-surface](diagrams/src/claude-sessions-waves-surface.puml) | Package: work packages, waves 4 to 6 | plan.md |
 
 Each source includes the shared `_style.iuml` and `_tokens.iuml` in `diagrams/src/`.
 
@@ -66,22 +66,23 @@ Each source includes the shared `_style.iuml` and `_tokens.iuml` in `diagrams/sr
 4. `threat-model.md` before any code that reads a file or writes a Session.
 5. `specs/ui.md`, then the wave plan.
 
-## Owner decisions pending
+## Owner decisions
 
-Listed once here (default only) and once with the cost of the alternative in architecture.md section 14. The design follows each default; none is decided.
+Listed once here and once with effects and costs in architecture.md section 14.
 
-| Id | Subject | Default |
+| Id | Subject | Status and default |
 |---|---|---|
-| Q1 | v1 scope | Single session; linked sessions in v2 |
-| Q2 | Write-back to the transcript | Never |
-| Q3 | Hook emulation | Generic blocking gates in v2 only; manual fallback text in v1 |
-| Q4 | Desktop registry | Transcripts only |
-| Q5 | Tools without an equivalent | Disable and explain |
-| OD-1 | Allowed roots for the mapped working directory | Empty: explicit user choice per import |
-| OD-2 | Secret masking at import | `mask` |
-| OD-3 | Images and reasoning blocks | Both off |
-| OD-4 | OS-level read-only mount of the store | Document only |
-| OD-5 | Prompt excerpt in the preview | None (counts and title) |
-| OD-6 | Read tool-result sidecar files | Off |
-| OD-7 | Expose Claude skills (`skills.expose`) | `imported` |
-| OD-8 | Treat lines without `turnOrigin` and `origin` as prompts | Off |
+| Q1 | v1 scope | Decided 2026-12-19: the orchestrator session and its linked sessions |
+| Q2 | Write-back to the transcript | Decided 2026-12-19: never write into the Claude store; a continuation ledger outside it |
+| Q3 | Hook emulation | Decided 2026-12-19: three opt-in blocking gates and restrict-only project rules in v1 |
+| Q4 | Desktop registry | Decided 2026-12-19: transcripts only |
+| Q5 | Tools without an equivalent | Decided 2026-12-19: disable and explain |
+| Q6 | Independent security pass | Decided 2026-12-19: run inside DSH at the highest effort, recorded as a substitute |
+| OD-1 | Allowed roots for the mapped working directory | Owner decision pending; default: empty, explicit user choice per import |
+| OD-2 | Secret masking at import | Owner decision pending; default: `mask` |
+| OD-3 | Images and reasoning blocks | Owner decision pending; default: both off |
+| OD-4 | OS-level read-only mount of the store | Owner decision pending; default: document only |
+| OD-5 | Prompt excerpt in the preview | Owner decision pending; default: none (counts and title) |
+| OD-6 | Read tool-result sidecar files | Owner decision pending; default: off |
+| OD-7 | Expose Claude skills (`skills.expose`) | Owner decision pending; default: `imported` |
+| OD-8 | Treat lines without `turnOrigin` and `origin` as prompts | Owner decision pending; default: off |

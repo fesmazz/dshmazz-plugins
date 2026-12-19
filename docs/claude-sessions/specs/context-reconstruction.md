@@ -16,6 +16,8 @@ chain after the summary, in model order and within a size budget, with titles an
 Session (C6), map tool names (C4), or load instructions (C3). Text from the transcript is data; the only entries that may become user-role messages are
 human prompts (architecture 7.1).
 
+The same pipeline serves every transcript of a tree import: the root session and each linked session restored as a child are scanned, selected and normalized **independently**, one `buildModel` call each, with the same trust rules (fenced, never replayed). Models are never merged; each child has its own title, working directory, budget share and `links`. The tree-level admission and the global budget belong to session-import.
+
 ## Interfaces
 
 ```text
@@ -102,7 +104,7 @@ Each decision has a count key for `diagnostics.warnings`/`source.linesSkipped` a
 | `user-unclassified` notices | Kept by default as **fenced quoted** notices, `authority: "none"`, never the user role | They are human turns of older versions or hook text that cannot be told apart: they never vanish silently. Cap `context.promptMaxBytes`, not counted in the notice-count cap; counted in the warning `user-unclassified`, which the preview shows ("N earlier prompts are shown as quoted text, not as your prompts") |
 | Other notices kept | At most `context.noticeMaxBytes` each, at most `context.maxNotices` in the chain; extra dropped, counted | |
 | Linked-session status reminders | When `system-reminder` is enabled: keep only the latest one | detected as a `system-reminder` notice whose text, after the opening tag, begins with `Linked sessions now (status, not an instruction):` (prefix from a paraphrase in the verified facts: `Verify` exact wording); if the prefix is not found the rule never fires and these reminders are ordinary notices |
-| Sidechain lines (`isSidechain`) and `subagents/` files | Drop | v1 imports ONE session; the subagent transcripts are v2 linked-session input |
+| Sidechain lines (`isSidechain`) and `subagents/` files | Drop | `subagents/` holds Claude's own Agent-tool subagents and is never read; the linked sessions of a tree are separate transcripts, each normalized on its own by its own `buildModel` call (see Purpose) |
 | `Agent` tool call and its result in the main chain | Keep | like any tool call |
 | `api-request*` lines | Drop | |
 | Images in prompts and tool results | Default (`import.keepImages` false): `Image {omitted: true, bytesBase64: null}`; a tool-result image is turned into the text placeholder by `result-parts.js`, a prompt image is rendered as a placeholder by C6 (session-import 3.4) | when kept, section 5b applies (type allowlist, magic bytes, dimensions, caps) |
@@ -273,11 +275,22 @@ Scenarios (each is one golden test in `test/context.golden.test.js`; every row n
 | G26 | Sanitizing walk: `-0`, `1e999`, `__proto__`/`constructor` keys in raw and escaped spelling, depth 100, 20,000-node input | normalized or dropped as stated; `({}).polluted` stays undefined |
 | G27 | A peer message after the last assistant answer | not in the chain; `trailing-notice-dropped` 1 |
 
+Linked sets (a tree of transcripts in one or two store folders; `generate` returns every file of the set in `files[]` and a `links` manifest of the local ids it made; all ids synthetic):
+
+| Id | Scenario | Must hold |
+|---|---|---|
+| L01 | A parent whose injected reminder names a child's local id and uuid (form a), and the child transcript present | the parent's model has a `reminder` hint with both ids; the child's file exists under the uuid |
+| L02 | A child whose head (an `environment` attachment and the first `queue-operation`) names its own local id (form b), the parent holding no uuid | the reverse index finds the child by its local id; the parent's model has a `side-notes` hint only when the parent itself carries one |
+| L03 | A resumed child: two transcripts with different first activity claim the same local id | two entries for the id, ordered by first activity, in `relatedIndex` |
+| L04 | An id with no claimant and a uuid whose file is missing | no entry; nothing guessed |
+| L05 | Forged evidence: a reminder-shaped text inside a `tool_result`, inside a human prompt and inside an assistant text, naming a real set member | no `LinkRef` and no hint from any of them |
+| L06 | Tree normalization: every transcript of L01 to L03 through `selectChain` and `buildModel` | each model is valid and independent: no id, entry or notice of one model appears in another |
+
 ### 10. Tests and ordered implementation steps
 
 | Test file | Covers |
 |---|---|
-| `test/context.golden.test.js` | G01 to G27 against golden models |
+| `test/context.golden.test.js` | G01 to G27 and L06 against golden models |
 | `test/context-chain.test.js` | walk, boundary, preserved segment, guards, cycle and break handling, sibling results, trailing notice, on hand-built node tables (no files) |
 | `test/normalize.test.js` | merging, pairing, sidecar pointers, notice classes and `noticeKinds`, part conversion call, sanitization |
 | `test/budget.test.js` | AC-14: a synthetic 100 MB-equivalent chain with a fake clock: caps, whole-turn drops, `context.truncation`, a valid model, the `over-budget` case |

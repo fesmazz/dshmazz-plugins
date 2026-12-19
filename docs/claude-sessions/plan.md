@@ -1,25 +1,26 @@
 # Implementation plan in waves: @fesmazz/dsh-claude-sessions
 
-Status: Draft, revision 3 (matches architecture revision 3 and the revised specifications). [Docs index](README.md) · [Architecture](architecture.md) · [Threat model](threat-model.md)
+Status: Draft, revision 4 (matches the owner decisions of 2026-12-19 and the revised architecture and specifications). [Docs index](README.md) · [Architecture](architecture.md) · [Threat model](threat-model.md)
 
-This plan splits the plugin `plugins/dsh-claude-sessions/` into **work packages (WPs)** that agents can build in parallel. It elaborates the architecture (revision 3),
+This plan splits the plugin `plugins/dsh-claude-sessions/` into **work packages (WPs)** that agents can build in parallel. It elaborates the architecture,
 the nine specifications in `specs/` and the threat model; it changes none of them. Where a document is silent or two documents disagree, the plan lists a question
 in section 14 instead of deciding. Nothing here authorizes publishing, deployment or a change outside this repository.
 
-**Objective.** v1 reads one Claude Code session from its transcript, imports it as a stored DSH Session and lets DSH continue it. v1.1 adds restrict-only project-rule
-enforcement. v2 adds linked sessions and three generic blocking gates. v1 is waves W0 to W5, v1.1 is W6, v2 is W7 and W8.
+**Objective.** v1 reads a Claude Code orchestrator session and its linked sessions from their transcripts, imports the orchestrator as a stored DSH Session, restores the confirmed linked children as DSH teammates the
+orchestrator can message, enforces the imported restrict-only project rules and the three opt-in blocking gates, records continuations in a ledger outside the Claude store, and lets DSH continue the work.
+v1 is waves W0 to W6. **No later version is planned: the specifications leave nothing for one** (the restrict-only rules, the linked sessions and the hook gates are all in v1 by the owner's decisions Q1 and Q3). Work beyond this (the faithful import form, a sidebar picker, a desktop-registry resolver, a transcript index cache) would need a new owner decision and its own specification.
 
-**Constraints that every package inherits** (architecture 1): never run `claude`, never read Claude credentials, never write into the Claude store, transcript text is
-data, no tool call from history is replayed, plain JavaScript with no `@deepseek-ai/*` import, registrations inside `apply`, streamed parsing, synthetic fixtures only,
-no personal path, id or excerpt anywhere in the repository, no directory is ever created by the plugin, and `store-fs.js` is the only module under `src/` that imports `node:fs`.
+**Constraints that every package inherits** (architecture 1): never run `claude`, never read Claude credentials, never write into the Claude store or the user Claude folder, transcript text is
+data, no tool call from history is replayed and no hook command is ever executed, plain JavaScript with no `@deepseek-ai/*` import, registrations inside `apply`, streamed parsing, synthetic fixtures only,
+no personal path, id or excerpt anywhere in the repository, no working directory is ever created by the plugin, `store-fs.js` is the read seam and `ledger-fs.js` the only write path (the ledger outside the Claude store), and these two are the only modules under `src/` that import `node:fs` (see 14.2 for the wording difference in the reader spec).
 
 **Acceptance of the whole plan.** Every acceptance row of every spec and every AC and INV row of the threat model has a named test in a package (section 5.3), and a
-script proves that each test file named in the threat model is in exactly one spec's acceptance table (WP-08); the live checks of WP-45 are recorded as evidence; the `Verify`
+script proves that each of the 50 test files named in the threat model is in exactly one spec's acceptance table (WP-08); the live checks of WP-47 are recorded as evidence; the `Verify`
 markers of section 13 are cleared or carried into the release notes.
 
-**Unknowns** (not guessed here): the owner answers to Q1 to Q5 and OD-1 to OD-8; the exact `package.json` field for the DSH range (V9); whether DSH accepts a custom
-`source.kind` on reopen (V10); whether a plain-JavaScript context provider and skill provider work on the target DSH release (V3, `Verify`); the scale figures
-(450 MB scan time and memory). Estimates are relative size classes, never dates.
+**Unknowns** (not guessed here): the owner answers to OD-1 to OD-8; the exact `package.json` field for the DSH range (V9); whether DSH accepts a custom
+`source.kind` on reopen (V10); whether a plain-JavaScript context provider, per-agent skill registration and the subagent provider work on the target DSH release (V3, SI-V9, LS-V3, LS-V5, `Verify`); the DSH data directory for the ledger (SI-V16);
+the scale figures (450 MB scan time and memory). Estimates are relative size classes, never dates.
 
 ## 1. How parallel work stays safe
 
@@ -42,41 +43,45 @@ markers of section 13 are cleared or carried into the release notes.
 
 ## 2. Waves at a glance
 
-Two charts: the first covers the model, pipeline and policy packages (W1 to W3), the second the import, surface and later versions (W4 to W8). Both show direct, non-redundant
-dependencies; WP-01 is a prerequisite of every package and the arrows from it (and from WP-06, WP-08) are omitted. The work package index in section 5.2 is authoritative.
+Two charts: the first covers the model, pipeline and policy packages (W1 to W3), the second the import, surface, policy and linked-session packages (W4 to W6). Both show direct, non-redundant
+dependencies; WP-01 is a prerequisite of every package and the arrows from it (and from WP-06, WP-08) are omitted. The work package index in section 5.2 is authoritative. Package numbers group by layer, not by wave (the 5x packages are policy packages built in W5).
 
 ![Work package dependencies, waves 1 to 3](diagrams/svg/claude-sessions-waves.svg)
 Source: [claude-sessions-waves.puml](diagrams/src/claude-sessions-waves.puml).
 
-![Work package dependencies, waves 4 to 8](diagrams/svg/claude-sessions-waves-surface.svg)
+![Work package dependencies, waves 4 to 6](diagrams/svg/claude-sessions-waves-surface.svg)
 Source: [claude-sessions-waves-surface.puml](diagrams/src/claude-sessions-waves-surface.puml).
 
 | Wave | Goal | Work packages | Relative size | Max parallel agents |
 |---|---|---|---|---|
-| W0 Review | Specifications reviewed and approved, owner decisions Q1 to Q5 and OD-1 to OD-8 recorded | WP-00 | 2 | 2 reviewers |
+| W0 Review | Specifications reviewed and approved, owner decisions OD-1 to OD-8 recorded | WP-00 | 2 | 2 reviewers |
 | W1 Contracts | Model contract, leaves, generator, fakes, config table check, traceability gate | WP-01 to WP-08 | 16 | 4 |
-| W2 Pipeline | Transcript to `NormalizedSession` | WP-10 to WP-14 | 14 | 2 |
-| W3 Policies and reports | Tool mapping, instructions and settings, links report, hook text | WP-20 to WP-26 | 19 | 4 |
-| W4 Import | Model to stored Session, marker, delivery | WP-30 to WP-33 | 12 | 2 |
-| W5 Surface and v1 release | Service and import gate, tools, command, packaging, acceptance sweep, live check | WP-40 to WP-45 | 14 | 2 |
-| W6 v1.1 | Restrict-only project-rule enforcement | WP-50 | 4 | 1 |
-| W7 v2 linked sessions | Restore children as DSH subagents | WP-60, WP-61 | 8 | 1 |
-| W8 v2 gates | Cost-justification and model-policy gates, stop gate | WP-70, WP-71 | 4 | 1 |
+| W2 Pipeline | Transcript to `NormalizedSession`, related-transcript index | WP-10 to WP-14 | 14 | 2 |
+| W3 Policies and graph | Tool mapping, instructions and settings, link graph and report, hook text | WP-20 to WP-26 | 21 | 4 |
+| W4 Import | Model to stored Session, marker and confirmed list, delivery, continuation ledger | WP-30 to WP-34 | 14 | 3 |
+| W5 Surface and policy | Service and import gate, tree preview, import tool, project rules and the three gates | WP-40, WP-41, WP-50 to WP-52 | 16 | 2 |
+| W6 Linked children and v1 release | Restore, messaging bound, read tool, command, packaging, acceptance sweep, live check | WP-42 to WP-47 | 13 | 2 |
 
-Relative size units: S = 1, M = 2, L = 4, XL = 8. W6 to W8 each need a separate owner go-ahead and are independent of each other. WP-15 is not used (its work moved to WP-07 and WP-14, section 14.1).
+Relative size units: S = 1, M = 2, L = 4, XL = 8. WP-15 is not used (its work is in WP-07 and WP-14).
 
 ## 3. Owner decisions and gates
 
-All of these are `Owner decision pending`; the plan builds the recommended default and keeps the alternative cheap. **WP-00 collects every answer below in one owner gate before any code starts.**
+**Decided on 2026-12-19** (recorded in the project's decision record; the plan builds exactly these):
+
+| Id | Decision | Where it lands in the plan |
+|---|---|---|
+| Q1 | v1 covers the orchestrator session and its linked sessions | Graph WP-25; tree preview WP-40; confirmed list in the seed WP-30, WP-31; restore WP-42; messaging bound and read tool WP-43 |
+| Q2 | Never write into the Claude store; keep a continuation ledger outside it | Ledger WP-34 (`ledger.js`, `ledger-fs.js`); list view WP-40; rebuild command WP-44; tests `ledger-*` |
+| Q3 | Emulate the blocking hooks in v1, opt-in, no hook command ever executed | Project rules WP-50; cost-justification and model-policy gates WP-51; stop gate WP-52 |
+| Q4 | Transcripts only (no desktop registry) | Nothing to build; unresolved links are reported, never guessed |
+| Q5 | Disable and explain tools without an equivalent | WP-20, WP-21 notes |
+| Q6 | The independent security review pass of the specifications runs inside DSH, in its own reviewer session, as a recorded substitute for an external reviewer (approved for that pass only) | Section 9: the plan assumes the same route for the package passes and asks the owner to confirm it at the WP-00 gate |
+
+**Still pending (`Owner decision pending`).** WP-00 collects every answer below in one owner gate before any code starts; the plan builds the recommended default and keeps the alternative cheap.
 
 | Id | Decision | Recommended default the plan builds | Effect on the plan if the owner chooses otherwise |
 |---|---|---|---|
-| Q1 | v1 scope | Single session; links are reported only (WP-25) | Linked-session import moves from W7 into v1: WP-60 and WP-61 become W4/W5 packages, plus a TB7 review |
-| Q2 | Write-back to the transcript | Never | A write path, a race analysis and a split of `store-fs.js`; threat-model change first |
-| Q3 | Hook emulation | v1 fallback text only (WP-26); the three generic gates in W8 | W8 packages move earlier, after WP-06 and WP-33 |
-| Q4 | Desktop registry | Transcripts only | A new resolver package after the sync script change (outside this repository) |
-| Q5 | Tools without an equivalent | Disable and explain | Stubs would need fake results: rejected by the specs |
-| OD-1 | Allowed roots for the mapped cwd (`roots.allowedCwd`) | Empty; an explicit user choice per import | Default roots in the WP-06 defaults and the WP-22 tests |
+| OD-1 | Allowed roots for the mapped cwd (`roots.allowedCwd`) | Empty; an explicit user choice per import (and per child) | Default roots in the WP-06 defaults and the WP-22 tests |
 | OD-2 | Secret-shape masking (`redact.mode`) | `mask` | The WP-07 default flips to `warn`; tests unchanged |
 | OD-3 | Images and reasoning (`import.keepImages`, `import.includeReasoning`) | Both off | Defaults in WP-06 and the WP-14 tests flip |
 | OD-4 | Read-only mount of the Claude store | Document only | Owner action outside the repository |
@@ -90,10 +95,10 @@ All of these are `Owner decision pending`; the plan builds the recommended defau
 
 ## 4. State ownership
 
-The plan introduces no runtime state beyond what the architecture already owns. The stateful items below are the plan's own (test data, golden files, evidence, generated fixtures
-and the code registry). Searches ran against the repository checkout: `grep -rliE "golden|fixtures" plugins docs` (no hit outside the claude-sessions documents: no sibling plugin keeps
+The plan introduces no runtime state beyond what the architecture owns. The stateful items below are the plan's own (test data, golden files, evidence, generated fixtures
+and the code registry) plus the runtime concepts that the revised specs add, with their owner packages. Searches ran against the repository checkout: `grep -rliE "golden|fixtures" plugins docs` (no hit outside the claude-sessions documents: no sibling plugin keeps
 fixtures or golden files), `find . -iname "evidence*"` (none), `ls scripts` (no repository-level scripts), the sibling plugin `package.json` files (each has its own `test` script and no shared
-gate script), `grep -rn "CONFIG_KEYS\|config-keys" plugins` (none), and the architecture and spec state ownership tables (architecture 8).
+gate script), `grep -rn "CONFIG_KEYS\|config-keys\|ledger" plugins` (none), and the architecture and spec state ownership tables (architecture 8).
 
 | Concept | Single owner | Readers and writers, interface | Existing equivalents searched (result) | Second owner |
 |---|---|---|---|---|
@@ -101,15 +106,18 @@ gate script), `grep -rn "CONFIG_KEYS\|config-keys" plugins` (none), and the arch
 | Golden normalized models `test/fixtures/golden/*.model.json` | `test/context.golden.test.js` (WP-13 creates, WP-14 extends); written only by `make-transcript.js --update-golden` | Tests read; a reviewer reads every golden diff by hand; hosted runs never pass the flag | none in this repository | none |
 | Frozen models `test/fixtures/models/*.json` | `test/model-contract.test.js` (WP-02) and `make-model.js` (WP-05) | Read by contract and seed tests; changed only by a contract PR | none | none |
 | Config key table and `test/fixtures/config-keys.json` | The table in `specs/ui.md` section 5 (the single source); the fixture is generated from it by `scripts/check-config-table.js` (WP-06) | `config.js` exports `CONFIG_KEYS`; `config.test.js` compares code, fixture and table; no one edits the fixture by hand | none | none |
-| Code registry `src/codes.js` | C11 (`ui.md` 8): the spec places the file there; the plan creates the registry in WP-02 so that every component can register codes from W1 on | Every package appends its codes; `copy.js` (WP-42) reads; `a11y-copy.test.js` checks every code has a copy key | none in the sibling plugins | none (see 14.2) |
+| Code registry `src/codes.js` | C11 (`ui.md` 8): the spec places the file there; the plan creates the registry in WP-02 so that every component can register codes from W1 on | Every package appends its codes; `copy.js` (WP-44) reads; `a11y-copy.test.js` checks every code has a copy key | none in the sibling plugins | none (see 14.3) |
+| Continuation ledger (`ledger.json` in the DSH data root) | C7: `ledger.js` (pure schema, parse, rebuild) and `ledger-fs.js` (the only write path, outside the Claude store) (WP-34) | Written by the import and restore paths after a Session is written; read only by the list view and the preview, each claim verified against the Session; never an authority for an import | `grep -rn "ledger" plugins` (none); DSH has no per-plugin data API (D-A 7) | none (derived from the Session markers; rebuildable) |
+| Confirmed child list and skill names | The seed notice lines in the Session log (WP-31 writes, WP-30 parses) | Read back by `readLinked` (C7) in restore and the provider | `appendPluginRecord` is reserved for DSH packages | none |
+| Message and gate counters | C10 (per root Session, memory; WP-43) and C8 (per Session, memory; WP-52) | `send_message` guard and listener; stop-gate post-execute listener; the human reset commands only | none in DSH | none |
 | Live tool-schema fixture `test/fixtures/dsh-tools.live.json` | `test/toolmap-schema.test.js` (WP-21) | Captured once through the DSH inspect provider, refreshed by a package PR when the target DSH release changes; schemas only | none | none |
 | Tool-call fixture `test/fixtures/toolmap-calls.json` | `test/toolmap.test.js` (WP-20) | Hand-written synthetic inputs | none | none |
 | Spec acceptance status (the `Status` column of each spec table) | The spec file itself | The package that implements a row sets `Pending` to `Passing` with the test name; only WP-00 changes a spec's text or its document status | none | none |
 | Traceability sets (threat-model section 8 test names, spec acceptance tables) | The two documents themselves | `scripts/check-traceability.js` (WP-08) only reads them | none | none |
-| Evidence files `docs/claude-sessions/evidence/*` | WP-45 | Counts, codes and schema lists only; no content, id or path | none | none |
-| Scale figures (stated limits) | The config table (`limits.*`, `import.budgetBytes`) and the reader spec's limits note | WP-11 and WP-44 update the defaults through a contract PR when `node test/scale.js` measures otherwise | none | none |
+| Evidence files `docs/claude-sessions/evidence/*` | WP-47 | Counts, codes and schema lists only; no content, id or path | none | none |
+| Scale figures (stated limits) | The config table (`limits.*`, `import.budgetBytes`, `links.maxTreeBytes`) and the reader spec's limits note | WP-11 and WP-46 update the defaults through a contract PR when `node test/scale.js` measures otherwise | none | none |
 | Changelog entries | Plugin `CHANGELOG.md` under `Unreleased` | One line per package; expected trivial merge conflict | `plugins/*/CHANGELOG.md` | none |
-| Live-check snapshots (store and process tree) | The orchestrator's scratch area outside the repository | Written and read by `scripts/live-snapshot.js` during WP-45 only; deleted after | none | none |
+| Live-check snapshots (store and process tree) | The orchestrator's scratch area outside the repository | Written and read by `scripts/live-snapshot.js` during WP-47 only; deleted after | none | none |
 
 Each card ends with a **State ownership** line naming the rows it relies on (for example "plan 4: synthetic transcripts, golden models"). A package that adds a stateful
 concept not in this table stops and asks (a second owner needs a justification, a merge plan and an owner decision).
@@ -120,19 +128,17 @@ concept not in this table stops and asks (a second owner needs a justification, 
 
 | Milestone | Reached when | Demo |
 |---|---|---|
-| M0 Specifications approved | WP-00 merged; owner answers to Q1 to Q5 and OD-1 to OD-8 recorded | Spec status `Approved`; decision records adopted; `node scripts/check-traceability.js` prints the 33 threat-model test names each in one spec |
-| M1 Contracts | WP-01 to WP-08 merged | `node --test` green; `node test/fixtures/make-transcript.js --all --out <tmp>` writes a full synthetic store; a frozen model validates; the config table check and the traceability gate pass; a fake `sessions.prepare` rejects an unbalanced seed |
-| M2 Transcript to model | WP-10 to WP-14 merged | The 27 golden scenarios pass through reader, chain selection and normalizer; `node test/scale.js` records the 450 MB figures |
-| M3 Policies | WP-20 to WP-26 merged | Every tool of the observed inventory has a disposition; a synthetic project yields an instruction pack from a header cwd with `@` imports; a synthetic parent and child give the links report |
-| M4 Import against fakes | WP-30 to WP-33 merged | A synthetic model becomes a seed accepted by the fake `prepare`; re-import is refused; a missing cwd gives `cwd-missing` and creates nothing; the delivery provider answers only for marked Sessions and never re-maps the cwd |
-| M5 v1 release candidate | WP-40 to WP-45 merged | Tools and `/claude-sessions` work end to end on a test DSH profile with a synthetic and a real session; no `claude` process, no change in the Claude store (evidence) |
-| M6 v1.1 | WP-50 merged | A cloned `deny` rule blocks a tool in a continued Session; no rule ever grants |
-| M7 v2 linked | WP-60 and WP-61 merged | Two synthetic transcripts: children restored as subagents; `list_agents` and `send_message` reach them |
-| M8 v2 gates | WP-70 and WP-71 merged | A configured denial text shows in a session for each of the three gates |
+| M0 Specifications approved | WP-00 merged; owner answers to OD-1 to OD-8 recorded | Spec status `Approved`; decision records adopted; `node scripts/check-traceability.js` prints the 50 threat-model test names each in one spec |
+| M1 Contracts | WP-01 to WP-08 merged | `node --test` green; `node test/fixtures/make-transcript.js --all --out <tmp>` writes a full synthetic store including linked sets; a frozen model validates; the config table check and the traceability gate pass; a fake `sessions.prepare` rejects an unbalanced seed |
+| M2 Transcript to model | WP-10 to WP-14 merged | The 27 golden scenarios pass through reader, chain selection and normalizer; the related index finds the children of a synthetic orchestrator; `node test/scale.js` records the 450 MB figures |
+| M3 Policies and graph | WP-20 to WP-26 merged | Every tool of the observed inventory has a disposition (including the `ccd_session` family); a synthetic project yields an instruction pack from a header cwd with `@` imports; a synthetic orchestrator and children give the graph and report with coverage equal to the fixture |
+| M4 Import against fakes | WP-30 to WP-34 merged | A synthetic model becomes a seed with the confirmed list and skill names, accepted by the fake `prepare`; re-import is refused; a missing cwd gives `cwd-missing` and creates nothing; the ledger is written atomically outside the store and rebuilt from markers |
+| M5 Surface and policy | WP-40, WP-41, WP-50 to WP-52 merged | A tree preview names every transcript and one confirmation covers the list; a cloned `deny` rule blocks a tool in a continued Session and never grants; each gate denies exactly its cases, all with fakes |
+| M6 v1 release candidate | WP-42 to WP-47 merged | On a test DSH profile: tools and `/claude-sessions` work end to end with a synthetic orchestrator and two children and with a real session; children restored, `send_message` reaches them within the caps; no `claude` process, no change in the Claude store (evidence) |
 
 ### 5.2 Work package index
 
-Topic is the branch and title word. **Pass** is the security review pass group of section 9 (blank: the security lens inside the ordinary review only).
+Topic is the branch and title word. **Pass** is the independent security review pass group of section 9 (blank: the security lens inside the ordinary review only). IDs group by layer: 0x contracts, 1x pipeline, 2x policies, 3x import, 4x surface and linked children, 5x policy enforcement.
 
 | WP | Title | Topic | Wave | Prerequisites | Size | Pass | Parallel-safe with |
 |---|---|---|---|---|---|---|---|
@@ -146,57 +152,61 @@ Topic is the branch and title word. **Pass** is the security review pass group o
 | WP-07 | Redaction and image checks (pure) | sanitizers | W1 | WP-02 | M | A | WP-03 to WP-06, WP-08 |
 | WP-08 | Requirement-to-test traceability gate | traceability | W1 | WP-01 | S | | WP-02 to WP-07 |
 | WP-10 | Rooted read seam | read-seam | W2 | WP-03, WP-04 | M | C | WP-12 |
-| WP-11 | Store listing and streaming reader | reader | W2 | WP-10 | L | C | WP-12 |
+| WP-11 | Store listing, streaming reader, related index | reader | W2 | WP-10 | L | C | WP-12 |
 | WP-12 | Active chain selection | chain | W2 | WP-02, WP-03 | M | | WP-10, WP-11 |
 | WP-13 | Normalizer core | normalize | W2 | WP-11, WP-12 | L | D | none |
 | WP-14 | Budget, title, sidecars, images, redaction wiring | budget | W2 | WP-13, WP-07 | M | D | none |
 | WP-20 | Tool map table and call engine | toolmap | W3 | WP-02 | L | | WP-22, WP-25, WP-26 |
 | WP-21 | Tool results, notes, live schema, census | toolmap-results | W3 | WP-20, WP-07 | M | | WP-22 to WP-26 |
-| WP-22 | Working-directory mapping and instructions | instructions | W3 | WP-10, WP-03 | L | E | WP-20, WP-25, WP-26 |
+| WP-22 | Working-directory mapping and instructions | instructions | W3 | WP-10, WP-03 | L | E | WP-20, WP-26 |
 | WP-23 | Settings and permission rules | settings | W3 | WP-22, WP-20 | L | E | WP-21, WP-25, WP-26 |
 | WP-24 | Agents, skills and `loadPack` | agents-skills | W3 | WP-23 | M | | WP-21, WP-25, WP-26 |
-| WP-25 | Linked-session report (v1) | links-report | W3 | WP-13, WP-03 | M | | WP-20 to WP-24, WP-26 |
-| WP-26 | Hook fallback text (v1) | hooks-fallback | W3 | WP-02 | S | | all of W3 |
-| WP-30 | Marker, ids and `validateSeed` | marker | W4 | WP-05, WP-02 | M | F | none |
-| WP-31 | Seed and notice templates | seed | W4 | WP-30, WP-21, WP-26 | L | F | none |
-| WP-32 | Import flow | import | W4 | WP-31, WP-22 | L | G | WP-33 |
-| WP-33 | Instruction delivery and continuation cache | delivery | W4 | WP-31, WP-24 | M | G | WP-32 |
-| WP-40 | Service, import gate, list and preview tools | service | W5 | WP-06, WP-14, WP-21, WP-24, WP-25 | L | | none |
-| WP-41 | Import tool, preview token, approval | import-tool | W5 | WP-40, WP-32 | L | H | none |
-| WP-42 | Slash command, guide, copy deck | command | W5 | WP-41, WP-33 | M | H | none |
-| WP-43 | Packaging, locale, docs wiring | packaging | W5 | WP-42 | S | | WP-44 |
-| WP-44 | Threat-model acceptance sweep | acceptance | W5 | WP-42, WP-08 | M | I | WP-43 |
-| WP-45 | Live verification and release candidate | live-check | W5 | WP-43, WP-44 | S | | none |
-| WP-50 | Restrict-only project-rule enforcement | policy | W6 | WP-45, WP-33, WP-23 | L | J | W7, W8 |
-| WP-60 | Linked-session provider and names | links-provider | W7 | WP-45 | L | K | W6, W8 |
-| WP-61 | Restore and read tools | links-restore | W7 | WP-60 | L | K | W6, W8 |
-| WP-70 | Cost-justification and model-policy gates | gates | W8 | WP-45 | M | L | W6, W7 |
-| WP-71 | Stop gate and reset command | stop-gate | W8 | WP-70 | M | L | W6, W7 |
+| WP-25 | Link graph, report and history notes | links-graph | W3 | WP-11, WP-13, WP-20 | L | | WP-21 to WP-24, WP-26 |
+| WP-26 | Hook fallback text | hooks-fallback | W3 | WP-02 | S | | all of W3 |
+| WP-30 | Marker, ids, confirmed-list reader, `validateSeed` | marker | W4 | WP-05, WP-02 | M | F | WP-34 |
+| WP-31 | Seed and notice templates | seed | W4 | WP-30, WP-21, WP-26 | L | F | WP-34 |
+| WP-32 | Import flow | import | W4 | WP-31, WP-22 | L | G | WP-33, WP-34 |
+| WP-33 | Instruction delivery, continuation cache, skill exposure | delivery | W4 | WP-31, WP-24 | M | G | WP-32, WP-34 |
+| WP-34 | Continuation ledger | ledger | W4 | WP-30, WP-06 | M | H | WP-31 to WP-33 |
+| WP-40 | Service, import gate, list, tree preview | service | W5 | WP-06, WP-14, WP-21, WP-24, WP-25, WP-34 | L | I | WP-50 |
+| WP-41 | Import tool, preview token, approval | import-tool | W5 | WP-40, WP-32 | L | I | WP-50 |
+| WP-50 | Restrict-only project-rule enforcement | policy | W5 | WP-23, WP-33, WP-06 | L | J | WP-40, WP-41 |
+| WP-51 | Cost-justification and model-policy gates | gates | W5 | WP-50 | M | J | WP-40, WP-41 |
+| WP-52 | Stop gate, turn-end steer, reset function | stop-gate | W5 | WP-51 | M | J | WP-40, WP-41 |
+| WP-42 | Teammate names, continuable provider, restore | restore | W6 | WP-41, WP-25, WP-33, WP-34 | L | K | none |
+| WP-43 | Messaging bound, read tool, provider link lines | links-tools | W6 | WP-42 | M | K | none |
+| WP-44 | Slash command, guide, copy deck | command | W6 | WP-43, WP-41, WP-33, WP-34, WP-52 | M | L | none |
+| WP-45 | Packaging, locale, docs wiring | packaging | W6 | WP-44, WP-43 | S | | WP-46 |
+| WP-46 | Threat-model acceptance sweep | acceptance | W6 | WP-44, WP-43, WP-08 | M | L | WP-45 |
+| WP-47 | Live verification and release candidate | live-check | W6 | WP-45, WP-46 | M | | none |
 
 ### 5.3 Coverage: spec and threat-model rows to packages
 
-Every test file in a spec's Testing table is created by exactly one package (named on the card); the traceability gate (WP-08) proves that every test file named in threat-model section 8 is in exactly one spec's acceptance table, and WP-44 runs its `--files` mode to prove each named file exists.
+Every test file in a spec's Testing table is created by exactly one package (named on the card); the traceability gate (WP-08) proves that every test file named in threat-model section 8 is in exactly one spec's acceptance table, and WP-46 runs its `--files` mode to prove each named file exists.
 
 | Source | Packages |
 |---|---|
 | `transcript-format.md` steps 1 to 5 | WP-03 |
-| `transcript-reader.md` steps 1 to 5 | WP-03 (`paths.js`, `text.js`), WP-10 (seam), WP-11 (store, reader), WP-44 (`fuzz-lines`, `cache`) |
-| `context-reconstruction.md` steps 1 to 7, G01 to G27 | WP-02 (model, fence), WP-04 (generator), WP-07 (`redact.js`, `image-check.js`), WP-12 (chain), WP-13 (classification, merging, pairing), WP-14 (budget, identity, sidecars, images and redaction wiring) |
+| `transcript-reader.md` steps 1 to 5 | WP-03 (`paths.js`, `text.js`), WP-10 (seam, `registerProject`), WP-11 (store, reader, related index), WP-46 (`fuzz-lines`, `cache`) |
+| `context-reconstruction.md` steps 1 to 7, G01 to G27, L01 to L06 | WP-02 (model, fence), WP-04 (generator), WP-07 (`redact.js`, `image-check.js`), WP-12 (chain), WP-13 (classification, merging, pairing), WP-14 (budget, identity, sidecars, images and redaction wiring) |
 | `instructions-and-settings.md` steps 1 to 6 | WP-22 (1, 2), WP-24 (3, 5), WP-23 (4, 6) |
 | `tool-mapping.md` steps 1 to 5 | WP-20 (1, 2, 5), WP-21 (3, 4) |
-| `session-import.md` steps 1 to 5 | WP-30 (1), WP-31 (2), WP-32 (3, import part), WP-41 (3, gate part: `import-lock`), WP-33 (4), WP-45 (5) |
-| `ui.md` steps 1 to 6 | WP-06 (1), WP-40 (2), WP-41 (3), WP-42 (4), WP-43 (5), WP-45 (6) |
-| `linked-sessions.md` | WP-25 (v1 steps and tests), WP-60 and WP-61 (v2) |
-| `hooks-policy.md` | WP-26 (step 1), WP-50 (step 2), WP-70 and WP-71 (step 3) |
+| `session-import.md` steps 1 to 5 | WP-30 (1), WP-31 (2), WP-32 (3, import part), WP-40 and WP-41 (3, gate and tree part: `import-lock`, `import-tree`), WP-33 (4), WP-34 (4.6 ledger), WP-47 (5) |
+| `ui.md` steps 1 to 6 | WP-06 (1), WP-40 (2), WP-41 (3), WP-44 (4), WP-45 (5), WP-47 (6) |
+| `linked-sessions.md` steps 1 to 4 | WP-25 (1), WP-40 (2: tree preview and budget), WP-42 and WP-43 (3), WP-47 (4) |
+| `hooks-policy.md` steps 1 to 4 | WP-26 (1), WP-50 (2), WP-51 and WP-52 (3), WP-47 (4) |
 | Threat model INV-1, INV-6 | WP-01 (scanners `no-spawn`, `no-network`), kept green by every package |
-| INV-2, INV-3 | WP-10 (`store-readonly`, `allowlist`); INV-4 WP-31 (`no-replay`); INV-5 WP-23 and WP-31; INV-7 WP-44 |
-| AC-01, AC-02 | WP-10 (`hostile-store`); AC-03 WP-11 (`reader-stability`); AC-04 WP-11 (`hostile-reader`); AC-05 WP-10, WP-14 (sidecars off); AC-06 WP-44; AC-07 WP-06, WP-10 |
+| INV-2, INV-3 | WP-10 (`store-readonly`, `allowlist`), WP-34 (the ledger as the one permitted writer); INV-4 WP-31 (`no-replay`); INV-5 WP-23, WP-31, WP-50; INV-7 WP-46 |
+| AC-01, AC-02 | WP-10 (`hostile-store`); AC-03 WP-11 (`reader-stability`); AC-04 WP-11 (`hostile-reader`); AC-05 WP-10, WP-14 (sidecars off); AC-06 WP-46; AC-07 WP-06, WP-10 |
 | AC-08, AC-09 | WP-02 (`hostile-fence`), WP-31 (`seed-hostile`); AC-10, AC-11 WP-31; AC-12 WP-03 (`classify`), WP-13 |
 | AC-13 | WP-07 (`redact`), WP-14, WP-40 (`preview`); AC-14 WP-14 (`budget`); AC-15 WP-13 (`hostile-model`); AC-16 WP-03, WP-14 (`title`), WP-40; AC-17 WP-07, WP-14 (`image`) |
-| AC-18 to AC-20 | WP-22 (`hostile-imports`); AC-21 WP-24 (`hostile-agents-skills`); AC-22 WP-30 (`marker`); AC-23 WP-23 (`hostile-settings`) |
+| AC-18 to AC-20 | WP-22 (`hostile-imports`); AC-21 WP-24, WP-31, WP-33 (`hostile-agents-skills`, `seed-notice`, `delivery`); AC-22 WP-30 (`marker`); AC-23 WP-23 (`hostile-settings`) |
 | AC-24, AC-25 | WP-50 (`policy`); AC-26, AC-27 WP-22 (`hostile-paths`); AC-28 WP-30 (`session-id`) |
 | AC-29 | WP-41 (`import-authorization`); AC-30 WP-32 (`import-failure`); AC-31 WP-41 (`import-lock`, with the gate of WP-40) |
-| AC-32 | WP-44 (`cache`); AC-33 WP-44 (`supply-chain`); AC-34 WP-04 (`fixtures-clean`); AC-35 WP-01 (`no-network`); AC-36 WP-44 (`fuzz-lines`) |
+| AC-32 | WP-46 (`cache`); AC-33 WP-46 (`supply-chain`); AC-34 WP-04 (`fixtures-clean`); AC-35 WP-01 (`no-network`); AC-36 WP-46 (`fuzz-lines`) |
+| AC-37 to AC-39 (gates) | WP-51, WP-52 (`hooks-errors`, `hooks-stop-gate`, `hooks-cost-justification`, `hooks-model-policy`, `hooks-gates-defaults`), WP-50 (`hooks-deny-only`, `hooks-no-exec`); the AC ids are those in the threat model section 8 |
+| AC-40 to AC-43 (linked sessions) | AC-40 WP-03 (`link-hints`), WP-25 (`links-hostile`); AC-41 WP-40 (`links-tree-budget`); AC-42 WP-43 (`links-amplification`); AC-43 WP-42 (`linked-confused-deputy`, `links-restore`) |
+| AC-44 to AC-46 (ledger) | WP-34 (`ledger-file`, `ledger-path`, `ledger-hint`, `ledger-rebuild`) |
 
 ## 6. Common rules for every card
 
@@ -223,11 +233,11 @@ Every test file in a spec's Testing table is created by exactly one package (nam
 
 #### WP-00: Specification review and owner approval
 - **Scope:** an independent read-only review of architecture revision 3, the nine specs and the threat model (lenses: implementation strategy, project architecture, security), the open questions of section 14,
-  the owner answers to Q1 to Q5 and OD-1 to OD-8 (section 3; one **owner gate**, each answer recorded, an unanswered one keeps its default and stays marked pending), and adoption of decision records DR-01 to DR-11 into `docs/claude-sessions/decisions.md`. No code.
+  the owner answers to OD-1 to OD-8 and the confirmation of the route of the package security passes (sections 3 and 9; one **owner gate**, each answer recorded, an unanswered one keeps its default and stays marked pending; Q1 to Q6 are already decided and are recorded as such), and adoption of decision records DR-01 to DR-11 into `docs/claude-sessions/decisions.md`. No code.
 - **Files:** `docs/claude-sessions/**` only (spec text, `decisions.md`, README statuses). The only package allowed to change a spec's text.
 - **Specs:** all. **Precedent:** none. **Tests:** a manual link check; the review reports list findings by severity.
 - **Done when:** no open Critical or High finding; every item of section 14 is answered or recorded as accepted; specs read `Approved`; owner answers recorded in `decisions.md`.
-- **Size/review:** M; reviewers: two independent (strategy and architecture lens; independent security lens on the threat model, once, outside the pass groups of section 9). **Branch** `docs/w0-wp-00-spec-review`;
+- **Size/review:** M; reviewers: two independent (strategy and architecture lens; independent security lens on the threat model, once, outside the pass groups of section 9, run inside DSH as the other passes are). **Branch** `docs/w0-wp-00-spec-review`;
   **title** `[W0/WP-00] spec-review: Review and approve the claude-sessions specifications`. **Parallel:** none. **Conflicts:** none.
 - **State ownership:** plan 4 "Spec acceptance status": WP-00 is the only writer of spec text.
 
@@ -243,7 +253,7 @@ Every test file in a spec's Testing table is created by exactly one package (nam
 - **Precedent:** `plugins/dsh-delegation-models` (`package.json`, `cordis.patch.yml`, `index.js`).
 - **Tests:** the two scanner tests above; `test/package.test.js` (name, no dependencies, no scripts other than `test`).
 - **Size/review:** S, RC. **Branch** `feat/w1-wp-01-scaffold`; **title** `[W1/WP-01] scaffold: Add plugin skeleton, gates and static scanners`. **Parallel:** none; runs first.
-  **Conflicts:** none. `icon.svg` and `locale/zh.json` wait for WP-43 (the bundle is not installed before then).
+  **Conflicts:** none. `icon.svg` and `locale/zh.json` wait for WP-45 (the bundle is not installed before then).
 - **State ownership:** plan 4 "Changelog entries"; no new state.
 
 #### WP-02: Model contract, fence, Result and the code registry
@@ -267,7 +277,7 @@ Every test file in a spec's Testing table is created by exactly one package (nam
 - **State ownership:** `KNOWN_TYPES` is code constants owned by `src/format.js`; `normalizeTitle` has one definition in `text.js` (architecture 8).
 
 #### WP-04: Synthetic transcript generator
-- **Scope:** the only source of transcript-shaped data in the repository: deterministic, neutral, all 29 line types, the 27 scenarios G01 to G27 as stores, sidecars (including `tool-results` and a non-empty sidecar folder so the sidecar switch can be tested), drift variants and `--bytes` scale output through a stream.
+- **Scope:** the only source of transcript-shaped data in the repository: deterministic, neutral, all 29 line types, the 27 scenarios G01 to G27 and the linked sets L01 to L06 (a parent with a reminder, a child whose head names its own id, a resumed pair, an id with no claimant, forged evidence, independent normalization of every transcript of a set) as stores, sidecars (including `tool-results` and a non-empty sidecar folder so the sidecar switch can be tested), drift variants and `--bytes` scale output through a stream.
 - **Files:** `test/fixtures/make-transcript.js`, `test/fixtures-clean.test.js` (AC-34: generator text and ids, plus the repository-tree scan through `scripts/check-hygiene.js`), `test/generator.test.js` (determinism: same seed, byte-identical output; every scenario writes; the manifest lists every id).
   Goldens are not produced here (WP-13 and WP-14 own them).
 - **Specs:** `context-reconstruction.md` 9 (rules 1 to 7 and the scenario table), `transcript-format.md` 1 and 3.2 (observed key sets), threat model AC-34.
@@ -279,7 +289,7 @@ Every test file in a spec's Testing table is created by exactly one package (nam
 
 #### WP-05: DSH fakes and frozen models
 - **Scope:** the fakes later packages run against, so W4 and W5 never need a live harness.
-- **Files:** `test/fakes/dsh.js` (in-memory `sessionPersistence` that rejects duplicate ids, `workspaceRegistry`, `sessions.prepare` mirroring the DSH Session rules of the digest, `attachments.saveImage`, a fake agent with `session.eventAt` and a settable marker, a fake approval service with `allow`, `reject` and `unavailable`, a fake `ctx` that records `tools.register`, `commands.register`, `systemPrompt.section`, `on`, `tools.guard`, a fake `seam` over `Buffer`s),
+- **Files:** `test/fakes/dsh.js` (in-memory `sessionPersistence` that rejects duplicate ids, `workspaceRegistry`, `sessions.prepare` mirroring the DSH Session rules of the digest, `attachments.saveImage`, a fake agent with `session.eventAt` and a settable marker, a fake approval service with `allow`, `reject` and `unavailable`, a fake `subagents` service (provider registration, `startActivation`, `list_agents`, a `restrict` recorder, a `send_message` recorder, a settable per-child marker), a fake `agent.steer` and `agent/turn-stopping`, an in-memory fake of the ledger directory, a fake `ctx` that records `tools.register`, `commands.register`, `systemPrompt.section`, `on`, `tools.guard`, a fake `seam` over `Buffer`s),
   `test/fixtures/make-model.js` and `test/fixtures/models/*.json` (compacted, whole, interrupted tail, peer messages, unclassified notices, images, unsupported tools), `test/fakes.test.js` (each fake rejects what DSH rejects: gap in `seq`, open turn, orphan result, duplicate call id, `undefined`).
 - **Specs:** `session-import.md` 10 (fakes), `ui.md` 11, `hooks-policy.md` 8; digest D-S 2 (the Session rules); architecture 4.3.
 - **Precedent:** WP-02 models; `dsh-delegation-models/test` for fake `ctx` use.
@@ -316,8 +326,8 @@ Every test file in a spec's Testing table is created by exactly one package (nam
 ### W2: pipeline
 
 #### WP-10: Rooted read seam
-- **Scope:** `store-fs.js`, the only module under `src/` that imports `node:fs`: read-only and rooted (`store`, `userClaude`, a `project` root registered after the cwd was mapped and allowed, and a stat and realpath-only `candidate` handle), a fixed read flag with `O_NOFOLLOW` and `O_NONBLOCK`, refusal of symlinks, FIFOs, devices, hard links and world-writable files, a warning for a foreign owner, no `mkdir` anywhere.
-- **Files:** `src/store-fs.js`, `test/store-readonly.test.js` (static and instrumented; the runtime part extends to a full import in WP-44; negative control that writes to the store), `test/allowlist.test.js` (extended: roots, `candidate` without `open`, `project` outside the floor, `settings*.json` exception, sidecars untouched while `reader.readSidecars` is `false`), `test/hostile-store.test.js` (AC-01, AC-02).
+- **Scope:** `store-fs.js`, the only module under `src/` that imports `node:fs`: read-only and rooted (`store`, `userClaude`, a `project` root registered after the cwd was mapped and allowed, and a stat and realpath-only `candidate` handle; `registerProject({projectRoot, floor})` keeps a map of project roots keyed by real path, idempotent, so two Sessions with different roots coexist), a fixed read flag with `O_NOFOLLOW` and `O_NONBLOCK`, refusal of symlinks, FIFOs, devices, hard links and world-writable files, a warning for a foreign owner, no `mkdir` anywhere.
+- **Files:** `src/store-fs.js`, `test/store-readonly.test.js` (static and instrumented; the static part counts the modules importing `node:fs` and WP-34 extends it for the ledger writer, 14.2; the runtime part extends to a full import in WP-46; negative control that writes to the store), `test/seam-projects.test.js` (reader spec table: idempotent registration, two roots in one process, a root outside its floor refused, a dropped handle re-registered), `test/allowlist.test.js` (extended: roots, `candidate` without `open`, `project` outside the floor, `settings*.json` exception, sidecars untouched while `reader.readSidecars` is `false`), `test/hostile-store.test.js` (AC-01, AC-02).
 - **Specs:** `transcript-reader.md` 1, Testing, Implementation steps 1 and 2, criteria for the seam; threat model TB1, INV-2, INV-3, AC-01, AC-02, AC-05, AC-07 (static part).
 - **Precedent:** WP-03 (`paths.js`).
 - **Size/review:** M, RC and **pass C** (TB1, TB5; reviewed with WP-11). **Branch** `feat/w2-wp-10-read-seam`; **title** `[W2/WP-10] read-seam: Add the rooted read-only file seam and its allowlist`.
@@ -325,8 +335,8 @@ Every test file in a spec's Testing table is created by exactly one package (nam
 - **State ownership:** architecture 8 "Claude transcript" row; plan 4 none new.
 
 #### WP-11: Store listing and streaming reader
-- **Scope:** `createStore`, listing by head and tail probe (`ambiguous-id`, outside-sync-window note), `resolve`, `stat`, `custom-title.json` and gated sidecar reads, the streaming scan into a node table, resume, `readLine`, limits and cancellation; the 450 MB scale script.
-- **Files:** `src/store.js`, `src/reader.js`, `test/store-list.test.js`, `test/reader-scan.test.js`, `test/reader-stability.test.js` (AC-03, including resume), `test/hostile-reader.test.js` (AC-04), `test/scale.js` (manual).
+- **Scope:** `createStore`, listing by head and tail probe (`ambiguous-id`, outside-sync-window note), `resolve`, `stat`, `custom-title.json` and gated sidecar reads, the streaming scan into a node table, resume, `readLine`, limits and cancellation; `probeHeads` and `Store.relatedIndex` (the reverse index of local ids by head probe only, bounded by `limits.maxLinkProbes` and `limits.linkProbeTimeMs`, resumed chains ordered by first activity); the 450 MB scale script.
+- **Files:** `src/store.js`, `src/reader.js`, `test/store-list.test.js`, `test/reader-scan.test.js`, `test/reader-stability.test.js` (AC-03, including resume), `test/hostile-reader.test.js` (AC-04), `test/related-index.test.js` (linked sets L01 to L05, hostile ids, probe limits), `test/scale.js` (manual).
 - **Specs:** `transcript-reader.md` Interfaces, Limits, behaviour 2 to 4, Testing, steps 3 and 4; `transcript-format.md` 4; threat model AC-03, AC-04, AC-05.
 - **Precedent:** WP-10; the generator for every input.
 - **Size/review:** L, RC and **pass C** (TB1: bounded memory and typed failures on hostile input).  Run `node test/scale.js` once and update the `Verify` limits through a contract PR if the figures differ.
@@ -360,11 +370,10 @@ Every test file in a spec's Testing table is created by exactly one package (nam
   **title** `[W2/WP-14] budget: Add size budget, title rules, gated sidecars and image wiring`. **Parallel:** none. **Conflicts:** `src/normalize.js` (after WP-13 only).
 - **State ownership:** plan 4 "Golden normalized models".
 
-
-### W3: policies and reports
+### W3: policies and graph
 
 #### WP-20: Tool map table and call engine
-- **Scope:** the table from every Claude tool seen to a DSH tool, argument map or disposition; lookup order, alias handling, argument validation against the DSH schema, MCP families (whole-word matching), plan-tool details; the exports `mapCall`, `classify`, `dshToolFor` and `displayName`; never throws and never executes.
+- **Scope:** the table from every Claude tool seen to a DSH tool, argument map or disposition; lookup order, alias handling, argument validation against the DSH schema, MCP families (whole-word matching), plan-tool details; the exports `mapCall`, `classify`, `dshToolFor` and `displayName`; the linked-session rows (`SendMessage` and `send_message` to a `local_` id present in `ctx.linked` map to DSH `send_message`, else a note; `start_session` and `hand_off_to_session` map to `subagent`; `list_sessions`, `get_session`, `list_events` and `search_session_transcripts` map to the links tools; `archive_session`, `stop_session`, `set_session_model` and `get_usage` are unsupported with an explanation); never throws and never executes.
 - **Files:** `src/toolmap-table.js`, `src/toolmap.js`, `test/toolmap.test.js` (one golden case per row; the VF inventory list fixture), `test/toolmap-drift.test.js`, `test/toolmap-hostile.test.js` (names over 64 characters shown as `unknown tool #n`, family words inside longer tokens), `test/toolmap-pure.test.js`, `test/fixtures/toolmap-calls.json`.
 - **Specs:** `tool-mapping.md` 1 to 3, 7 (Q5), steps 1 and 2; threat model TB2, TB7 (unknown names normalized), T-20.
 - **Precedent:** WP-02 (`fence.js` is the only import).
@@ -383,12 +392,12 @@ Every test file in a spec's Testing table is created by exactly one package (nam
 - **State ownership:** plan 4 "Live tool-schema fixture".
 
 #### WP-22: Working-directory mapping and instructions
-- **Scope:** `mapCwd` (prefix map, `allowedRoots`, explicit user choice, fallback; the directory must exist and resolve under an allowed root, `/`, home and the user Claude folder always refused; `cwd-missing` and `cwd-not-allowed`; nothing is ever created), `locateProject` (floor, `.git` search never above it), `CLAUDE.md` with `@` imports (depth, cycles, duplicates, budget, extension allowlist `.md .markdown .txt`, hidden-directory refusal, dedup against what DSH renders including its budget), and the project generator.
+- **Scope:** `mapCwd` (called once for the root and once for each selected child, each against the same allowed roots) (prefix map, `allowedRoots`, explicit user choice, fallback; the directory must exist and resolve under an allowed root, `/`, home and the user Claude folder always refused; `cwd-missing` and `cwd-not-allowed`; nothing is ever created), `locateProject` (floor, `.git` search never above it), `CLAUDE.md` with `@` imports (depth, cycles, duplicates, budget, extension allowlist `.md .markdown .txt`, hidden-directory refusal, dedup against what DSH renders including its budget), and the project generator.
 - **Files:** `src/instructions.js`, `test/paths-map.test.js`, `test/instructions.test.js`, `test/hostile-imports.test.js` (AC-18 to AC-20), `test/hostile-paths.test.js` (AC-26, AC-27), `test/fixtures/make-project.js`.
 - **Specs:** `instructions-and-settings.md` 1 to 4, 7, Testing, steps 1 and 2; threat model TB3, TB5, AC-18 to AC-20, AC-26, AC-27, OD-1.
 - **Precedent:** WP-10 (all reads go through the seam and its `candidate` handle), WP-04 (generator rules).
 - **Size/review:** L, RC and **pass E** (TB3, TB5: path escape and `@import` traversal; reviewed with WP-23). **Branch** `feat/w3-wp-22-instructions`;
-  **title** `[W3/WP-22] instructions: Map the working directory and load CLAUDE.md with imports`. **Parallel:** WP-20, WP-25, WP-26. **Conflicts:** `src/instructions.js` is extended by WP-24 (after).
+  **title** `[W3/WP-22] instructions: Map the working directory and load CLAUDE.md with imports`. **Parallel:** WP-20, WP-26. **Conflicts:** `src/instructions.js` is extended by WP-24 (after).
 - **State ownership:** architecture 8 "Preamble and instructions" (boundary with the DSH instruction plugin); plan 4 "Synthetic transcripts and projects".
 
 #### WP-23: Settings and permission rules
@@ -410,13 +419,13 @@ Every test file in a spec's Testing table is created by exactly one package (nam
   **Parallel:** WP-21, WP-25, WP-26. **Conflicts:** `src/instructions.js` (after WP-22).
 - **State ownership:** architecture 8 "Preamble and instructions".
 
-#### WP-25: Linked-session report (v1)
-- **Scope:** `links.js` v1: both id forms from the reminder and side-note hints (taken from injected line classes only), the graph (`parent-reported`, `resumed` chain, unresolved with reason, `continued-in` and `derived-from` edges by uuid only, cycle cut, limits), history notes; the report behind `claude_sessions_links`. Starts, restores and messages nothing.
-- **Files:** `src/links.js`, `test/links-extract.test.js`, `test/links-graph.test.js`, `test/links-notes.test.js`, `test/links-hostile.test.js`, `test/fixtures/make-links.js`.
-- **Specs:** `linked-sessions.md` 2, 3, 4, 7, 9, 10 step 1; `transcript-format.md` 3.5; threat model TB7 (T-38 to T-40 stay out of v1 by Q1).
-- **Precedent:** WP-13 (the injected-line classification feeds the forgery guard), WP-03 (`link-hints`).
-- **Size/review:** M, RC (the package acts on nothing). **Branch** `feat/w3-wp-25-links-report`;
-  **title** `[W3/WP-25] links-report: Build and report the linked-session graph without acting on it`. **Parallel:** WP-20 to WP-24, WP-26. **Conflicts:** none.
+#### WP-25: Link graph, report and history notes
+- **Scope:** `links.js` graph builder: both id forms from the reminder and side-note hints (taken from injected line classes only), resolution of `local_<id>` to a uuid through the related index (`Store.relatedIndex`) and the model's `LinkRef` values, relations `parent-reported` and `resumed` (an ambiguous chain, never a silent pick), `continued-in` and `derived-from` edges by uuid only, unresolved links reported with a reason and never guessed, cycle cut, `links.maxNodes` and `links.maxDepth`, deterministic order and coverage statistics; the report behind `claude_sessions_links`; rendering of history that mentions linked sessions as quoted notes or mapped history calls (a `send_message` call only for confirmed ids). The graph acts on nothing: the tree preview, restore and messaging are WP-40, WP-42 and WP-43.
+- **Files:** `src/links.js`, `test/links-extract.test.js`, `test/links-graph.test.js`, `test/links-notes.test.js`, `test/links-hostile.test.js` (AC-40 builder side), `test/fixtures/make-links.js` (resumed duplicates, cycles and forged text on top of the generator's linked sets).
+- **Specs:** `linked-sessions.md` 1 to 4, 9, 11, 12 step 1, criteria 1, 2, 4, 14; `transcript-format.md` 3.5; threat model TB7, AC-40.
+- **Precedent:** WP-13 (the injected-line classification feeds the forgery guard), WP-03 (`link-hints`), WP-11 (`relatedIndex`).
+- **Size/review:** L, RC with its security lens (the graph only reads). **Branch** `feat/w3-wp-25-links-graph`;
+  **title** `[W3/WP-25] links-graph: Build and report the linked-session graph without acting on it`. **Parallel:** WP-21 to WP-24, WP-26. **Conflicts:** `src/links.js` is extended by WP-42 and WP-43 (after).
 - **State ownership:** architecture 8 "Linked-session graph" (in memory, recomputed); plan 4 "Synthetic transcripts and projects".
 
 #### WP-26: Hook fallback text (v1)
@@ -430,25 +439,25 @@ Every test file in a spec's Testing table is created by exactly one package (nam
 ### W4: import
 
 #### WP-30: Marker, ids and `validateSeed`
-- **Scope:** the Session id `claude-<transcriptId>` and its suffix sequence, marker encode and decode (the marker carries a `rules` field and no cwd; a missing `rules` reads as on), and `validateSeed` (contiguous `seq`, closed turns, balanced calls, lossless JSON, event types limited to the ten of `session-import.md` 3.2).
-- **Files:** `src/continuation.js`, `test/marker.test.js` (AC-22: forged markers in a user message, a tool result, a late event or another `source.kind` are ignored), `test/session-id.test.js` (AC-28), `test/seed-valid.test.js`.
+- **Scope:** the Session id `claude-<transcriptId>` and its suffix sequence, marker encode and decode (the marker carries `rules` and `role` (`root` or `child`) and no cwd; a missing `rules` reads as on), `readLinked(text)` for the `claude-sessions-linked` notice line (names only, validated like the marker, only from the plugin's own notice at its position), and `validateSeed` (contiguous `seq`, closed turns, balanced calls, lossless JSON, event types limited to the ten of `session-import.md` 3.2).
+- **Files:** `src/continuation.js`, `test/marker.test.js` (AC-22: forged markers or linked lines in a user message, a tool result, a late event or another `source.kind` are ignored; `role` validated), `test/session-id.test.js` (AC-28), `test/seed-valid.test.js`.
 - **Specs:** `session-import.md` 2, 4.1, 4.3 (validation), 10, 11 step 1; threat model TB6, AC-22, AC-28.
 - **Precedent:** WP-05 (fakes).
 - **Size/review:** M, RC and **pass F** (TB6: the marker gates the instruction provider and the project rules; reviewed with WP-31). **Branch** `feat/w4-wp-30-marker`;
-  **title** `[W4/WP-30] marker: Add Session ids, the continuation marker and seed validation`. **Parallel:** none. **Conflicts:** none.
+  **title** `[W4/WP-30] marker: Add Session ids, the continuation marker and seed validation`. **Parallel:** WP-34. **Conflicts:** none.
 - **State ownership:** architecture 8 "Session-to-transcript link".
 
 #### WP-31: Seed and notice templates
-- **Scope:** `toSeed`: header (cwd and standard fields only, from the mapped directory decided once at import), empty system head, provenance notice (static, counts only, escaped), the summary as a fenced checkpoint message, the tail as turns and steps, tool traffic rewritten through the tool map, notes for unmapped tools, `user-unclassified` notices as fenced quotes, pinned title, image attachments through `saveImage` only when images are kept (placeholders otherwise), the hook paragraph and the list of previewed skill names (used by `imported` skill exposure).
+- **Scope:** `toSeed`: header (cwd and standard fields only, from the mapped directory decided once at import), empty system head, provenance notice (static, counts only, escaped), the summary as a fenced checkpoint message, the tail as turns and steps, tool traffic rewritten through the tool map, notes for unmapped tools, `user-unclassified` notices as fenced quotes, pinned title, image attachments through `saveImage` only when images are kept (placeholders otherwise), the hook paragraph, the machine-readable `claude-sessions-linked` line carrying the confirmed child list (at most `links.maxChildren` names, absent without a confirmed list) and the list of previewed skill names (used by `imported` skill exposure).
 - **Files:** `src/seed.js`, `src/notice-template.js`, `test/seed.test.js` (AC-10, AC-11: golden event lists), `test/no-replay.test.js` (AC-10, INV-4), `test/seed-notice.test.js`, `test/seed-hostile.test.js` (AC-08, AC-09 seed scanner), `test/seed-title-pin.test.js`, `test/no-new-events.test.js`.
 - **Specs:** `session-import.md` 3, 5, 10, 11 step 2; `tool-mapping.md` 3.7 and 6; threat model AC-08 to AC-11, INV-4, INV-5.
 - **Precedent:** WP-30, WP-21, WP-26, WP-02 (`fence`).
 - **Size/review:** L, RC and **pass F** (TB2: every non-user string fenced; the user role only for `authority: user`). Risk: the largest spec with many `Verify` items (SI-V2, SI-V3, SI-V12) that can force a rework of the event shape. **Branch** `feat/w4-wp-31-seed`;
-  **title** `[W4/WP-31] seed: Turn the normalized model into a validated Session seed`. **Parallel:** none. **Conflicts:** `src/notice-template.js` is extended by WP-33 (after).
+  **title** `[W4/WP-31] seed: Turn the normalized model into a validated Session seed`. **Parallel:** WP-34. **Conflicts:** `src/notice-template.js` is extended by WP-33 (after).
 - **State ownership:** architecture 8 "Preamble and instructions" (the seed notice lives in the Session log).
 
 #### WP-32: Import flow
-- **Scope:** `importSession` inside the gate of WP-40: resolve the cwd once (`cwd-missing` refuses and creates nothing), build images, store-wide id check, `prepare`, `create`, `append`, `flush`, `close`, attach, warm cache; typed failures at every step, idempotence and the re-import suffix, the caps of 4.4. The lock and the global budget are the gate's; `import.js` runs inside it and never holds it.
+- **Scope:** `importSession` inside the gate of WP-40: resolve the cwd once (`cwd-missing` refuses and creates nothing), build images, store-wide id check, `prepare`, `create`, `append`, `flush`, `close`, attach, warm cache; typed failures at every step, idempotence and the re-import suffix, the caps of 4.4. The lock and the global budget are the gate's; `import.js` runs inside it and never holds it. After the Session is written it calls an injected `recordContinuation(entry)` (a no-op by default; WP-40 wires the ledger); a ledger failure is a warning and never fails the import.
 - **Files:** `src/import.js`, `test/import-failure.test.js` (AC-30: failure injected at each step; nothing created when `prepare` throws; attach failure then retry attaches only), `test/import-idempotent.test.js`, `test/size-bounds.test.js`.
 - **Specs:** `session-import.md` 2, 4, 7, 8, 11 step 3, criteria; architecture 10 failure table; threat model section 7 (hostile-input recipe), TB6, AC-30.
 - **Precedent:** WP-31; the DSH importer named in `session-import.md` 1.
@@ -457,105 +466,122 @@ Every test file in a spec's Testing table is created by exactly one package (nam
 - **State ownership:** architecture 8 "Imported DSH Session"; plan 4 "Scale figures".
 
 #### WP-33: Instruction delivery and the continuation cache
-- **Scope:** the `agent/created` listener that caches marker lookups per Session and calls `exposeSkills` for marked Sessions in `imported` mode, `isContinued(agent)` and `continuation(agent)` (read by the policy listener of WP-50), the `systemPrompt.context` provider gated on the marker with stable bounded text, `delivery.mode` fallback to notice only with a visible warning. The provider takes the cwd from the Session header and never re-maps it.
+- **Scope:** the `agent/created` listener that caches marker lookups per Session and calls `exposeSkills` for marked Sessions in `imported` mode, `isContinued(agent)` and `continuation(agent)` (read by the policy listener of WP-50 and the guards of WP-43), the `systemPrompt.context` provider gated on the marker with stable bounded text, `delivery.mode` fallback to notice only with a visible warning. The provider takes the cwd from the Session header and never re-maps it.
 - **Files:** `src/deliver.js`, `src/notice-template.js` (provider text), `test/delivery.test.js` (includes the header-cwd case: imported with an explicit cwd choice, resumed, the pack root equals the header cwd; and AC-21: only the previewed skill names are registered, a skill file added after the preview is not), `test/delivery-hostile.test.js` (nothing without a marker or for a forged marker).
 - **Specs:** `session-import.md` 6, 11 step 4; `instructions-and-settings.md` 3 and Interfaces; architecture D3, 4.3; threat model AC-22.
 - **Precedent:** WP-30; `dsh-delegation-models/index.js` (context reads through `AssembleContext.agent`).
 - **Size/review:** M, RC and **pass G** (TB6, TB3: marker gating and text size). **Branch** `feat/w4-wp-33-delivery`;
-  **title** `[W4/WP-33] delivery: Deliver the instruction pack to continued Sessions only`. **Parallel:** WP-32. **Conflicts:** `src/notice-template.js` (after WP-31).
+  **title** `[W4/WP-33] delivery: Deliver the instruction pack to continued Sessions only`. **Parallel:** WP-32, WP-34. **Conflicts:** `src/notice-template.js` (after WP-31); the link lines of the provider text are added by WP-43.
 - **State ownership:** architecture 8 "Preamble and instructions"; "The notion this session is continued" (hooks-policy 7).
 
-### W5: surface and v1 release
+#### WP-34: Continuation ledger
+- **Scope:** the continuation ledger of `session-import.md` 4.6: a single plugin-owned JSON file in the DSH data area, **outside** the Claude store, the user Claude folder and any repository. `ledger.js` is pure (closed schema with no transcript content, parse and repair, discard counting, verification states `ok`, `gone`, `mismatch`, `unverified`, rebuild from Session markers only); `ledger-fs.js` is the only write path of the plugin and exports `readLedger`, `writeLedgerAtomic` and `setAside`: a directory of mode 0700, a temp file opened `O_EXCL` with mode 0600, `fsync`, rename, one in-process writer, refusal of symlinks, non-regular files, foreign owners and loose modes (`ledger-untrusted`), a corrupt file set aside, a path check at load and before every write (`ledger-path-refused`). `ledger.record`, `rebuildLedger` and the `ledger.enabled`, `ledger.path`, `ledger.maxEntries` and `ledger.maxBytes` keys. The ledger is a hint: an import and the gate never read it.
+- **Files:** `src/ledger.js`, `src/ledger-fs.js`, `src/continuation.js` (the `record` and `rebuild` entry points), `test/ledger-file.test.js` (AC-44), `test/ledger-path.test.js` (AC-44), `test/ledger-hint.test.js` (AC-45), `test/ledger-rebuild.test.js` (AC-46); the static fs-importer check of `store-readonly.test.js` is extended in this package to name exactly `store-fs.js` and `ledger-fs.js` (14.2).
+- **Specs:** `session-import.md` 4.6, 9, 10, 11; `ui.md` 5 (`ledger.*` keys); threat model INV-2, INV-3, AC-44 to AC-46, TV9; `Verify` SI-V9, SI-V16.
+- **Precedent:** `plugins/dsh-delegation-models/src/state.js` (atomic JSON state under the profile directory) and WP-10 (seam style and instrumented fs).
+- **Size/review:** M, RC and **pass H** (the plugin's only write path: path confinement, modes and atomicity). **Branch** `feat/w4-wp-34-ledger`; **title** `[W4/WP-34] ledger: Add the continuation ledger outside the Claude store`.
+  **Parallel:** WP-31 to WP-33. **Conflicts:** `src/continuation.js` (after WP-30), `test/store-readonly.test.js` (append-only).
+- **State ownership:** plan 4 "Continuation ledger"; session-import 9.
 
-#### WP-40: Service, import gate, list and preview tools
-- **Scope:** `service.js` (`createService(ctx, config)`: list, preview over C1 to C5, C3, C4), the **import gate** (per-transcript lock, global admission budget `import.budgetBytes`, abort listener; both preview and import enter it and release in one `finally`; the only caller of C6), the tool registrations for `claude_sessions_list`, `claude_sessions_preview` and `claude_sessions_links`, the list and preview caches, the `unsupported-dsh` fallback in `apply`.
-- **Files:** `index.js` (`apply`, service checks, registrations), `src/service.js`, `test/tools-list.test.js`, `test/preview.test.js` (AC-13, AC-16: counts, estimate, route `provider/model`, masked and unclassified counts, mapped cwd and how it was chosen, no message text, reasoning absent), `test/ui-registrations.test.js` (the inventory of `ui.md` criterion 1 for this build).
-- **Specs:** `ui.md` 2, 3, 6, 11, 12 step 2, criteria 1, 6; `session-import.md` 4.3 and 4.4 (budget, estimate); threat model AC-13, AC-16, AC-31 (gate), OD-5.
+### W5: surface and policy
+
+#### WP-40: Service, import gate, list and tree preview
+- **Scope:** `service.js` (`createService(ctx, config)`: list, preview over C1 to C5, C3, C4, C10), the **import gate** (per-transcript lock, global admission budget `import.budgetBytes`, abort listener; preview and import enter it and release in one `finally`; the only caller of C6), the **tree preview** (`tree`: the root and every candidate child with status and reason, folder key, title, counts, mapped cwd and how it was chosen, teammate name, selected bytes and the route; one reservation for the whole tree; total against `links.maxTreeBytes`; the preview key covers the root, the sorted child keys, the skill names and the options), the list view with the ledger's verified "continued in DSH" rows and the `rebuild` option, the tool registrations for `claude_sessions_list`, `claude_sessions_preview` and `claude_sessions_links`, the list and preview caches, the wiring of `recordContinuation` to the ledger, the `unsupported-dsh` fallback in `apply`.
+- **Files:** `index.js` (`apply`, service checks, registrations), `src/service.js`, `test/tools-list.test.js`, `test/preview.test.js` (AC-13, AC-16: counts, estimate, route `provider/model`, masked and unclassified counts, mapped cwd and how it was chosen, no message text, reasoning absent), `test/import-tree.test.js` (session-import 4.5: one reservation per scan, the tree cap, the preview key), `test/links-tree-budget.test.js` (AC-41), `test/ui-registrations.test.js` (the inventory of `ui.md` criterion 1 for this build).
+- **Specs:** `ui.md` 2, 3, 6, 11, 12 steps 2, criteria 1, 6; `session-import.md` 4.3 to 4.5; `linked-sessions.md` 5.1, 5.2, 12 step 2, criterion 3; threat model AC-13, AC-16, AC-31 (gate), AC-41, OD-5.
 - **Precedent:** WP-05 (fake `ctx`); `dsh-delegation-models/index.js` registrations as effects.
-- **Size/review:** L, RC (read-only tools; the gate's lifetime tests are in WP-41). **Branch** `feat/w5-wp-40-service`;
-  **title** `[W5/WP-40] service: Add the shared service, the import gate and the list and preview tools`. **Parallel:** none. **Conflicts:** `index.js` and `src/service.js` are extended by WP-41 and WP-42 (sequential).
-- **State ownership:** `ui.md` 10 "List cache, preview cache, import gate"; architecture 8 "Import lock and progress".
+- **Size/review:** L, RC and **pass I** (TB6, TB7: the preview and its token decide what one confirmation covers; reviewed with WP-41). **Branch** `feat/w5-wp-40-service`;
+  **title** `[W5/WP-40] service: Add the service, the import gate, the list and the tree preview`. **Parallel:** WP-50 (not WP-41, which extends the same files). **Conflicts:** `index.js` and `src/service.js` are extended by WP-41, WP-42, WP-43 and WP-44 (sequential).
+- **State ownership:** `ui.md` 10 "List cache, preview cache, import gate"; architecture 8 "Import lock and progress"; plan 4 "Continuation ledger".
 
 #### WP-41: Import tool, preview token and approval
-- **Scope:** `claude_sessions_import` (`rules` option reaches the marker), the preview-token check (transcript id, size, mtime, cwd, options hash; TTL; token charset and length as in the threat model), the `tools/pre-execute` listener that returns only deny or ask with a sanitized capped approval text (folder key, title, counts, cwd, provider/model route), subagent callers refused, an import reference only from the plugin's own listing.
+- **Scope:** `claude_sessions_import` (`rules` option reaches the marker; `children` names the confirmed list, at most `links.maxChildren`, resolved ids only; `cwds` per-child user choices; `map` resolves an ambiguous child with a uuid in the store), the preview-token check (root key, sorted child keys, size, mtime, mapped cwd, options hash; TTL; token charset and length as in the threat model; a different list or a changed transcript gives `stale-preview`), the `tools/pre-execute` listener that returns only deny or ask with a sanitized capped approval text naming every transcript of the list (folder key, title, counts, cwd), the total and the provider/model route, subagent callers refused, an import reference only from the plugin's own listing, the confirmed list written into the root's seed notice.
 - **Files:** `src/service.js`, `index.js`, `src/approval.js`, `test/tools-import.test.js`, `test/import-authorization.test.js` (AC-29: fake approval service allow, reject, unavailable), `test/import-lock.test.js` (AC-31: spec table owner session-import; a fake `close` that resolves late, release on every path).
-- **Specs:** `ui.md` 3, 7, 12 step 3, criteria 3 to 5; `session-import.md` 4.3, 10; architecture 7.2; threat model TB6, TB7, AC-29, AC-31, T-28.
+- **Specs:** `ui.md` 3, 7, 12 step 3, criteria 3 to 5; `session-import.md` 4.3, 4.5, 10; `linked-sessions.md` 5.2, 5.3; architecture 7.2; threat model TB6, TB7, AC-29, AC-31, T-28.
 - **Precedent:** WP-40; DSH approval path in the digest D-A 4.
-- **Size/review:** L, RC and **pass H** (TB6, TB7: the confirmation path decides whether history can trigger a write; reviewed with WP-42). **Branch** `feat/w5-wp-41-import-tool`;
-  **title** `[W5/WP-41] import-tool: Add the import tool with preview token and approval`. **Parallel:** none. **Conflicts:** `index.js`, `src/service.js` (after WP-40).
-- **State ownership:** `ui.md` 10 "Approval decision" and "Preview (derived)".
+- **Size/review:** L, RC and **pass I** (the confirmation path decides whether history can trigger a write). **Branch** `feat/w5-wp-41-import-tool`;
+  **title** `[W5/WP-41] import-tool: Add the import tool with a named child list and approval`. **Parallel:** WP-50. **Conflicts:** `index.js`, `src/service.js` (after WP-40).
+- **State ownership:** `ui.md` 10 "Approval decision" and "Preview (derived)"; plan 4 "Confirmed child list".
 
-#### WP-42: Slash command, guide section and copy deck
-- **Scope:** `/claude-sessions` with `list`, `preview`, `import [--yes]` (`--yes` needs a live preview entry, otherwise it previews and stops), `links`, `refresh`, `help`; the guide prompt section (rendered only when the tools are visible); `copy.js` text keyed by id with a copy key and a recovery line for **every** code in `src/codes.js`.
-- **Files:** `src/commands.js`, `src/copy.js`, `index.js`, `test/command.test.js` (2 KiB input limit, grammar), `test/guide.test.js`, `test/a11y-copy.test.js` (every code of every spec has copy), `test/ui-hostile.test.js`, `test/ui-registrations.test.js` (extended to the final v1 set).
-- **Specs:** `ui.md` 4, 7, 8, 12 step 4, criteria 4, 7, 8; architecture D4, 7.2; threat model TB6, TB7 (UI-V3).
+#### WP-50: Restrict-only project-rule enforcement
+- **Scope:** C8 in `hooks.js`: a `tools/pre-execute` listener returning `deny` for matching deny rules and `ask` for ask rules (under approval policy `never` an `ask` ends as a deny) plus a `ctx.tools.guard` for denies that must survive listener order; only for agents whose Session carries the marker with rules on, rules from the pack of the Session's header cwd read from the continuation cache, paths resolved through the seam's `candidate` handle; `policy.enforceProjectRules` (default `true`); messages `rule-deny` and `rule-ask`; bounded rule count, length and matching cost. The listener and guard also apply inside restored children, which carry their own markers.
+- **Files:** `src/hooks.js` (extended: the `decide` function, the listener and the guard registration), `test/policy.test.js` (AC-24, AC-25, T-28: never `allow`, never a `RegExp` from input, a rule from another cwd not applied), `test/hooks-deny-only.test.js`, `test/hooks-no-exec.test.js`.
+- **Specs:** `hooks-policy.md` 5, 7, 8, 9 step 2, criteria 1, 3, 4; `instructions-and-settings.md` 5 (`Rule[]`, `matchRule`); threat model TB4, AC-24, AC-25, AC-37, AC-38; architecture D6, C8; HP-V7, HP-V8 `Verify`.
+- **Precedent:** WP-23 (`matchRule`), WP-33 (`continuation(agent)`), WP-26 (`hooks.js`).
+- **Size/review:** L, RC and **pass J** (TB4: never grant, guard order); risk: live-only behaviour of `restrict` and guard order. **Branch** `feat/w5-wp-50-policy`; **title** `[W5/WP-50] policy: Enforce imported deny and ask rules without ever granting`.
+  **Parallel:** WP-40, WP-41. **Conflicts:** `index.js`, `src/hooks.js` (WP-51 and WP-52 follow).
+- **State ownership:** architecture 8 "Settings policy cache"; hooks-policy 7 "Rule set and its enforcement".
+
+#### WP-51: Cost-justification and model-policy gates
+- **Scope:** the `hooks.*` gate configuration compiled once at `apply` (length caps, no flags beyond `i` and `m`, a time-budget match on inputs capped at 64 KiB; a pattern that fails to compile or matches the empty string disables its gate with `hook-config-invalid`), the cost-justification gate (a delegation brief must state how its cost was chosen) and the model-policy gate (a review delegation must not use a model the owner lists as lightweight), both deny-only through `ctx.tools.guard`, stable codes, fail closed on their own tools only, `hooks.scope` `continued` or `all`.
+- **Files:** `src/hooks.js` (extended), `test/hooks-gates-defaults.test.js`, `test/hooks-cost-justification.test.js`, `test/hooks-model-policy.test.js`, `test/hooks-errors.test.js`; `test/hooks-no-exec.test.js` and `test/hooks-deny-only.test.js` extended.
+- **Specs:** `hooks-policy.md` 6.1, 6.3 to 6.6, 8, 9 step 3, criteria 4, 5; threat model AC-37 to AC-39; HP-V6 `Verify`.
+- **Precedent:** WP-50 (`hooks.js` guard registration).
+- **Size/review:** M, RC and **pass J** (deny messages as an injection surface; regex time budget). **Branch** `feat/w5-wp-51-gates`; **title** `[W5/WP-51] gates: Add the cost-justification and model-policy gates`.
+  **Parallel:** WP-40, WP-41. **Conflicts:** `src/hooks.js` (after WP-50).
+- **State ownership:** hooks-policy 7 "Hook and gate configuration" and "Compiled gate patterns".
+
+#### WP-52: Stop gate, turn-end steer and reset function
+- **Scope:** the per-Session added-line counter from `tools/post-execute` (`write.content`, `edit.new_string`, and `bash.command` lines when configured), the deny at `hooks.stopGate.maxAddedLines`, the one steer per turn from an `agent/turn-stopping` listener (a per-turn flag is the loop guard; `steer: false` makes none), the reset function that only the human command can call (the subcommand itself is wired in WP-44), and the tamper rules: gate configuration is read once at `apply`, no tool, command or listener changes a gate setting or counter except the reset, gates survive a preceding `allow` listener and apply in restored children with their own counters.
+- **Files:** `src/hooks.js` (extended), `test/hooks-stop-gate.test.js`, `test/hooks-tamper.test.js` (hooks-policy table owner; AC-38).
+- **Specs:** `hooks-policy.md` 6.2, 6.5, 6.6, 8, 9 step 3, criteria 5, 6; `ui.md` 4 (`hooks reset stopGate`); threat model AC-38, AC-39, T-49, T-50; HP-V4, HP-V5 `Verify`.
+- **Precedent:** WP-51.
+- **Size/review:** M, RC and **pass J**, diff-limited to the counter, the steer and the reset path. **Branch** `feat/w5-wp-52-stop-gate`; **title** `[W5/WP-52] stop-gate: Add the added-lines stop gate, its single steer and reset`.
+  **Parallel:** WP-40, WP-41. **Conflicts:** `src/hooks.js` (after WP-51).
+- **State ownership:** plan 4 "Message and gate counters"; hooks-policy 7 "Stop-gate counter" (memory only; a restart resets it).
+
+### W6: linked children and v1 release
+
+#### WP-42: Teammate names, continuable provider and restore
+- **Scope:** the name function (`(nameHint, localId)` to a DSH name, at most 32 characters, never `lead`, collision suffix), the continuable-child provider (`prepareContinuable` returns a seed for the child that passes `validateSeed`, with the child's own marker `role: "child"`, header cwd, notice and pack), and **restore**: `claude_sessions_restore_links` and the service call that, inside the continued Session, reads the confirmed list with `readLinked`, restores children sequentially under one gate entry (the locks of every child and one reservation for the call held until the last `startActivation` returns), re-scans and compares the preview key per child, runs the child under the root's route and the default preset with a tool set restricted to at most the root's, records each child in the ledger, is idempotent by name, and refuses an id off the list unless its own tree preview is confirmed through the approval path. Historic calls are never executed.
+- **Files:** `src/links.js` (extended), `src/service.js`, `index.js`, `test/links-names.test.js`, `test/links-restore.test.js` (AC-43), `test/linked-confused-deputy.test.js` (T-38, AC-43).
+- **Specs:** `linked-sessions.md` 5.3 to 5.5, 9, 11, 12 step 3, criteria 5, 6, 11; `session-import.md` 4.5 items 4 and 5; `ui.md` 3, 7; threat model TB6, TB7, AC-43, T-38, T-48; LS-V3, LS-V5, LS-V6 `Verify`.
+- **Precedent:** WP-31 (`toSeed`), WP-41 (approval), WP-25, the DSH subagent manager named in the spec (fork provider precedent).
+- **Size/review:** L, RC and **pass K** (TB7: confused deputy, restore approval, caps); risk: live-only subagent behaviour. **Branch** `feat/w6-wp-42-restore`; **title** `[W6/WP-42] restore: Restore confirmed linked sessions as continuable teammates`.
+  **Parallel:** none. **Conflicts:** `src/links.js`, `src/service.js`, `index.js` (after WP-41).
+- **State ownership:** architecture 8 "Teammate (child) Sessions" (owned by the DSH subagent manager); plan 4 "Confirmed child list", "Continuation ledger".
+
+#### WP-43: Messaging bound, read tool and provider link lines
+- **Scope:** the deny-only `tools/pre-execute` listener and the same check in `ctx.tools.guard` that cap DSH's `send_message` inside a restored tree (`links.maxMessagesPerChild`, `links.maxMessagesPerTree`; targets outside the tree ignored; counters in memory per root Session, reset only by a human command), the cap on active restored children, `claude_sessions_links_read` (paged transcript reads through C1 offsets, `query` search over one linked transcript or the resolved nodes within a time budget, fenced excerpts, denied for an unresolved id), the link lines of the continuation provider text (`local_a = teammate {name} ({status})`, the usage sentence and the graph as plain lines, no transcript text), and the human reset function behind `links reset <name>`.
+- **Files:** `src/links.js` (extended), `src/notice-template.js` and `src/deliver.js` (provider link lines), `src/service.js`, `index.js`, `test/links-amplification.test.js` (AC-42), `test/links-read.test.js`.
+- **Specs:** `linked-sessions.md` 6, 7, 9, 11, criteria 12, 15; `session-import.md` 6.2 item 4; threat model T-47, AC-42; LS-V7 `Verify`.
+- **Precedent:** WP-42, WP-50 (guard and listener pair).
+- **Size/review:** M, RC and **pass K** (amplification: restore starts no agent and sends no message; the tree cap stops a message loop). **Branch** `feat/w6-wp-43-links-tools`; **title** `[W6/WP-43] links-tools: Bound linked-session messaging and add the read tool`.
+  **Parallel:** none. **Conflicts:** `src/links.js`, `src/service.js`, `index.js` (after WP-42); `src/notice-template.js` and `src/deliver.js` (after WP-33).
+- **State ownership:** plan 4 "Message and gate counters".
+
+#### WP-44: Slash command, guide section and copy deck
+- **Scope:** `/claude-sessions` with `list [--rebuild]`, `rebuild`, `preview`, `import [--children] [--yes]` (`--yes` needs a live preview entry for the same options, otherwise it previews and stops), `links`, `restore [ids]` (confirmed ids restore without a second prompt; an id off the list needs `--yes` after its own preview), `links reset <name>`, `hooks reset stopGate`, `refresh`, `help`; the guide prompt section (rendered only when the tools are visible); `copy.js` text keyed by id with a copy key and a recovery line for **every** code in `src/codes.js`.
+- **Files:** `src/commands.js`, `src/copy.js`, `index.js`, `test/command.test.js` (2 KiB input limit, grammar), `test/guide.test.js`, `test/a11y-copy.test.js` (every code of every spec has copy), `test/ui-hostile.test.js`, `test/ui-registrations.test.js` (extended to the final v1 set: six tools, one command, the guide section, the context provider, the listeners, the guards, the skill registration).
+- **Specs:** `ui.md` 3, 4, 7, 8, 12 step 4, criteria 4, 7, 8; architecture D4, 7.2; threat model TB6, TB7 (UI-V3).
 - **Precedent:** WP-41.
-- **Size/review:** M, RC and **pass H**, diff-limited to the typed `--yes` path and `refresh` (UI-V3 is `Verify`: if a model can invoke a command, `--yes` is not a human confirmation and the command must also use `ask`; WP-45 settles it).
-  **Branch** `feat/w5-wp-42-command`; **title** `[W5/WP-42] command: Add the slash command, the guide section and the copy deck`. **Parallel:** none. **Conflicts:** `index.js` (after WP-41).
+- **Size/review:** M, RC and **pass L**, diff-limited to the typed `--yes` path, `restore`, `rebuild` and the reset subcommands (UI-V3 is `Verify`: if a model can invoke a command, `--yes` is not a human confirmation and the command must also use `ask`; WP-47 settles it).
+  **Branch** `feat/w6-wp-44-command`; **title** `[W6/WP-44] command: Add the slash command, the guide section and the copy deck`. **Parallel:** none. **Conflicts:** `index.js` (after WP-43).
 - **State ownership:** `ui.md` 10 "Tool and command registrations" and "Error and warning code registry".
 
-#### WP-43: Packaging, locale and docs wiring
-- **Scope:** everything that makes the bundle installable and documented: final `cordis.patch.yml`, `locale/en.json` and `locale/zh.json`, original `icon.svg`, `CHANGELOG.md` 0.1.0 section drafted under `Unreleased`, root `README.md` row, root `CHANGELOG.md` link, `docs/claude-sessions/README.md` table (all documents Implemented or Approved), a user page `docs/claude-sessions.md` (install, config including the roots and redaction keys, the manual hook fallback of `hooks-policy.md` 4).
+#### WP-45: Packaging, locale and docs wiring
+- **Scope:** everything that makes the bundle installable and documented: final `cordis.patch.yml`, `locale/en.json` and `locale/zh.json`, original `icon.svg`, `CHANGELOG.md` 0.1.0 section drafted under `Unreleased`, root `README.md` row, root `CHANGELOG.md` link, `docs/claude-sessions/README.md` table (all documents Implemented or Approved), a user page `docs/claude-sessions.md` (install, config including the roots, redaction, ledger, links and gate keys, the manual hook fallback of `hooks-policy.md` 4, restoring linked sessions).
 - **Files:** as listed; no source change. **Specs:** `ui.md` 12 step 5; `docs/adding-a-plugin.md`; metadata and icon rules of the DSH plugin documentation (read through the dsh-doc skill, `Verify`: icon and locale requirements).
 - **Tests:** `test/package.test.js` extended (locale keys equal across `en` and `zh`; `files` allowlist covers `index.js`, `src/*.js`, `cordis.patch.yml`, `locale/*.json`, `icon.svg`); `node scripts/check-docs.js`; `node scripts/check-config-table.js --check`.
-- **Size/review:** S, RC (wording lens; the icon must be original artwork or licensed, stated in the PR). **Branch** `feat/w5-wp-43-packaging`; **title** `[W5/WP-43] packaging: Add locale, icon, changelog and documentation wiring`. **Parallel:** WP-44. **Conflicts:** none.
+- **Size/review:** S, RC (wording lens; the icon must be original artwork or licensed, stated in the PR). **Branch** `feat/w6-wp-45-packaging`; **title** `[W6/WP-45] packaging: Add locale, icon, changelog and documentation wiring`. **Parallel:** WP-46. **Conflicts:** none.
 - **State ownership:** plan 4 "Changelog entries".
 
-#### WP-44: Threat-model acceptance sweep
+#### WP-46: Threat-model acceptance sweep
 - **Scope:** the AC and INV tests that no earlier package owns, plus a whole-chain pass with a fake host.
-- **Files:** `test/diagnostics-leak.test.js` (AC-06, INV-7: sentinels in lines, files, settings and unreadable paths never appear in logs, errors, previews or diagnostics; negative control), `test/supply-chain.test.js` (AC-33 through `npm pack --dry-run --json` and a static import scan), `test/fuzz-lines.test.js` (AC-36: fixed seeds, fixed iterations, heap limit, through scan, selection, normalization and the instruction files), `test/cache.test.js` (AC-32: no file created by list, scan or import), `test/e2e-chain.test.js` (plan-owned: the real C1 to C6 chain with the fake host: fixed error codes `invalid-input`, `too-large`, `busy`; gate lifetime), `test/store-readonly.test.js` (runtime part extended to a full import), the run of `scripts/check-traceability.js --files`, and measured `node test/scale.js` figures recorded in the config table through a contract PR.
+- **Files:** `test/diagnostics-leak.test.js` (AC-06, INV-7: sentinels in lines, files, settings and unreadable paths never appear in logs, errors, previews or diagnostics; negative control), `test/supply-chain.test.js` (AC-33 through `npm pack --dry-run --json` and a static import scan), `test/fuzz-lines.test.js` (AC-36: fixed seeds, fixed iterations, heap limit, through scan, selection, normalization and the instruction files), `test/cache.test.js` (AC-32: no file created by list, scan, related-index or import other than the ledger), `test/e2e-chain.test.js` (plan-owned: the real C1 to C6 chain with the fake host: fixed error codes `invalid-input`, `too-large`, `busy`; gate lifetime), `test/store-readonly.test.js` (runtime part extended to a full import and a restore, the only permitted write being the ledger), the run of `scripts/check-traceability.js --files`, and measured `node test/scale.js` figures recorded in the config table through a contract PR.
 - **Specs:** threat model 5, 7, 8, 9; architecture 11; `transcript-reader.md` Testing (`fuzz-lines`, `cache`); `ui.md` 11.
 - **Precedent:** WP-10 (instrumented fs), WP-32, WP-41.
-- **Size/review:** M, RC and **pass I** as the release pass: the security reviewer reads the trust-boundary surface of the whole plugin once, against the checklist in section 9 of the threat model. **Branch** `feat/w5-wp-44-acceptance`;
-  **title** `[W5/WP-44] acceptance: Add leak, supply-chain, fuzz and end-to-end security tests`. **Parallel:** WP-43. **Conflicts:** none (test files only).
+- **Size/review:** M, RC and **pass L** as the release pass: the security reviewer reads the trust-boundary surface of the whole plugin once, against the checklist in section 9 of the threat model. **Branch** `feat/w6-wp-46-acceptance`;
+  **title** `[W6/WP-46] acceptance: Add leak, supply-chain, fuzz and end-to-end security tests`. **Parallel:** WP-45. **Conflicts:** none (test files only).
 - **State ownership:** plan 4 "Scale figures".
 
-#### WP-45: Live verification and release candidate
+#### WP-47: Live verification and release candidate
 - **Scope:** run section 10.3 on a test profile, commit the evidence (counts, codes, schema lists, no content), clear or carry every `Verify` marker, write the release notes and the per-release checklist results. Not a code package; it may contain small fixes only through their own packages.
 - **Files:** `docs/claude-sessions/evidence/*`, `scripts/live-snapshot.js` (read-only store snapshot and process-tree check), `docs/claude-sessions/release-notes.md`, the spec status rows.
 - **Specs:** `ui.md` 9; `session-import.md` 11 step 5; threat model 9; architecture 11 "Live evidence".
-- **Size/review:** S, RC (evidence and wording). Owner-assisted: the owner approves the installation and picks the real session. **Branch** `docs/w5-wp-45-live-check`;
-  **title** `[W5/WP-45] live-check: Record live verification evidence for the v1 release candidate`. **Parallel:** none. **Conflicts:** none.
+- **Size/review:** M, RC (evidence and wording). Owner-assisted: the owner approves the installation and picks the real session. **Branch** `docs/w6-wp-47-live-check`;
+  **title** `[W6/WP-47] live-check: Record live verification evidence for the v1 release candidate`. **Parallel:** none. **Conflicts:** none.
 - **State ownership:** plan 4 "Evidence files" and "Live-check snapshots".
-
-### W6 to W8 (after v1; each needs an owner go-ahead)
-
-#### WP-50: Restrict-only project-rule enforcement (v1.1)
-- **Scope:** C8 in `hooks.js`: a `tools/pre-execute` listener returning `deny` for matching deny rules and `ask` for ask rules (under approval policy `never` an `ask` ends as a deny) plus a `ctx.tools.guard` for denies that must survive listener order; only for agents whose Session carries the marker with rules on, rules from the pack of the Session's header cwd, paths resolved through the seam's `candidate` handle; `policy.enforceProjectRules` (default `true`, inactive until this ships); bounded rule count, length and matching cost.
-- **Files:** `src/hooks.js`, `test/policy.test.js` (AC-24, AC-25, T-28: never `allow`, never a `RegExp` from input, a rule from another cwd not applied), `test/hooks-no-exec.test.js`, `test/hooks-deny-only.test.js`.
-- **Specs:** `hooks-policy.md` 5, 8, 9 step 2, criteria 1, 3, 6; `instructions-and-settings.md` 5 (`Rule[]`, `matchRule`); threat model TB4, AC-24, AC-25; architecture D6, C8; HP-V7, HP-V8 `Verify`.
-- **Precedent:** WP-23 (`matchRule`), WP-33 (`continuation(agent)`), WP-26 (`hooks.js`).
-- **Size/review:** L, RC and **pass J** (TB4: never grant); risk: live-only behaviour of `restrict` and guard order. **Branch** `feat/w6-wp-50-policy`; **title** `[W6/WP-50] policy: Enforce imported deny and ask rules without ever granting`.
-  **Parallel:** W7, W8 packages. **Conflicts:** `index.js`, `src/hooks.js`.
-- **State ownership:** architecture 8 "Settings policy cache"; hooks-policy 7 "Rule set and its enforcement".
-
-#### WP-60: Linked-session provider and names
-- **Scope:** names function, the continuable-child provider (`prepareContinuable` returns a seed that passes `validateSeed`), mapping desktop operations to DSH subagents, `claude_sessions_links` `map` mode.
-- **Files:** `src/links.js` (extended), `test/links-names.test.js`, `test/links-restore.test.js` (part: provider), `test/linked-confused-deputy.test.js` (T-38: a historic send is never turned into a live one; the child's tools are a subset of the root's; caps hold; one approval per child).
-- **Specs:** `linked-sessions.md` 5, 7, 9, 10 step 2; threat model TB7 (T-38 to T-40); LS-V3, LS-V4 `Verify`.
-- **Size/review:** L, RC and **pass K** (reviewed with WP-61); risk: live-only subagent behaviour. **Branch** `feat/w7-wp-60-links-provider`; **title** `[W7/WP-60] links-provider: Map linked sessions to DSH subagent seeds`.
-  **Parallel:** W6, W8. **Conflicts:** `src/links.js`, `index.js`. **State ownership:** architecture 8 "Teammate (child) Sessions" (owned by the DSH subagent manager).
-
-#### WP-61: Restore and read tools
-- **Scope:** `claude_sessions_restore_links` (one local id per call, approval per child, bounded, idempotent) and `claude_sessions_links_read` (paged, fenced, denied for an unresolved id).
-- **Files:** `src/service.js`, `index.js`, `test/links-restore.test.js`, `test/links-read.test.js`, `test/links-hostile.test.js` (extended).
-- **Specs:** `linked-sessions.md` 5, 11, `ui.md` 3; threat model TB6, TB7.
-- **Size/review:** L, RC and **pass K**. **Branch** `feat/w7-wp-61-links-restore`; **title** `[W7/WP-61] links-restore: Add approved restore and paged read tools for linked sessions`.
-  **Parallel:** W6, W8. **Conflicts:** `index.js`, `src/service.js`. **State ownership:** architecture 8 "Linked-session graph".
-
-#### WP-70: Cost-justification and model-policy gates
-- **Scope:** the `hooks.*` gate config fields compiled once at `apply` with length caps and a time-budget match, the cost-justification gate (a delegation brief must state how its cost was chosen) and the model-policy gate (a review delegation must not use a model the owner lists as lightweight): deny-only, stable codes, fail closed on their tools only.
-- **Files:** `src/hooks.js` (extended), `src/config.js` and the config table (contract PR first), `test/hooks-gates-defaults.test.js`, `test/hooks-cost-justification.test.js`, `test/hooks-model-policy.test.js`, `test/hooks-errors.test.js`, `test/hooks-no-exec.test.js` and `test/hooks-deny-only.test.js` (extended).
-- **Specs:** `hooks-policy.md` 6.1, 6.3 to 6.5, 8, 9 step 3, criteria 4 to 6; HP-V6, HP-V7 `Verify`.
-- **Size/review:** M, RC and **pass L** (deny messages as an injection surface; regex time budget; reviewed with WP-71). **Branch** `feat/w8-wp-70-gates`; **title** `[W8/WP-70] gates: Add cost-justification and model-policy gates`.
-  **Parallel:** W6, W7. **Conflicts:** `src/hooks.js`, `src/config.js`. **State ownership:** hooks-policy 7 "Hook and gate configuration" and "Compiled gate patterns".
-
-#### WP-71: Stop gate and reset command
-- **Scope:** per-Session added-line counter from `tools/post-execute`, the deny at the configured limit, the human-only reset subcommand `hooks reset <stopGate>`.
-- **Files:** `src/hooks.js`, `src/commands.js`, `test/hooks-stop-gate.test.js`, `test/command.test.js` (extended).
-- **Specs:** `hooks-policy.md` 6.2, 8, 9 step 3, criteria 4, 9; `ui.md` 4; HP-V4, HP-V5 `Verify`.
-- **Size/review:** M, RC and **pass L**, diff-limited to the reset path. **Branch** `feat/w8-wp-71-stop-gate`; **title** `[W8/WP-71] stop-gate: Add the added-lines limit and its human-only reset`.
-  **Parallel:** W6, W7. **Conflicts:** `src/hooks.js`, `src/commands.js` (after WP-70 and WP-42). **State ownership:** hooks-policy 7 "Stop-gate counter" (memory only; a restart resets it).
 
 ## 8. Integration order and critical path
 
@@ -563,43 +589,42 @@ Merge order inside a wave follows the prerequisites of section 5.2; two packages
 
 1. **W1:** WP-01, then WP-02 ∥ WP-03 ∥ WP-06 ∥ WP-08, then WP-04 ∥ WP-05 ∥ WP-07 (at most four agents at once).
 2. **W2:** WP-10 ∥ WP-12, then WP-11, then WP-13, then WP-14.
-3. **W3:** WP-20 ∥ WP-22 ∥ WP-25 ∥ WP-26, then WP-21 ∥ WP-23, then WP-24.
-4. **W4:** WP-30, then WP-31, then WP-32 ∥ WP-33.
-5. **W5:** WP-40, WP-41, WP-42 in order, then WP-43 ∥ WP-44, then WP-45.
-6. **W6 to W8:** independent after WP-45; WP-61 after WP-60, WP-71 after WP-70.
+3. **W3:** WP-20 ∥ WP-22 ∥ WP-26, then WP-21 ∥ WP-23 ∥ WP-25 (WP-25 needs WP-11, WP-13 and WP-20), then WP-24.
+4. **W4:** WP-30, then WP-31 ∥ WP-34, then WP-32 ∥ WP-33.
+5. **W5:** WP-40, then WP-41; WP-50, then WP-51, then WP-52, in parallel with the WP-40 line (disjoint files).
+6. **W6:** WP-42, then WP-43, then WP-44 (it also needs WP-52 from W5), then WP-45 ∥ WP-46, then WP-47.
 
-The critical path is WP-01, WP-03, WP-04, WP-10, WP-11, WP-13, WP-14, WP-40, WP-41, WP-42, WP-44, WP-45 (relative size 32). Apart from WP-25, W3 and W4 do not need the reader or the normalizer: with W3 and W4 opened early (a rolling gate, section 3) they overlap W2, and only WP-40 joins the two lines.
+The critical path is WP-01, WP-03, WP-04, WP-10, WP-11, WP-13, WP-25, WP-40, WP-41, WP-42, WP-43, WP-44, WP-46, WP-47 (relative size 41). W3 and W4 packages other than WP-25 need neither the reader nor the normalizer: with W3 and W4 opened early (a rolling gate, section 3) they overlap W2, and the two lines join at WP-40.
 
 ## 9. Security review plan
 
 Each package gets one ordinary reviewer (RC) for wording, code, tests and a security lens. A package that implements a trust-boundary decision also takes part in **one independent security review pass**, never more than one per package. A package is accepted unless a Medium-or-higher finding stays open, with at most two review rounds, then the owner decides.
 Fixes are verified by the ordinary reviewer and the tests, never by a second security pass unless the owner approves one for a new Critical or High question. Low findings are fixed and recorded.
 
-**Grouping (adopted).** Adjacent packages that edit the same boundary are reviewed in one security pass over their combined diff. That gives **nine passes for v1** (W1 to W5), one for v1.1 and two for v2, twelve in all.
+**How the pass is run.** The owner decided (Q6) that the independent security review pass of the specifications runs inside DSH, in its own reviewer session, read-only, as a recorded substitute for an external reviewer; that approval is for that pass only. The plan assumes the same route for the package passes below, with a reviewer that is not the author's session and receives no author reasoning, only the branch and range, the cards, the specs they name and the threat-model rows listed on the cards. **The owner confirms or changes this route at the WP-00 gate**; routing the passes elsewhere changes no package.
+
+**Grouping.** Adjacent packages that edit the same boundary are reviewed in one security pass over their combined diff. That gives **twelve passes in all** for v1 (W1 to W6): the plan's upper bound.
 
 | Pass | Packages | Boundary and focus | Why combined |
 |---|---|---|---|
-| A | WP-02, WP-07 | TB2: fence, authority labels, model invariants; redaction and image checks | Pure leaf modules that both decide what text reaches the model; the same reviewer context; WP-07 builds only on WP-02's `Result` |
+| A | WP-02, WP-07 | TB2: fence, authority labels, model invariants; redaction and image checks | Pure leaf modules that both decide what text reaches the model; WP-07 builds only on WP-02's `Result` |
 | B | WP-03 | TB1, TB2: `classifyUser` (the human-prompt discriminator), credential-name list, text sanitizing | Alone: it is the authority boundary and the INV-2 policy list |
-| C | WP-10, WP-11 | TB1: the rooted read seam and the reader that sits on it: allowlist, open rules, read-only proof, hostile input and bounds | The reader's safety depends on the seam's rules; WP-11 is stacked on WP-10 |
-| D | WP-13, WP-14 | TB2: which text can carry `authority: user`; notices, redaction and image wiring, budget | Both edit `normalize.js`; the wiring in WP-14 completes the boundary WP-13 starts; stacked |
-| E | WP-22, WP-23 | TB3, TB4, TB5: path mapping and allowed roots, `@import` traversal, restrict-only settings | One loader family on the same seam; WP-23 builds on WP-22's project generator; stacked |
-| F | WP-30, WP-31 | TB2, TB6: marker acceptance and forging, seed fencing, event allowlist | The marker format and the seed that carries it; stacked |
-| G | WP-32, WP-33 | TB6, TB3: validation before write, never overwrite, no directory creation; provider gating, header cwd | Both start from WP-31 and run in parallel; they meet at the marker and the header cwd |
-| H | WP-41, WP-42 | TB6, TB7: preview token, approval text, subagent refusal, fail closed under policy `never`; the typed `--yes` path | The two halves of the confirmation path; stacked |
-| I | WP-44 | Release pass over the whole trust-boundary surface against the checklist in section 9 of the threat model | Alone, once, at the end of v1 |
-| J | WP-50 | TB4: never grant, guard order, matching cost | v1.1, alone |
-| K | WP-60, WP-61 | TB7: confused deputy, restore approval, caps | v2 linked sessions; stacked |
-| L | WP-70, WP-71 | Gate messages as an injection surface, regex time budget, human-only reset | v2 gates; stacked |
+| C | WP-10, WP-11 | TB1: the rooted read seam, project-root registry, the reader and the related index: allowlist, open rules, read-only proof, hostile input and bounds | The reader's safety depends on the seam's rules; WP-11 is stacked on WP-10 |
+| D | WP-13, WP-14 | TB2: which text can carry `authority: user`; notices, redaction and image wiring, budget | Both edit `normalize.js`; WP-14 completes the boundary WP-13 starts; stacked |
+| E | WP-22, WP-23 | TB3, TB4, TB5: path mapping and allowed roots (root and children), `@import` traversal, restrict-only settings parsing | One loader family on the same seam; stacked |
+| F | WP-30, WP-31 | TB2, TB6: marker and confirmed-list acceptance and forging, seed fencing, event allowlist | The marker format and the seed that carries it; stacked |
+| G | WP-32, WP-33 | TB6, TB3: validation before write, never overwrite, no directory creation; provider gating, header cwd, skill exposure | Both start from WP-31 and run in parallel; they meet at the marker and the header cwd |
+| H | WP-34 | The plugin's only write path: ledger location, modes, atomic write, refusal of unsafe files, rebuild from markers only | Alone: a new boundary (INV-3 exception) with its own checks |
+| I | WP-40, WP-41 | TB6, TB7: tree preview and its key, one confirmation over a named list, token, approval text, subagent refusal, fail closed under policy `never` | The two halves of the confirmation path; stacked |
+| J | WP-50, WP-51, WP-52 | TB4: rules never grant; gates are deny-only, fixed texts, regex time budget, tamper resistance, human-only reset | One file (`hooks.js`) and one property (deny-only listeners and guards); stacked |
+| K | WP-42, WP-43 | TB7: confused deputy between linked sessions, restore approval, tool subset, caps, message amplification | Restore and its bound are one design; stacked |
+| L | WP-44, WP-46 | The typed `--yes` path, `restore`, `rebuild` and reset subcommands (diff-limited); then the release pass over the whole trust-boundary surface against the checklist in section 9 of the threat model | The command is reviewed together with the release pass because its path decisions were reviewed where they were implemented (I, K) |
 
-**No separate security pass** (ordinary review only, which includes a security lens): WP-01, WP-04, WP-05, WP-06, WP-08, WP-12, WP-20, WP-21, WP-24, WP-25, WP-26, WP-40, WP-43, WP-45. If the ordinary reviewer finds a Medium-or-higher boundary issue in one of them, the orchestrator asks the owner whether to add a pass.
+**No separate security pass** (ordinary review only, which includes a security lens): WP-01, WP-04, WP-05, WP-06, WP-08, WP-12, WP-20, WP-21, WP-24, WP-25, WP-26, WP-45, WP-47. If the ordinary reviewer finds a Medium-or-higher boundary issue in one of them, the orchestrator asks the owner whether to add a pass.
 
-**The owner may reduce the number of passes further.** Each step below lowers the v1 count by one at the stated cost: fold B into A (a larger first diff, the classifier reviewed beside the fence); fold G into F (one import-side pass over seed, marker, flow and delivery, a large diff);
-fold H into I (the confirmation path reviewed once at release rather than when written, so a defect there is found late); drop J to the ordinary review (not recommended: it is the one package that can add a deny rule). Taking the first three folds gives the floor the plan recommends: six v1 passes (A with B, C, D, E, F with G, H with I).
+**The owner may reduce the number of passes further.** Each step lowers the count by one at the stated cost: fold B into A (a larger first diff, the classifier reviewed beside the fence); fold H into G (the ledger reviewed with the import flow, a mixed diff); fold I into L (the confirmation path reviewed once at release rather than when written, so a defect there is found late). Taking all three gives nine passes, the floor the plan recommends. Do not fold J or K: each is the only review of an authority-granting or amplifying path.
 
-**Where and when.** The orchestrator runs each pass with an independent reviewer in a separate session outside the running DSH, read-only on the branch: after the author's local gates pass and the diff is frozen,
-in parallel with the ordinary reviewer, before the PR opens (for a stacked pair, once the later package is ready). The reviewer receives the branch and range, the cards, the specs they name and the threat-model rows listed on the cards, and returns findings by severity with a verification criterion for each;
-the orchestrator posts the review record on the PR. Findings are confirmed by tracing the code path or naming the failing test before they count.
+**When.** After the author's local gates pass and the diff is frozen, in parallel with the ordinary reviewer, before the PR opens (for a stacked pair, once the later package is ready). The reviewer returns findings by severity with a verification criterion for each; the orchestrator posts the review record on the PR. Findings are confirmed by tracing the code path or naming the failing test before they count.
 
 ## 10. Gates, hygiene and live verification
 
@@ -609,11 +634,11 @@ the orchestrator posts the review record on the PR. Findings are confirmed by tr
 |---|---|---|
 | Unit, golden, hostile, scanners | `cd plugins/dsh-claude-sessions && node --test` | all green; includes INV-1 and INV-6 scanners with their negative controls |
 | Docs lint | `node plugins/dsh-claude-sessions/scripts/check-docs.js` | relative links resolve; every `Verify` marker is in the register of its document; spec status tables parse |
-| Traceability | `node plugins/dsh-claude-sessions/scripts/check-traceability.js` (from WP-08; `--files` from WP-44) | every test file named in threat-model section 8 is in exactly one spec's acceptance table; with `--files`, every file named in an acceptance table exists |
+| Traceability | `node plugins/dsh-claude-sessions/scripts/check-traceability.js` (from WP-08; `--files` from WP-46) | every test file named in threat-model section 8 (50 names) is in exactly one spec's acceptance table, matched as whole file names (a name that is only a suffix of another, such as `budget.test.js` inside `links-tree-budget.test.js`, does not count); with `--files`, every file named in an acceptance table exists |
 | Config table | `node plugins/dsh-claude-sessions/scripts/check-config-table.js --check` (from WP-06) | the fixture and `CONFIG_KEYS` equal the union table of `ui.md` section 5 |
 | Diagram render check | copy `docs/claude-sessions/diagrams` to a scratch folder outside the repository and run its `tools/render.sh` there with the diagram toolchain on `PATH` | all sources render in both themes and pass the readability lint (text 8 px or more in the page; split a diagram that does not); run only when a `.puml` or `_style.iuml` changed; never render inside the repository |
 | Public-hygiene scan | `node plugins/dsh-claude-sessions/scripts/check-hygiene.js` | no personal path shape (`/home/<name>`, `/Users/<name>` other than `example`, drive-letter user folders), no uuid-shaped string that the generator did not emit, no token shape, no e-mail address, no `local_` id outside generated fixtures, in code, tests, docs, changelogs and the commit messages of the branch (`git log` range is scanned too) |
-| Package contents | `npm pack --dry-run --json` from the plugin folder (also AC-33 in WP-44) | the file list equals the allowlist; no `dependencies`, no lifecycle scripts |
+| Package contents | `npm pack --dry-run --json` from the plugin folder (also AC-33 in WP-46) | the file list equals the allowlist; no `dependencies`, no lifecycle scripts |
 | Size and review record | the orchestrator's line count of added lines excluding comments, docs and lockfiles | recorded in the PR; a package over about twice its size class stops (1.7) |
 | Pull request standard | the orchestrator checks branch and title format and the required description sections | passes before the PR opens |
 
@@ -623,21 +648,23 @@ Hosted CI is not needed: the gates run locally on Linux. A hosted run is conside
 
 ### 10.2 Package-level evidence to attach
 
-Test counts per file, the golden diff (WP-13, WP-14), the scale figures (WP-11, WP-44), the census key names (WP-21), the live schema capture date and DSH release (WP-21), and the list of `Verify` rows touched.
+Test counts per file, the golden diff (WP-13, WP-14), the scale figures (WP-11, WP-46), the census key names (WP-21), the live schema capture date and DSH release (WP-21), and the list of `Verify` rows touched.
 
-### 10.3 DSH live verification (WP-45; owner-assisted)
+### 10.3 DSH live verification (WP-47; owner-assisted)
 
 Preconditions: v1 packages merged; a throw-away DSH profile; no real data leaves the box; nothing below is committed except counts, codes and schema lists.
 
 1. **Per-user toolchain.** Check `pnpm --version`. If missing, install pnpm for the current user only (user-level install under the home directory; no system change), then re-check.
 2. **Install.** Through the plugin manager of the running DSH (the owner approves the call), install the bundle from the local plugin directory. `Verify` the exact installation target form for a local directory with the plugin-manager documentation. Confirm it is enabled; if the profile needs a restart, the owner performs it.
-3. **Registrations.** With `cordis_inspect_query` (Tool provider, `listTools`): the four v1 tool names and schemas of `ui.md` 3; the commands list shows `claude-sessions`; with a browser connected, the Slots tree has no new occupant. Save as `evidence/tools.json` (names and schemas only).
+3. **Registrations.** With `cordis_inspect_query` (Tool provider, `listTools`): the six tool names and schemas of `ui.md` 3; the commands list shows `claude-sessions`; with a browser connected, the Slots tree has no new occupant. Save as `evidence/tools.json` (names and schemas only).
 4. **Snapshot before.** Run `scripts/live-snapshot.js snapshot --out <scratch>/before.json`: path-relative mtime and size of every file in the configured store folder of the chosen session (transcript and sidecar folder) and of the user Claude folder files the plugin may read; plus the descendant set of the DSH Host process (`pid`, `ppid`, command name). Outside the repository.
-5. **Synthetic session.** Generate a store into a temporary folder (`node test/fixtures/make-transcript.js --scenario G02 --out <tmp>`), set `store.dir` to it through the configuration editor, then: `claude_sessions_list`, `claude_sessions_preview`, `/claude-sessions import 1 --yes`. Open the new Session in the Web GUI: title pinned, working directory shown, first request contains the notice and summary, a prompt is answered (`ui.md` 9 rows 5 and 6; the approval path under policy `ask`, denial under `never`). Also import once a transcript whose recorded cwd does not exist locally: expect `cwd-missing`, and confirm no directory was created; then import with an existing folder chosen as the explicit cwd (allowed through `roots.allowedCwd` or the user's choice in the preview) and resume the Session to confirm the instruction pack root equals the Session's header cwd. Restart DSH once (owner) and reopen the Session to clear SI-V2.
+5. **Synthetic session.** Generate a store into a temporary folder (`node test/fixtures/make-transcript.js --scenario G02 --out <tmp>`), set `store.dir` to it through the configuration editor, then: `claude_sessions_list`, `claude_sessions_preview`, `/claude-sessions import 1 --yes`. Open the new Session in the Web GUI: title pinned, working directory shown, first request contains the notice and summary, a prompt is answered (`ui.md` 9 rows 5 and 6; the approval path under policy `ask`, denial under `never`). Also import once a transcript whose recorded cwd does not exist locally: expect `cwd-missing`, and confirm no directory was created; then import with an existing folder chosen as the explicit cwd (allowed through `roots.allowedCwd` or the user's choice in the preview) and resume the Session to confirm the instruction pack root equals the Session's header cwd. Restart DSH once (owner) and reopen the Session to clear SI-V2. Confirm the ledger: the file exists only in the DSH data area (mode 0600 in a 0700 directory), holds ids, counts and fixed tokens only, `rebuild` after deleting it restores the same entries, and the list view shows "continued in DSH".
+5a. **Linked set.** Generate a synthetic orchestrator with two children (`--scenario L01` and `L02`) into the temporary store. Preview it: the tree names the root and both children with their mapped cwds, the total against `links.maxTreeBytes` and the route; one confirmation covers the named list. Import with `children` set to the two local ids, restart DSH (owner), then restore (`/claude-sessions restore` or the restore tool): `list_agents` shows both teammates, a `send_message` from the orchestrator reaches one of them, and the per-tree message cap denies the message past the limit (set `links.maxMessagesPerTree` low for the run). An id not on the list is refused without its own approval. Clears LS-V3, LS-V5, LS-V6.
+5b. **Rules and gates.** Place a synthetic project `deny` rule in the temporary project and enable one gate (`hooks.stopGate` with a low limit): the denied tool call is refused with the rule text, the gate denies the call past its limit and steers once at the turn end, and `/claude-sessions hooks reset stopGate` re-enables work. Under approval policy `never` an `ask` rule is a denial.
 6. **Real session.** The owner picks one closed (not live) real session. Point `store.dir` at the real store, run list and preview, import it, open the Session and check title, cwd and summary **before sending any prompt**. Record only counts, codes and warning names in the evidence. Delete the imported Session afterwards unless the owner keeps it; no content, id or path is copied into the repository, the PR or the evidence.
 7. **No `claude` process.** During steps 5 and 6, sample the Host's descendants (`ps -eo pid,ppid,comm`, closure over the Host pid) at least every 200 ms with `scripts/live-snapshot.js watch`; the pass condition is that no descendant has the command name `claude` at any sample and the final descendant set equals the initial one apart from short-lived DSH helpers. An unrelated `claude` process owned by another program may already run and does not fail the check (`pgrep -x claude` is not the test).
-8. **No change in the Claude store.** Run `scripts/live-snapshot.js snapshot --out <scratch>/after.json` and `scripts/live-snapshot.js compare before.json after.json`: the compare must show no created, removed or changed file in the chosen session's transcript, its sidecar folder and the user Claude folder files; a growing live session or the periodic two-way sync can change files the plugin never touched, which is why a closed session is chosen and the sync window is noted. Where `strace -f -e trace=%file -p <host pid>` is available, also confirm there is no write-mode `openat` under the store (optional, `Verify`).
-9. **Close the `Verify` rows** the evidence supports: SI-V2, SI-V3, SI-V6 to SI-V10, SI-V12 to SI-V15, UI-V2 to UI-V8, HP-V8, TV3, TV7, V3, V5, V8, V10; list what stays open in `release-notes.md`.
+8. **No change in the Claude store.** Run `scripts/live-snapshot.js snapshot --out <scratch>/after.json` and `scripts/live-snapshot.js compare before.json after.json`: the compare must show no created, removed or changed file in the chosen session's transcript, its sidecar folder and the user Claude folder files; a growing live session or the periodic two-way sync can change files the plugin never touched, which is why a closed session is chosen and the sync window is noted. Where `strace -f -e trace=%file -p <host pid>` is available, also confirm there is no write-mode `openat` under the store or the user Claude folder and that the only plugin write is under the ledger directory (optional, `Verify`).
+9. **Close the `Verify` rows** the evidence supports: SI-V2, SI-V3, SI-V6 to SI-V10, SI-V12 to SI-V16, UI-V2 to UI-V8, HP-V7, HP-V8, LS-V3, LS-V5 to LS-V7, TV3, TV7, TV9, V3, V5, V8, V10; list what stays open in `release-notes.md`.
 10. **Per-release checklist.** Tick the checklist of threat model section 9 with command output (counts and codes only). Publication stays with the owner.
 
 ## 11. Precedent map
@@ -653,19 +680,20 @@ Read the earlier package before the later one it names. Updated by each wave ret
 | WP-10, WP-11 | WP-03 (`paths.js`), WP-04 (generator); WP-10 for WP-11 |
 | WP-12, WP-13, WP-14 | WP-03 (node flags, `classifyUser`), WP-11 (`TreeIndex`), WP-12; WP-13 then WP-14; WP-07 for the wiring |
 | WP-20, WP-21 | WP-02 (`fence`); WP-20 for WP-21; WP-07 (`image-check`) |
-| WP-22, WP-23, WP-24 | WP-10 (the seam and `candidate`), WP-04 (generator rules); WP-22 then WP-23 then WP-24 |
-| WP-25 | WP-13 (notice classes), WP-03 (`link-hints`) |
+| WP-22, WP-23, WP-24 | WP-10 (the seam, `registerProject` and `candidate`), WP-04 (generator rules); WP-22 then WP-23 then WP-24 |
+| WP-25 | WP-13 (notice classes), WP-03 (`link-hints`), WP-11 (`relatedIndex`) |
 | WP-26 | WP-02 |
 | WP-30, WP-31 | WP-05 (fakes), WP-02, WP-21 (note texts) |
 | WP-32 | WP-31, the DSH importer named in `session-import.md` 1, WP-22 (`mapCwd`) |
 | WP-33 | WP-30, `dsh-delegation-models/index.js` (context read path) |
-| WP-40 to WP-42 | WP-05 (fake `ctx`), WP-32 (import call), each earlier one of the three |
-| WP-43 | `docs/adding-a-plugin.md`, the sibling plugin `locale/` and `CHANGELOG.md` |
-| WP-44 | WP-10 (instrumented fs), WP-32, WP-41 |
-| WP-45 | `ui.md` 9, threat model 9, WP-21 (schema capture) |
-| WP-50 | WP-23 (`matchRule`), WP-33 (`continuation(agent)`), WP-26 (`hooks.js`) |
-| WP-60, WP-61 | WP-25, WP-31 (`toSeed`), WP-41 (approval) |
-| WP-70, WP-71 | WP-50 (`hooks.js` guards), WP-06, WP-42 (`commands.js`) |
+| WP-34 | `dsh-delegation-models/src/state.js` (atomic state file), WP-10 (instrumented fs), WP-30 (`continuation.js`) |
+| WP-40, WP-41 | WP-05 (fake `ctx`), WP-32 (import call), WP-25 (graph), WP-34 (ledger); WP-40 for WP-41 |
+| WP-50, WP-51, WP-52 | WP-23 (`matchRule`), WP-33 (`continuation(agent)`), WP-26 (`hooks.js`); each earlier one of the three |
+| WP-42, WP-43 | WP-31 (`toSeed`), WP-41 (approval), WP-25, WP-50 (guard and listener pair); WP-42 for WP-43 |
+| WP-44 | WP-41, WP-42, WP-52 (reset functions) |
+| WP-45 | `docs/adding-a-plugin.md`, the sibling plugin `locale/` and `CHANGELOG.md` |
+| WP-46 | WP-10 (instrumented fs), WP-32, WP-41, WP-42 |
+| WP-47 | `ui.md` 9, threat model 9, WP-21 (schema capture) |
 
 ## 12. Retrospective hook and owner gates per wave
 
@@ -676,7 +704,7 @@ At the end of every wave, before the next gate, the orchestrator runs a retrospe
 - recalibrated relative sizes and, if needed, a revised chart.
 
 Then the orchestrator asks the owner to open the next wave and presents that wave's detail (read order, sequence, per-package risks, common gates) for approval. Under a standing delegation the owner may let the orchestrator open waves; the record says so.
-The wave-specific questions to bring to each gate: W1 whether the config table is final and the traceability gate passes; W2 the scale figures and the answer to V1 (splice order, with the owner's sanitized review); W3 TM-V1, TM-V2 census results; W4 whether `Verify` rows SI-V2 and SI-V3 need a live probe sooner; W5 the live evidence and the release decision; W6 to W8 the go-ahead for each.
+The wave-specific questions to bring to each gate: W1 whether the config table is final and the traceability gate passes; W2 the scale figures, the related-index probe limits and the answer to V1 (splice order, with the owner's sanitized review); W3 TM-V1, TM-V2 census results; W4 whether `Verify` rows SI-V2, SI-V3, SI-V9 and SI-V16 need a live probe sooner; W5 the live check of guard and listener order (HP-V7); W6 the live evidence and the release decision.
 
 ## 13. `Verify` markers carried by the plan
 
@@ -685,50 +713,47 @@ Each marker is cleared by the named package or step, or stays in the release not
 | Marker | Cleared by |
 |---|---|
 | V1 splice order | WP-12 and WP-13 implement the inferred order; the owner's review of a sanitized structure of one real compaction clears it (W2 gate) |
-| V2 foreign tool names | Not relied on (D5 rewrites names); observed in WP-45 step 5 or retired |
-| V3 provider reads the marker | Cleared for the read path; SI-V13, SI-V14 and the skill-provider row of `instructions-and-settings.md` in WP-33 tests and WP-45 |
-| V4, UI-V1 sidebar picker | Not built in v1 |
-| V5, SI-V11 Session log limits | WP-32 scale figures; WP-44; WP-45 |
-| V6, SI-V6, SI-V7 id charset and store-wide `stat` | WP-32 against the fake; WP-45 live |
+| V2 foreign tool names | Not relied on (D5 rewrites names); observed in WP-47 step 5 or retired |
+| V3 provider reads the marker | Cleared for the read path; SI-V13, SI-V14 and the per-agent skill registration row of `instructions-and-settings.md` in WP-33 tests and WP-47 |
+| V4, UI-V1 sidebar picker | Not built |
+| V5, SI-V11 Session log limits | WP-32 scale figures; WP-46; WP-47 |
+| V6, SI-V6, SI-V7 id charset and store-wide `stat` | WP-32 against the fake; WP-47 live |
 | V7 human-prompt discriminators across versions | WP-03 and WP-13 on synthetic data; a sanitized key probe on a second session by the owner (`transcript-format.md` acceptance rows) |
-| V8, SI-V10 half-written Session cleanup | WP-32 against the fake; WP-45 |
+| V8, SI-V10 half-written Session cleanup | WP-32 against the fake; WP-47 |
 | V9 DSH range field in `package.json` | WP-01 (read the plugin-development reference) |
-| V10, SI-V2 custom `source.kind` on reopen | WP-45 step 5 (restart and reopen) |
-| V11, LS-V4 desktop registry location | Q4; out of v1 |
-| V12 DSH instruction names and budget mirror | WP-22 (mirror keys `instructions.dshNames`, `instructions.dshMaxBytes`); WP-45 compares with the installed DSH |
-| SI-V1 format-version canary | WP-30, WP-40 (`apply` check); WP-45 |
-| SI-V3 first step without an assistant message; SI-V8, SI-V9, SI-V12, SI-V15, HP-V8 | WP-31, WP-32, WP-33 against fakes; WP-45 live |
-| TM-V1, TM-V2, TM-V4, TM-V5, TM-V6 | WP-21 census attached to the review; TM-V9 in WP-45 |
-| UI-V2 to UI-V8 | WP-42 (UI-V3, UI-V5), WP-40 (UI-V8) and WP-45; UI-V9 retired after review |
-| HP-V1, HP-V2 | WP-03 (hook attachment keys) and the census; HP-V3 to HP-V7 in WP-50, WP-70, WP-71 and a live check in their wave |
-| LS-V1, LS-V2 | WP-25 and the owner's census; LS-V3, LS-V5 in WP-60, WP-61 live |
-| TV3, TV4, TV7, TV8 | WP-10 (`hostile-store` on the host platform; record the Node version), WP-44, WP-45 (file modes), WP-41 and WP-50 (listener order) |
+| V10, SI-V2 custom `source.kind` on reopen | WP-47 step 5 (restart and reopen) |
+| V11, LS-V4 desktop registry location | Q4 (decided: transcripts only); not built |
+| V12 DSH instruction names and budget mirror | WP-22 (mirror keys `instructions.dshNames`, `instructions.dshMaxBytes`); WP-47 compares with the installed DSH |
+| SI-V1 format-version canary | WP-30, WP-40 (`apply` check); WP-47 |
+| SI-V3, SI-V8, SI-V12, SI-V15, HP-V8 | WP-31, WP-32, WP-33 against fakes; WP-47 live |
+| SI-V9 reading a stored Session's marker; SI-V16 DSH data directory for the ledger | WP-34 against fakes; WP-47 live (rebuild and the data-area path) |
+| TM-V1, TM-V2, TM-V4, TM-V5, TM-V6 | WP-21 census attached to the review; TM-V9 in WP-47 |
+| UI-V2 to UI-V8 | WP-44 (UI-V3, UI-V5), WP-40 (UI-V8) and WP-47; UI-V9 retired after review |
+| HP-V1, HP-V2 | WP-03 (hook attachment keys) and the census; HP-V3 to HP-V8 in WP-50, WP-51, WP-52 and WP-47 |
+| LS-V1, LS-V2 | WP-25 and the owner's census; LS-V3, LS-V5, LS-V6, LS-V7 in WP-42, WP-43 and WP-47 |
+| TV3, TV4, TV7, TV8, TV9 | WP-10 (`hostile-store` on the host platform; record the Node version), WP-46, WP-47 (file modes, data directory), WP-41 and WP-50 (listener order) |
 | TV1, TV2, TV6 | Accepted inference (TV1); Claude documentation read in WP-22 to WP-24 (TV2); the owner confirms the credential-name list (TV6) |
 | Unnumbered marks in the format, reader, context and instruction specs | The acceptance row each is tied to; docs-based ones (`Verify (docs)`) are read for the Claude Code version in use by WP-22 to WP-24 |
-| Scale limits and `transcript-reader.md` store-root and non-ASCII folder rule | WP-11 and WP-44; WP-45 on the real box, or the owner's confirmation of the sync layout |
+| Scale limits and `transcript-reader.md` store-root and non-ASCII folder rule | WP-11 and WP-46; WP-47 on the real box, or the owner's confirmation of the sync layout |
 
 ## 14. Questions for the specification owners
 
-### 14.1 Resolved by revision 3 (kept for the record)
+### 14.1 Resolved (kept for the record)
 
-| Earlier question | Resolution in the revised documents | Effect on the plan |
+| Earlier question | Resolution | Effect on the plan |
 |---|---|---|
-| Reader file checks (AC-01 to AC-03) | `transcript-reader.md` now specifies refusal of world-writable files, symlinks, FIFOs, devices and hard links, `O_NOFOLLOW` and `O_NONBLOCK`, the foreign-owner warning and the read cap; tests `hostile-store` and `reader-stability` are in its table | WP-10 and WP-11 follow the spec text; no extra tests invented |
-| Redaction and allowed roots | `context-reconstruction.md` 5a and 5b hold the pattern table and image rules (`redact.mode`, `context.*` keys); `roots.allowedCwd` and the `redact.*` keys are rows of the union table in `ui.md` 5 (checked by `scripts/check-config-table.js`) | WP-15 is withdrawn: WP-07 builds `redact.js` and `image-check.js`, WP-14 wires them; WP-06 builds the config from the table and the check script |
-| Restrict-only policy listener | `hooks-policy.md` 5 specifies it (C8, v1.1: listener, guard, marker scope, header-cwd rules, `policy.enforceProjectRules`, message texts, `policy.test.js`) | WP-50 is unblocked and takes its prerequisites from that spec |
-| Test file names | Threat-model section 8 names are frozen; each is in exactly one spec's acceptance table (all 33 checked on the current drafts) | The frozen names are used as written; WP-08 keeps this true |
-| `result.js` | Acceptable (the code registry and `Result` shape are referenced by `ui.md` 8 and architecture 5.2) | `src/result.js` and `src/codes.js` are created in WP-02 |
-| Tool count in the guide | `ui.md` 3 now lists four tools in v1 and six in v2 and its criterion 1 gives the per-build registration inventory | WP-40 and WP-42 test against that inventory |
+| Reader file checks, redaction, allowed roots, restrict-only listener, test names, `result.js`, tool count | Resolved in the revised architecture and specifications | Packages follow the spec text |
+| Single session versus linked sessions (Q1), hook emulation (Q3), write-back (Q2) | Decided on 2026-12-19: linked sessions and the three gates in v1, a ledger outside the Claude store, no write into the store | No later waves are planned; WP-25, WP-34, WP-40 to WP-43 and WP-50 to WP-52 carry the work |
 
 ### 14.2 Open points found while re-deriving the packages
 
-1. **Config check without `node:fs`.** `ui.md` 5 and `config.test.js` require rejecting a cache path inside the store or the user Claude folder "by `realpath`", while INV-2 allows only `store-fs.js` to import `node:fs`. The plan injects a `realpath` function into `normalizeConfig` (a fake in tests, the seam's `candidate` handle at run time). Please confirm or name another owner.
-2. **`src/codes.js` ownership and timing.** `ui.md` 8 makes it a C11 file; every earlier package must register codes. The plan creates the registry in WP-02 and leaves ownership with C11. Please confirm.
-3. **`image-check.js`.** `tool-mapping.md` and `context-reconstruction.md` use it (called from `result-parts.js` and the normalizer, "owned by C5") but the C5 file list in architecture 4.1 does not name it. The plan builds it in WP-07 beside `redact.js`. Please add it to the component table.
-4. **Test ownership across specs.** `import-lock.test.js` (AC-31) is in the session-import table while the lock and budget live in the C11 gate of `ui.md` 6, and `no-spawn` and `no-network` sit in the reader and ui tables while WP-01 creates them first. The plan creates each test under the spec table's exact name in the package that owns the code under test (WP-41 for `import-lock`, WP-01 for the scanners). Please confirm.
-5. **Plan-owned tests.** Seven test files are in no spec table and no threat-model row; the plan creates them, and each has one owner package: `codes.test.js` (WP-02), `fakes.test.js` (WP-05), `generator.test.js` (WP-04), `package.test.js` (WP-01, extended in WP-43), `traceability.test.js` (WP-08), `delivery-hostile.test.js` (WP-33) and `e2e-chain.test.js` (WP-44, the end-to-end step of the hostile-input recipe). Please confirm they may stay as plan-owned tests or move them into a spec table.
+1. **Two `node:fs` importers.** `transcript-reader.md` (`store-readonly.test.js`, acceptance row 1) says `store-fs.js` is the only `src/` module importing `node:fs` and that no directory is ever created, while `session-import.md` 4.6, the architecture and the threat model name two modules, `store-fs.js` and `ledger-fs.js`, and the ledger creates its own 0700 directory. The plan follows the two-module wording (WP-34 extends the static check) and keeps "no working directory is created". Please align the reader spec.
+2. **`links.js` size.** Graph, tree preview support, names, restore, messaging bound and read tool all live in one file owned by C10. The plan builds it across WP-25, WP-42 and WP-43; if the file is too large to review, say whether it may split into `links-graph.js` and `links-restore.js`.
+3. **Registry, tests and helpers.** Still to confirm: `src/codes.js` is created in WP-02 although the spec places it in C11; `image-check.js` is used by C4 and C5 but absent from the C5 file list in architecture 4.1; `import-lock.test.js` is in the session-import table while the lock is the C11 gate (WP-41); and the config check that rejects a cache path inside the store needs an injected `realpath` because only the seams import `node:fs` (WP-06).
+4. **Plan-owned tests.** Seven test files are in no spec table and no threat-model row; the plan creates them, and each has one owner package: `codes.test.js` (WP-02), `fakes.test.js` (WP-05), `generator.test.js` (WP-04), `package.test.js` (WP-01, extended in WP-45), `traceability.test.js` (WP-08), `delivery-hostile.test.js` (WP-33) and `e2e-chain.test.js` (WP-46). Please confirm they may stay as plan-owned tests or move them into a spec table.
+5. **Security passes.** Architecture 12 step 6 describes one independent security review pass before the owner's publication decision. The plan schedules twelve grouped passes during the build (section 9), the last of which is a release pass over the whole plugin (WP-46). Please confirm the grouped schedule, or say that only the final pass is wanted.
 
-No contradiction with a verified fact or a requirement of a revised spec was found. None of the points above blocks W1.
+No contradiction with a verified fact was found. None of the points above blocks W1.
 
 ## 15. Definition of ready and done, and the agent prompt
 
@@ -752,5 +777,4 @@ You are implementing work package [WP-NN: Title] in the repository dshmazz-plugi
 ## 16. Where to go next
 
 - [Docs index](README.md) · [Architecture](architecture.md) · [Threat model](threat-model.md) · specs in `specs/`.
-- Diagram sources: [claude-sessions-waves.puml](diagrams/src/claude-sessions-waves.puml) (W1 to W3) and [claude-sessions-waves-surface.puml](diagrams/src/claude-sessions-waves-surface.puml) (W4 to W8).
-
+- Diagram sources: [claude-sessions-waves.puml](diagrams/src/claude-sessions-waves.puml) (W1 to W3) and [claude-sessions-waves-surface.puml](diagrams/src/claude-sessions-waves-surface.puml) (W4 to W6).

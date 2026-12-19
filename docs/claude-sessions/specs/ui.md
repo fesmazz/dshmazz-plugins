@@ -10,7 +10,7 @@
 | Standards | None |
 
 Source tags: **D-A** the agents, tools and UI digest (its section 6 chose the surface), **Arch** (D4-A), **DSH:file:line** read for this spec. `Verify` markers are `UI-V<n>`.
-Owner decisions pending: none of Q1 to Q5 is decided here; v1 shows what Q1 (single session) allows, v2 items are marked.
+Decided on 2026-12-19: Q1 (v1 covers the orchestrator and its linked sessions), Q3 (gates in v1, opt-in), Q4, Q5. Q2 (write-back) is pending clarification; this surface has no write path to the Claude store. Owner decisions OD-1 to OD-8 stay pending with their recommended defaults.
 
 ## 1. Purpose and surface decision
 
@@ -28,7 +28,9 @@ model: claude_sessions_list {query}                           -> table, numbered
 model: ask_user_question {questions:[{id:"session", question, header:"Claude session", options:[{label,description}...]}]}   (the picker; at most 8 options)
 model: claude_sessions_preview {session: "#2"}                -> folder key, title, counts, mapped cwd, tool notes, masked-secret counts, route, estimate, previewToken
 model: shows the preview and asks to confirm
-model: claude_sessions_import {session, previewToken}         -> approval prompt (7) -> Session created
+model: (links found) shows the tree and asks which children to confirm; the user names a list
+model: claude_sessions_import {session, previewToken, children}  -> approval prompt naming the whole list (7) -> Session created, list recorded
+user opens the new Session; model: claude_sessions_restore_links {}  -> confirmed children restored as teammates, one by one
 user: opens the new Session from the Workspace list; first prompt continues the work
 ```
 
@@ -41,12 +43,12 @@ Every tool returns a text rendering (what the model and the user read) and a JSO
 
 | Tool | Parameters (* required) | Effect | Model may call | v |
 |---|---|---|---|---|
-| `claude_sessions_list` | `query` (string, matches title or cwd, case-insensitive, at most 200 chars), `limit` (1 to 50, default 20), `offset` | Read-only head and tail probes (P2a reader). Value: `candidates[{index, transcriptId, title, cwdRecorded, lastAt, bytes, imported}]`, `total`, `nextOffset` | yes | 1 |
-| `claude_sessions_preview` | `session`* (a reference, see below), `cwd` (absolute path override: the user's explicit choice for the mapped directory), `window` (context size in tokens, see below), `rules` (`"on"`/`"off"`, project rules enforced in the Session, hooks-policy 5.1) | Full streamed scan and normalization, nothing written; takes a reservation from the global import budget and releases it on return (session-import 4.3). Value: `folderKey`, `title`, counts by kind, dropped by reason, `unclassified` count, `skills` (the names the import will list in the seed notice and expose, `skills.expose` mode `imported`), tool dispositions, mapped cwd and how it was chosen, masked secret-shape counts (`redact.mode`, counts only), `route` (`{provider, model}` or null: the model route that will see the text), estimate, warnings, `existingSessions[]`, `previewToken`, `expiresAt` | yes | 1 |
-| `claude_sessions_import` | `session`*, `previewToken`*, `cwd`, `reimport` (boolean), `rules` | session-import 4.3; Value: `sessionId`, `workspacePath`, `title`, `counts`, `warnings`, `continuation`, `alreadyImported`, `verified` | yes, but denied unless approved (7) | 1 |
-| `claude_sessions_links` | `session`* (uuid, `#n`, or the current continued Session when omitted), `map` (v2) | Graph report ([linked-sessions.md](linked-sessions.md) 4); read-only | yes | 1 report, 2 map |
-| `claude_sessions_restore_links` | `linkedId`* (one local id per call) | Restore one child as a teammate (linked-sessions 5) | yes, denied unless approved | 2 |
-| `claude_sessions_links_read` | `linkedId`*, `before`, `limit` | Quoted transcript page (linked-sessions 5) | yes | 2 |
+| `claude_sessions_list` | `query` (string, matches title or cwd, case-insensitive, at most 200 chars), `limit` (1 to 50, default 20), `offset`, `rebuild` (boolean: rebuild the continuation ledger from the Session markers before listing, session-import 4.6) | Read-only head and tail probes (P2a reader); the one write is the ledger of `rebuild`, outside the Claude store. Value: `candidates[{index, transcriptId, title, cwdRecorded, lastAt, bytes, continued: [{session, importedAt, role, state}]}]` where `state` is `ok`, `unverified` (no readable marker) or absent when the ledger has no entry (`gone` and `mismatch` entries are dropped from the view), `total`, `nextOffset`, `ledger: {state: "ok"|"missing"|"corrupt"|"off", discarded, rebuilt?}` | yes (`rebuild` too: it writes only the ledger) | 1 |
+| `claude_sessions_preview` | `session`* (a reference, see below), `cwd` (absolute path override: the user's explicit choice for the mapped directory), `window` (context size in tokens, see below), `rules` (`"on"`/`"off"`, project rules enforced in the Session, hooks-policy 5.1), `children`, `cwds`, `map` (as for import) | Full streamed scan and normalization, nothing written; takes a reservation from the global import budget and releases it on return (session-import 4.3). Value: `tree` (linked-sessions 5.1: the root and every candidate child with status, reason, folder key, title, counts, mapped cwd, teammate name, selected bytes and route; totals against `links.maxTreeBytes`), `folderKey`, `title`, counts by kind, dropped by reason, `unclassified` count, `skills` (the names the import will list in the seed notice and expose, `skills.expose` mode `imported`), tool dispositions, mapped cwd and how it was chosen, masked secret-shape counts (`redact.mode`, counts only), `route` (`{provider, model}` or null: the model route that will see the text), estimate, warnings, `existingSessions[]`, `previewToken`, `expiresAt` | yes | 1 |
+| `claude_sessions_import` | `session`*, `previewToken`*, `cwd`, `reimport` (boolean), `rules`, `children` (array of local ids, the named list of linked sessions to confirm, at most `links.maxChildren`), `cwds` (`{local_x: path}`, per-child user choices), `map` (`{local_x: uuid}`, resolves an ambiguous child) | session-import 4.3 and 4.5; Value: `sessionId`, `workspacePath`, `title`, `counts`, `warnings`, `continuation`, `alreadyImported`, `verified`, `confirmedChildren` | yes, but denied unless approved (7) | 1 |
+| `claude_sessions_links` | `session` (uuid, `#n`, or the current continued Session when omitted), `map` (`{local_x: uuid}`) | Graph report ([linked-sessions.md](linked-sessions.md) 4); read-only | yes | 1 |
+| `claude_sessions_restore_links` | `linkedIds` (array of local ids; default every confirmed id not yet restored) | Restore confirmed children as teammates, sequentially (linked-sessions 5.4); an id not on the confirmed list needs its own approval | yes; ids on the list need no second approval, others are denied unless approved | 1 |
+| `claude_sessions_links_read` | `linkedId`, `before`, `limit`, `query` | Quoted transcript page or a bounded search (linked-sessions 6) | yes | 1 |
 
 Parameter handling: unknown keys are ignored and listed in a warning; strings are capped (2 KiB); `cwd` must be an absolute path without NUL.
 
@@ -66,12 +68,15 @@ Registration is conditional: when `apply` finds a missing required service or th
 
 | Subcommand | Behaviour |
 |---|---|
-| `list [query]` | as `claude_sessions_list`; numbers `#n` stay valid for 10 minutes |
+| `list [query] [--rebuild]` | as `claude_sessions_list`; each row shows `continued in DSH (n)` from the ledger when entries exist (verified against the Session, so an entry whose Session is gone or names another transcript is not shown); `--rebuild` rebuilds the ledger first; numbers `#n` stay valid for 10 minutes |
+| `rebuild` | rebuild the continuation ledger from the Session markers and print the entry count and discards (session-import 4.6) |
 | `preview <ref> [--cwd <path>]` | as the preview tool; prints the `import` line to repeat |
-| `import <ref> [--cwd <path>] [--reimport] [--rules on\|off] [--yes]` | without `--yes`: the preview and "repeat with `--yes` to import"; the preview is kept in the preview cache under the agent and these exact options. With `--yes`: only if a live preview entry for the same reference and options exists (taken within `confirmTtlSeconds`), the command recomputes the key from a fresh scan and imports when it matches; with no live entry it shows the preview and stops, so an import is never made unseen. The typed `--yes` is the user's confirmation; no `ask` (7) |
+| `import <ref> [--cwd <path>] [--reimport] [--rules on\|off] [--children <ids>] [--yes]` | without `--yes`: the preview and "repeat with `--yes` to import"; the preview is kept in the preview cache under the agent and these exact options. With `--yes`: only if a live preview entry for the same reference and options exists (taken within `confirmTtlSeconds`), the command recomputes the key from a fresh scan and imports when it matches; with no live entry it shows the preview and stops, so an import is never made unseen. The typed `--yes` is the user's confirmation; no `ask` (7) |
 | `links [<ref>]` | as the links tool |
+| `restore [ids]` | as `claude_sessions_restore_links`, run by the user: confirmed ids restore without a second prompt; an id off the list needs `--yes` after its own preview |
+| `links reset <name>` | reset the message counter of one restored child (linked-sessions 6) |
 | `refresh` | reload the instruction pack for this Session (session-import 6.1) |
-| `hooks reset <stopGate>` | v2: reset the counter (hooks-policy 6.2) |
+| `hooks reset <stopGate>` | reset the stop-gate counter (hooks-policy 6.2) |
 | `help` | one screen of the above |
 
 Errors return `{kind:'error', text}` with the code and a one-line recovery. Unknown subcommands return `help`. `Verify` UI-V3: a command handler can only be reached by human input (the built-in UI calls `ctx.remote.commands.execute`; whether the model can call a command is not established) and receives the agent that is current; if models can invoke commands, `--yes` is not a human confirmation and the import via command must also use `ask`.
@@ -81,7 +86,7 @@ Errors return `{kind:'error', text}` with the code and a one-line recovery. Unkn
 Plain JavaScript without schemastery has no `Config` export (D-A 7), so `normalizeConfig(raw) -> {config, warnings[]}` validates and defaults. Rules: unknown keys give a warning; a wrong type or out-of-range number gives the default and a warning; it never throws; the object is frozen. Ordinary fields restart the plugin when edited in `cordis.patch.yml`; the plugin writes nothing back (no mutable settings in v1, so no `configEditor` use).
 `Verify` UI-V4: the exact cordis config reload behavior for a plugin without a declared schema.
 
-**One table, one owner per key.** This is the union of every spec's keys. The owner spec defines the key's meaning and limits; C12 (`config.js`) owns the schema, defaults and validation. Namespaces: `store.*`, `reader.*`, `limits.*` (reader); `context.*`, `redact.*` (normalizer); `roots.*`, `instructions.*`, `skills.*`, `agents.*` (instruction loader); `import.*`, `delivery.*` (import and delivery); `policy.*`, `hooks.*` (restrict-only rules and v2 gates); `toolMap.*`; `ui.*`; `links.*`. Nested objects are written as dotted leaf keys. Types in ranges: `int` is a safe integer within the owner's stated range, enforced by `config.js`; `Verify` defaults are the owner's.
+**One table, one owner per key.** This is the union of every spec's keys. The owner spec defines the key's meaning and limits; C12 (`config.js`) owns the schema, defaults and validation. Namespaces: `store.*`, `reader.*`, `limits.*` (reader); `context.*`, `redact.*` (normalizer); `roots.*`, `instructions.*`, `skills.*`, `agents.*` (instruction loader); `import.*`, `delivery.*` (import and delivery); `policy.*`, `hooks.*` (restrict-only rules and opt-in gates); `toolMap.*`; `ui.*`; `links.*`. Nested objects are written as dotted leaf keys. Types in ranges: `int` is a safe integer within the owner's stated range, enforced by `config.js`; `Verify` defaults are the owner's.
 
 <!-- config-table:start -->
 | Key | Type | Default | Owner spec |
@@ -99,6 +104,8 @@ Plain JavaScript without schemastery has no `Config` export (D-A 7), so `normali
 | `limits.maxCandidates` | int | 200 | transcript-reader |
 | `limits.maxSidecarBytes` | int | 1 MiB (only with `reader.readSidecars`) | transcript-reader |
 | `limits.maxLinkHints` | int | 500 | transcript-reader |
+| `limits.maxLinkProbes` | int | 500 (head probes per related-index call) | transcript-reader |
+| `limits.linkProbeTimeMs` | int | 30,000 | transcript-reader |
 | `context.budgetBytes` | int | 400 KiB | context-reconstruction |
 | `context.summaryMaxBytes` | int | 128 KiB | context-reconstruction |
 | `context.promptMaxBytes` | int | 64 KiB | context-reconstruction |
@@ -137,10 +144,14 @@ Plain JavaScript without schemastery has no `Config` export (D-A 7), so `normali
 | `import.maxEvents` | int | 50,000 | session-import |
 | `import.budgetBytes` | int | 256 MiB | session-import |
 | `import.seedNoticeMaxBytes` | int | 8 KiB | session-import |
+| `ledger.enabled` | boolean | `true` | session-import |
+| `ledger.path` | absolute path or empty | empty: `<DSH data root>/claude-sessions/ledger.json` (never inside the store, the user Claude folder or a repository) | session-import |
+| `ledger.maxEntries` | int | 5,000 | session-import |
+| `ledger.maxBytes` | int | 4 MiB (read cap) | session-import |
 | `delivery.mode` | `"provider"` \| `"notice-only"` | `"provider"` | session-import |
 | `delivery.maxBytes` | int | 32 KiB | session-import |
 | `delivery.order` | int | 1000 | session-import |
-| `policy.enforceProjectRules` | boolean | `true` (inactive until v1.1 ships) | hooks-policy |
+| `policy.enforceProjectRules` | boolean | `true` | hooks-policy |
 | `toolMap.argBytes` | int | 4,096 | tool-mapping |
 | `toolMap.noteInputBytes` | int | 500 | tool-mapping |
 | `toolMap.noteResultBytes` | int | 2,000 | tool-mapping |
@@ -149,20 +160,24 @@ Plain JavaScript without schemastery has no `Config` export (D-A 7), so `normali
 | `ui.confirmTtlSeconds` | int | 600 | ui |
 | `ui.pickerOptions` | int | 8 | ui |
 | `ui.command` | string (`^[a-z][a-z0-9-]{0,31}$`) | `"claude-sessions"` | ui |
-| `links.maxNodes` | int | 50 (v2) | linked-sessions |
-| `links.maxDepth` | int | 3 (v2) | linked-sessions |
-| `links.maxChildren` | int | 8 (v2) | linked-sessions |
-| `links.readLines` | int | 200 (v2) | linked-sessions |
+| `links.maxNodes` | int | 50 | linked-sessions |
+| `links.maxDepth` | int | 3 | linked-sessions |
+| `links.maxChildren` | int | 8 | linked-sessions |
+| `links.readLines` | int | 200 | linked-sessions |
+| `links.maxTreeBytes` | int | 128 MiB (sum of selected transcript line bytes per confirmation) | linked-sessions |
+| `links.maxMessagesPerChild` | int | 100 (messages per restored child per Session lifetime) | linked-sessions |
+| `links.maxMessagesPerTree` | int | 300 (messages inside one restored tree per Session lifetime) | linked-sessions |
 | `hooks.execute` | `"never"` | `"never"` (the only accepted value) | hooks-policy |
-| `hooks.scope` | `"continued"` \| `"all"` | `"continued"` (v2) | hooks-policy |
-| `hooks.stopGate.enabled` | boolean | `false` (v2) | hooks-policy |
+| `hooks.scope` | `"continued"` \| `"all"` | `"continued"` | hooks-policy |
+| `hooks.stopGate.enabled` | boolean | `false` | hooks-policy |
 | `hooks.stopGate.maxAddedLines` | int | 400 | hooks-policy |
-| `hooks.stopGate.tools` | string[] | `["write","edit"]` | hooks-policy |
-| `hooks.costJustification.enabled` | boolean | `false` (v2) | hooks-policy |
+| `hooks.stopGate.tools` | string[] | `["write","edit"]` (`bash` may be added) | hooks-policy |
+| `hooks.stopGate.steer` | boolean | `true` (one turn-end steer per turn) | hooks-policy |
+| `hooks.costJustification.enabled` | boolean | `false` | hooks-policy |
 | `hooks.costJustification.tools` | string[] | `["subagent","subagent_fork"]` | hooks-policy |
 | `hooks.costJustification.field` | string | `"prompt"` | hooks-policy |
 | `hooks.costJustification.pattern` | string (at most 200 characters) | `"^\\s*Cost choice:"` | hooks-policy |
-| `hooks.modelPolicy.enabled` | boolean | `false` (v2) | hooks-policy |
+| `hooks.modelPolicy.enabled` | boolean | `false` | hooks-policy |
 | `hooks.modelPolicy.tools` | string[] | `["subagent"]` | hooks-policy |
 | `hooks.modelPolicy.field` | string | `"prompt"` | hooks-policy |
 | `hooks.modelPolicy.lightModels` | string[] | `[]` | hooks-policy |
@@ -185,8 +200,9 @@ All in memory, per process, disposable (restart loses only convenience). **C11 (
 ## 7. Access, approval and trust
 
 - **Owner-only.** v1 registers no HTTP route and no Remote service, so there is no network surface to protect (the chat-import precedent refuses non-owners with `principalOf(this.ctx.invocation) !== undefined`, D-A 6; that check applies only when a route exists). Tools run for the agent of a Session the DSH owner controls. Subagents: `claude_sessions_import` and `restore_links` refuse a caller whose Session `origin === 'subagent'` (`dsh-session/src/types.ts:~108`; `Verify` UI-V5: readable from `exec.agent.session`), so a delegated agent steered by quoted text cannot create Sessions.
-- **Approval for the tools.** A `tools/pre-execute` listener for `claude_sessions_import` and `claude_sessions_restore_links` returns `{kind:'deny', reason}` when the preview token is unknown or expired, otherwise `{kind:'ask', reason, displayReason:{en}}` with text computed by the plugin from the preview cache (never from model-supplied text): "Import Claude Code session from folder {folderKey}, titled '{title}' ({entries} entries, {kinds}; about {tokens} tokens) into {cwd}. The text will be sent to {provider}/{model}." (`{provider}/{model}` is read from `ctx` at call time; when it cannot be read the sentence says "the profile's default model"; `Verify` UI-V8.) The title is sanitized and cut at 80 bytes and is data. The approval text for `claude_sessions_restore_links` names the child's folder key, title, cwd, counts and route in the same way.
+- **Approval for the tools.** A `tools/pre-execute` listener for `claude_sessions_import` and `claude_sessions_restore_links` returns `{kind:'deny', reason}` when the preview token is unknown or expired, otherwise `{kind:'ask', reason, displayReason:{en}}` with text computed by the plugin from the preview cache (never from model-supplied text): "Import Claude Code session from folder {folderKey}, titled '{title}' ({entries} entries, {kinds}; about {tokens} tokens) into {cwd}. The text will be sent to {provider}/{model}." When `children` is non-empty the text names the whole list instead: one line per transcript (folder key, title, counts, mapped cwd), the total size against `links.maxTreeBytes`, and the same route sentence, so one approval covers exactly that named list. (`{provider}/{model}` is read from `ctx` at call time; when it cannot be read the sentence says "the profile's default model"; `Verify` UI-V8.) The title is sanitized and cut at 80 bytes and is data. The approval text for `claude_sessions_restore_links` names the child's folder key, title, cwd, counts and route in the same way.
   DSH maps `allowed-once` to allow and everything else to deny (`dsh-tools/src/pipeline.ts:440-481`, D-A 4). **Under approval policy `never`, `ask` auto-rejects, so the model-driven import is denied (fail closed)**; this is the case on any host whose profile uses that policy. Listing and preview still work, and the slash command remains available because it is a human action.
+- **Restore.** `claude_sessions_restore_links` for ids on the confirmed list needs no second approval (the list was confirmed at import and is read from the Session's own notice); for an id off the list a `tools/pre-execute` listener returns `ask` with the single-child text (and `deny` under approval policy `never`). Each restore enters the import gate (linked-sessions 5.4).
 - **Slash command without `ask`.** The command is typed by the user, with `--yes`, and cannot be issued by quoted text; see `Verify` UI-V3. This is the one import path that needs no approval service. Cross-spec question 3 asks the threat model to accept it.
 - **Read-only to Claude**: the surface can reach the store only through C1; no tool, command or option writes there (Q2: never).
 - **Content shown to the user**: titles, cwds and counts only; no message text appears in previews or errors (Arch 5 rule 3). The model may read a title that is data from a transcript; it is fenced in tool text as `title: "…"` and was normalized by `normalizeTitle` (`text.js`, C1).
@@ -209,7 +225,7 @@ Keys (value drafts in English; each error key has the recovery sentence of sessi
 | Errors and info | one key per code of the registry below (`error.<code>` or `info.<code>`), each with a recovery sentence |
 | Command | `command.help`, `command.confirm-hint`, `command.unknown` |
 | Approval | `approval.import`, `approval.restore` |
-| Links (v2) | `links.header`, `links.row`, `links.loss`, `links.restore-done` |
+| Links | `links.header`, `links.row`, `links.loss`, `links.restore-done` |
 
 **Error-code coverage.** All codes live in one registry module `src/codes.js` (owner C11; every component registers its codes there, none defines a code elsewhere). `copy.js` must hold `error.<code>` or `info.<code>` and a recovery line for each. The registry as of this draft (a test, not this table, is authoritative):
 
@@ -219,9 +235,10 @@ Keys (value drafts in English; each error key has the recovery sentence of sessi
 | context-reconstruction, model | `no-conversation`, `chain-too-short`, `chain-break`, `model-invalid`, `model-version` |
 | instructions-and-settings | `cwd-unmapped`, `import-escape`, `settings-invalid`, `file-too-large` (shared), `rules-limit` (warning) |
 | session-import | `invalid-transcript-id`, `stale-preview`, `cwd-not-allowed`, `cwd-missing`, `id-collision`, `busy`, `too-large`, `invalid-input`, `unsupported-dsh`, `approval-denied`, `persist-failed`, `attach-failed`, `aborted` (shared), info `already-imported` |
+| ledger (session-import 4.6) | `ledger-path-refused`, `ledger-untrusted` (errors for the ledger only, never for an import); warnings `ledger-corrupt`, `ledger-write-failed`, `ledger-discarded`, `ledger-mismatch` |
 | ui | `stale-list`, `not-listed`, `bad-arguments`, `not-continued`, `caller-not-allowed` (a subagent caller), `unknown-subcommand` |
 | hooks-policy | `rule-deny`, `rule-ask`, `hook-stop-gate`, `hook-cost-justification`, `hook-model-policy`, `hook-error`, `hook-config-invalid` (these are tool-denial messages and warnings, with texts in hooks-policy 5.3 and 6; they have copy keys too) |
-| linked-sessions (v2) | `transcript-not-synced`, `registry-only`, `not-in-store`, `already-restored` |
+| linked-sessions | `transcript-not-synced`, `registry-only`, `not-in-store`, `already-restored`, `not-on-list`, `ambiguous-link`, `child-failed`, `message-limit` (deny message), `not-continued` (shared) |
 
 Warning codes (counts shown in previews) have keys `warn.<code>` and a one-line meaning, from the same registry. Recovery lines are one sentence, say what to do, and never contain transcript text or a path.
 
@@ -232,11 +249,12 @@ Warning codes (counts shown in previews) have keys `warn.<code>` and a one-line 
 | # | Evidence | How | Notes |
 |---|---|---|---|
 | 1 | Unit tests | `cd plugins/dsh-claude-sessions && node --test` | all files named in the specs |
-| 2 | Tools registered | In a test profile with the bundle: `cordis_inspect_query` `{platform: host, provider: Tool, method: listTools}` lists the registered names with the schemas of section 3 (v1: four, v2: six) | evidence saved as `docs/claude-sessions/evidence/tools.json` (no content) |
+| 2 | Tools registered | In a test profile with the bundle: `cordis_inspect_query` `{platform: host, provider: Tool, method: listTools}` lists the six names with the schemas of section 3 | evidence saved as `docs/claude-sessions/evidence/tools.json` (no content) |
 | 3 | Command present | `Service.listService` for `commands` (object input; if the harness rejects input as in the digest, read the registered list through a `/help`-style command call) | |
 | 4 | No Client surface added | With a browser connected, `Slots.listSubTree` before and after installing the bundle: no new occupant. Without a browser the Client query times out (D-A corrections), so this row stays `not collected` | the UI half is plain tool output |
 | 5 | End-to-end | Synthetic transcript in a temporary store (`store.dir` set in the profile patch), run `list`, `preview`, `/claude-sessions import 1 --yes`, then open the Session in the Web GUI: title pinned, cwd shown, first request contains the notice and summary, prompt answered | screenshots saved without content; `Verify` for every SI-V item that depends on it |
 | 6 | Approval path | Under policy `ask`, the model-driven import shows the approval text of 7; under `never` it is denied | |
+| 6a | Linked children | Import a synthetic orchestrator with one confirmed child, open it, run restore: `list_agents` shows the teammate, `send_message` reaches it, restart DSH and message again; the child's notice, marker and cwd are its own | |
 | 7 | No claude process | Walk the whole descendant tree of the DSH process (for example `pstree -p <dsh pid>` or repeated `ps --ppid`, not only direct children) before and during the run: no `claude` descendant appears (an unrelated `claude` daemon owned by another program may exist, VF) | |
 
 Evidence not yet collected is marked `Verify`, never claimed.
@@ -247,6 +265,7 @@ Evidence not yet collected is marked `Verify`, never claimed.
 |---|---|---|---|---|
 | Plugin configuration | the plugin row in `cordis.patch.yml` | `normalizeConfig` reads; nobody writes | `references/configuration.md` (D-A 7); the sibling `dsh-delegation-models` normalizes its row config in `src/policy.js`; `dsh-token-balance`: no equivalent | none |
 | List cache, preview cache, import gate (lock, global budget, abort listener) | C11 `service.js`, memory | tools and command; C6 runs inside the gate and never holds it | `dsh-delegation-models/index.js` keeps session state in module `WeakMap`s (`overrides`); same kind of state; no admission budget exists in DSH | none |
+| Continuation ledger (list view and `rebuild`) | C7 (session-import 4.6): a derived hint, the Session markers are the source of truth | ui reads it for `continued` rows, each verified; `rebuild` calls C7 | see session-import 4.6 | none |
 | Error and warning code registry | `src/codes.js` (C11) | every component registers codes; `copy.js` reads | none: no shared registry in the sibling plugins | none |
 | Candidate numbering `#n` | the list cache entry for one agent session | tools and command | none | none |
 | Tool and command registrations | `ctx.tools`, `ctx.commands` | registered in `apply` as effects, disposed with the plugin | `grep -rn "commands.register" node_modules/@deepseek-ai/*/src`: built-in commands only (D-A 6); no overlap with `claude-sessions` | none |
@@ -261,16 +280,16 @@ Test names carrying a threat-model criterion are fixed by the threat model; this
 
 | File | Content |
 |---|---|
-| `test/config.test.js` (AC-07) | defaults, clamping, unknown keys, wrong types, frozen result, `CONFIG_KEYS` equals the golden list parsed from the table of section 5 (5 `Golden list`), removed keys warn with the new name; a cache path inside the store or the user Claude folder is rejected by `realpath` |
-| `test/tools-list.test.js` | list value and render, numbering, filter, limit, cache expiry, `stale-list`, `not-listed`, `ambiguous-id` |
+| `test/config.test.js` (AC-07) | defaults, clamping, unknown keys, wrong types, frozen result, `CONFIG_KEYS` equals the golden list parsed from the table of section 5 (5 `Golden list`), removed keys warn with the new name; a `ledger.path` inside the store, the user Claude folder or a repository is rejected by `realpath` (AC-07) |
+| `test/tools-list.test.js` | list value and render, `continued` rows from the ledger (verified rows only; `ledger.state` missing, corrupt, off), the `rebuild` option and the `rebuild` command rebuild and report counts, numbering, filter, limit, cache expiry, `stale-list`, `not-listed`, `ambiguous-id` |
 | `test/preview.test.js` (AC-13, AC-16) | counts, estimate, route (`provider/model`), masked secret-shape counts, unclassified count, mapped cwd and how chosen, token content, no message text in output, titles normalized, `unstable` wording, reasoning absent by default |
-| `test/tools-import.test.js` | token required and matched; changed file gives `stale-preview`; reimport; `rules` option reaches the marker; subagent caller refused (`caller-not-allowed`); unknown keys warned; `window` lowers the budget only |
-| `test/import-authorization.test.js` (AC-29) | fake approval service: allow, reject, unavailable (policy `never`): import runs only after allow; the listener denies without a token and asks with text computed from the cache (folder key, title, counts, cwd, route), sanitized and capped; a reference not from the listing is refused; no-op for other tools |
+| `test/tools-import.test.js` | token required and matched; changed file gives `stale-preview`; reimport; `rules` option reaches the marker; `children` (named list, at most `links.maxChildren`, resolved ids only), `cwds` and `map` are validated; the confirmed list reaches the notice; restore of a listed id runs without a second prompt and an id off the list does not; subagent caller refused (`caller-not-allowed`); unknown keys warned; `window` lowers the budget only |
+| `test/import-authorization.test.js` (AC-29) | fake approval service: allow, reject, unavailable (policy `never`): import runs only after allow; the listener denies without a token and asks with text computed from the cache (folder key, title, counts, cwd, route; for a list, one line per transcript and the total against the cap), sanitized and capped; a reference not from the listing is refused; no-op for other tools |
 | `test/command.test.js` | grammar, quotes, caps, `import` without `--yes` previews, `--yes` without a live preview entry previews and stops, `--yes` with a live entry imports, errors, unknown subcommand, a 2 KiB input limit |
 | `test/guide.test.js` | section rendered only when tools are visible; size bound |
 | `test/ui-hostile.test.js` | titles with escape sequences, bidi, NUL, 10 KB; paths with NUL; `session` values like `../x` or a shell string: sanitized or rejected, never reach a file API |
 | `test/a11y-copy.test.js` | every `value` key has a text form; no output line over 200 characters except paths; every code of `src/codes.js` has a copy key and a recovery line; every warning code has a meaning |
-| `test/ui-registrations.test.js` | the fake `ctx` records every registration; the set equals the inventory of criterion 1 for the build (v1, v1.1, v2) |
+| `test/ui-registrations.test.js` | the fake `ctx` records every registration; the set equals the inventory of criterion 1 |
 | `test/diagnostics-leak.test.js` (AC-06, INV-7) | feed lines, files and settings containing a sentinel string and a sentinel path through list, preview and import; capture `console.*`, `process.stdout`/`stderr` writes, the fake `ctx.logger`, thrown errors, returned messages, previews and diagnostics: the sentinels never appear; a deliberately leaking wrapper (in the test) must be caught |
 | `test/no-network.test.js` (AC-35, INV-6) | static scan of `src/` and `index.js` for `node:http`, `node:https`, `node:net`, `node:dns`, `node:tls`, `fetch(`, `WebSocket`, `XMLHttpRequest`; the same scanner on a fixture containing `fetch(` must fail |
 | `test/supply-chain.test.js` (AC-33, T-44) | `package.json` has no `dependencies` (and no `optionalDependencies` or `peerDependencies` beyond DSH's own range), no lifecycle scripts (`preinstall`, `install`, `postinstall`, `prepare`); a static scan of `src/` and `index.js` finds no import of `@deepseek-ai/*` and no `require` or dynamic `import()` of a non-literal; the packed file list from `npm pack --dry-run --json` equals the `files` allowlist; a fixture `package.json` with a dependency must fail the same check |
@@ -289,7 +308,7 @@ Test names carrying a threat-model criterion are fixed by the threat model; this
 
 | # | Criterion | Proven by | Status |
 |---|---|---|---|
-| 1 | The plugin makes exactly these registrations, per build, and no route, Remote, slot, `connection` or process: (v1) four tools (`claude_sessions_list`, `_preview`, `_import`, `_links`; v2 adds `_restore_links` and `_links_read`), one slash command, one `systemPrompt.section` (guide), one `systemPrompt.context` provider and one `agent/created` listener (C9, session-import 6), one `tools/pre-execute` listener for import authorization (C11, 7), per-agent skill registrations (`agent.ctx.skills.register`, made by C9 through C3's `exposeSkills` at `agent/created`, only for Sessions with the marker, when `skills.expose` is `imported`) and one global `skills.registerProvider` only when `skills.expose` is `always` (C3); (v1.1) one `tools/pre-execute` listener and one `ctx.tools.guard` for project rules (C8, hooks-policy 5); (v2) `tools/post-execute` listener and guards for the three gates (C8), a `SubagentProvider` (C10) | `ui-registrations.test.js` (fake ctx records every registration and compares the set with this inventory) | Pending |
+| 1 | The plugin makes exactly these registrations and no route, Remote, slot, `connection` or process: six tools (`claude_sessions_list`, `_preview`, `_import`, `_links`, `_restore_links`, `_links_read`), one slash command, one `systemPrompt.section` (guide), one `systemPrompt.context` provider and one `agent/created` listener (C9, session-import 6), one `tools/pre-execute` listener for import and restore authorization (C11, 7), per-agent skill registrations (`agent.ctx.skills.register`, made by C9 through C3's `exposeSkills` at `agent/created`, only for Sessions with the marker, when `skills.expose` is `imported`) and one global `skills.registerProvider` only when `skills.expose` is `always` (C3), one `tools/pre-execute` listener and one `ctx.tools.guard` for project rules (C8, hooks-policy 5), the gate guards, one `tools/post-execute` listener and one `agent/turn-stopping` listener (C8, hooks-policy 6, only for enabled gates), one `ctx.tools.guard` for the `send_message` cap and a `SubagentProvider` named `claude-import` (C10, linked-sessions) | `ui-registrations.test.js` (fake ctx records every registration and compares the set with this inventory, with each gate enabled and disabled) | Pending |
 | 2 | Config defaults and ranges equal section 5 | `config.test.js` | Pending |
 | 3 | Import is impossible without a matching, unexpired preview token and approval (tool) or a live preview plus `--yes` (command); the reference comes from the plugin's own listing (AC-29) | `tools-import.test.js`, `import-authorization.test.js`, `command.test.js` | Pending |
 | 4 | Under policy `never` the tool import is denied; list and preview work | `import-authorization.test.js`, live row 6 | Pending |
@@ -301,10 +320,13 @@ Test names carrying a threat-model criterion are fixed by the threat model; this
 | 10 | Sidebar action not needed; internal marker route stays unused | decision | Verify: UI-V1 |
 | 11 | Locale handling and optional injection | live check | Verify: UI-V4, UI-V6, UI-V7 |
 | 12 | The preview and the approval text name folder key, title, counts, mapped cwd and the provider/model route (AC-13, AC-29); the route is read from `ctx` | `preview.test.js`, `import-authorization.test.js` | Pending; Verify: UI-V8 |
-| 13 | The plugin imports no network API (AC-35, INV-6) | `no-network.test.js` | Pending |
-| 14 | `window` is mapped to a byte budget and never raises the configured one | `tools-import.test.js` | Pending |
-| 15 | No runtime or install-time dependency, no `@deepseek-ai/*` import, packed files equal the allowlist (AC-33, T-44) | `supply-chain.test.js` | Pending |
-| 16 | The config table of section 5 equals `CONFIG_KEYS` | `config.test.js` | Pending |
+| 13 | One approval names a list of transcripts with a total cap; restore touches only the confirmed list; an id off the list is denied under policy `never` | `import-authorization.test.js`, `tools-import.test.js` | Pending |
+| 14 | The restore tool and command respect the gate: sequential, global budget, `busy` for a repeated child | session-import `import-tree.test.js` (not repeated here), `tools-import.test.js` | Pending |
+| 15 | The list view shows `continued in DSH` from the ledger, verified against the Session, and `rebuild` repairs a missing or corrupt ledger | `tools-list.test.js` | Pending |
+| 16 | The plugin imports no network API (AC-35, INV-6) | `no-network.test.js` | Pending |
+| 17 | `window` is mapped to a byte budget and never raises the configured one | `tools-import.test.js` | Pending |
+| 18 | No runtime or install-time dependency, no `@deepseek-ai/*` import, packed files equal the allowlist (AC-33, T-44) | `supply-chain.test.js` | Pending |
+| 19 | The config table of section 5 equals `CONFIG_KEYS` | `config.test.js` | Pending |
 
 ## 14. Agreements with other specifications
 
