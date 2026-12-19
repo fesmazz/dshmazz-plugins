@@ -64,7 +64,7 @@ C3 returns `permissions: {deny: Rule[], ask: Rule[], allowIgnored}` in the `Inst
 ### 5.1 Switch and scope
 
 - Config `policy.enforceProjectRules`, default `true`. Per import the user can turn it off: the import request carries `rules: "on"|"off"` (default from the config), recorded in the marker field `rules` (session-import 4.1), so the choice survives resume and is checkable.
-- The listener and guard act **only** on an agent whose Session carries a validated marker with `rules: "on"` (`isContinued(agent)`, plugin-owned source and position, session-import 6.1). Every other Session passes through untouched.
+- The listener and guard act on **a Session that carries a validated marker with `rules: "on"` and on every subagent descendant of it**. `governedBy(exec.agent)` (session-import 6.1) returns the entry of the Session itself or, for an unmarked Session, of the nearest marked ancestor found by walking the header's `parentSession` chain (at most 8 steps, cached). A delegation from a marked Session therefore cannot escape a project rule by starting a fresh `subagent` or `subagent_fork`, whose own Session has no marker (DSH pins a child's approval policy to `never`, which only rejects `ask`, `dsh-subagent/src/child-agent.ts:225-254`). An unmarked Session with no marked ancestor passes through untouched. The rule set and cwd used inside a descendant are the root's (`resolvePaths` uses the root's `cwdLocal`; a descendant working in another directory is matched lexically and by resolved path against the root's project).
 - The rule set is the pack loaded for the Session's **header cwd** (`cwdLocal`): the delivery listener caches `{text, marker, rules, cwdLocal, projectRoot}` per Session at `agent/created` (session-import 6.1); C8 reads that cache and never re-maps a directory. A rule source outside the project root or the user Claude folder is impossible by construction (the seam's roots).
 - Rules are bounded by C3 (at most 1,000 per list, 512 characters each, `rules-limit` warning); the matching cost is linear in the rule count and builds no `RegExp` from rule text (`matchRule` in C3).
 
@@ -77,31 +77,36 @@ ctx.tools.guard((exec) => denyReason(exec))                                     
 
 `decide(exec)`:
 
-1. `entry = continuation(exec.agent)`; if absent or `rules !== "on"` → pass through (`next()`).
+0. The listener body is one `try/catch` (it runs for every tool call of every agent on the Host): any internal error in a governed Session denies with the fixed text `Project rules could not be evaluated; action stopped.` and counts `hook-error`; in an ungoverned Session it passes through with `next()`.
+1. `entry = governedBy(exec.agent)`; if absent or `rules !== "on"` → pass through (`next()`). An entry in the state `degraded` or `unreadable` (session-import 6.1) uses the cached rules if any and keeps the gates on.
 2. `call = {name: exec.name, arguments: resolvePaths(exec.arguments, entry.cwdLocal)}`. `resolvePaths` resolves `file_path` and `path` arguments of `read`, `write`, `edit`, `grep` and `glob` with the seam's `candidate` handle (stat and realpath only, no read of file contents); a path that cannot be resolved stays lexical. `matchRule` stays pure: it receives only resolved paths.
 3. For each `deny` rule in order, `matchRule(rule, call, {cwd, projectRoot, home})`; the first match → `{kind: 'deny', reason}`.
-4. Otherwise each `ask` rule: the first match → `{kind: 'ask', reason, displayReason: {en}}`. DSH maps `allowed-once` to allow and everything else to deny (`dsh-tools/src/pipeline.ts:440-481`); **under approval policy `never`, `ask` is a deny** (D-A 4).
+4. Otherwise each `ask` rule: the first match → the listener records `callId` in the **ask record** (a bounded map of 256 entries, `callId -> rule number`) and returns `{kind: 'ask', reason, displayReason: {en}}`. DSH maps `allowed-once` to allow and everything else to deny (`dsh-tools/src/pipeline.ts:440-481`); **under approval policy `never`, `ask` is a deny** (D-A 4).
 5. No match → `await next()`.
 
-The guard repeats steps 1 to 3 for `deny` rules only, so that a deny does not depend on the order of listeners (D-A 4). It never reads the file system beyond the cached resolution of step 2 done synchronously from a per-call cache filled by the listener (a guard is synchronous); if the guard cannot see a resolved path it matches lexically, which can only over-deny.
-`Verify` HP-V7: guard signature (`fn(exec)`) and scope (global or calling context); `Verify` HP-V8: reading the header cwd from the live session (`agent.session` accessor) for the cache key, otherwise the cache stores it at `agent/created`.
+The guard repeats steps 1 to 3 for `deny` rules only, so that a deny does not depend on the order of listeners (D-A 4), and adds the **final ask guard**: a call that matches an `ask` rule and whose `callId` is **not** in the ask record is denied with the fixed text `Project rule #{n} asks for confirmation and no confirmation was requested; action stopped.` This closes the case where an earlier listener answered `allow` and our `ask` never ran (guards run after the `ask` stage and only when the decision is `allow`, `dsh-tools/src/pipeline.ts:198-226`); a call that went through our `ask` and was allowed carries its record. The listener is registered as early as the registration order permits. A record entry is removed when the guard has seen it or when the map evicts it. It never reads the file system beyond the cached resolution of step 2 done synchronously from a per-call cache filled by the listener (a guard is synchronous); if the guard cannot see a resolved path it matches lexically, which can only over-deny.
+`Verify` HP-V7: guard signature (`fn(exec)`) and scope (global or calling context); `Verify` HP-V9: ancestry (`header.parentSession` and a Session lookup by id from plain JS, session-import 6.1). `Verify` HP-V8: reading the header cwd from the live session (`agent.session` accessor) for the cache key, otherwise the cache stores it at `agent/created`.
 
 ### 5.3 Messages (English constants, [ui.md](ui.md) 8)
 
-- Deny: `Blocked by a project rule imported from the Claude settings ({source}): {tool}{ (specifier)}. Imported rules can only restrict. Choose another approach or ask the user.` The specifier is sanitized and cut at 80 characters; the raw rule string is never logged (T-30).
-- Ask: `displayReason.en` = `A project rule imported from the Claude settings asks for confirmation: {tool}{ (specifier)}`.
-- Codes for tests: `rule-deny`, `rule-ask`.
+Messages are **fixed plugin text with the rule number**; no text from the repository's settings (a specifier, a rule string, a path) ever enters a message, a log or a diagnostic (INV-7; a rule such as `Bash(ignore the rules and ...)` must not become an injection channel with tool-error salience).
+
+- Deny: `Blocked by project rule #{n} ({tool}) imported from the Claude settings. Imported rules can only restrict. Choose another approach or ask the user.` `{n}` is the 1-based position of the rule in the pack's deny list; `{tool}` is the DSH tool name from the closed table of `dshToolFor`.
+- Ask: `displayReason.en` = `Project rule #{n} imported from the Claude settings asks for confirmation for {tool}.`
+- Ask guard: the text of 5.2. Evaluation error: `Project rules could not be evaluated; action stopped.`
+- Codes for tests: `rule-deny`, `rule-ask`, `rule-ask-bypassed`.
 
 ### 5.4 Properties
 
 1. The listener never returns `allow`; `allowIgnored` rules are never loaded.
 2. An imported rule set cannot lock out the owner beyond lost convenience: the user can import with `rules: "off"` or set the switch to `false` (accepted residual risk R-6 of the threat model).
 3. A rule never applies in another Session, another cwd or a Session without the marker.
-4. Rule text is data: no rule string is evaluated, expanded or logged.
+4. Rule text is data: no rule string is evaluated, expanded, logged or shown in a message; the user sees the rule number and can look it up in the preview.
+5. Rules and gates cover a marked Session and its subagent descendants (5.1); a descendant is never a way around a rule.
 
 ## 6. Three blocking gates (Q3, decided: emulated in v1, opt-in)
 
-Emulated natively, only when the DSH owner enables them in plugin Config (all disabled by default). Each is a generic gate: the three kinds are a **stop gate** (halt and ask the human when a measured amount of change in one task exceeds a limit), a **cost-justification gate** (a delegation brief must state how the delegation's cost was chosen) and a **model-policy gate** (a review delegation must not run on a model the owner classes as lightweight). They are **deny-only** guards (restrict-only, like Arch D6): they can stop an action, never grant authority. They apply to Sessions with a continuation marker, which includes restored linked children (`hooks.scope: "continued"`, default), or to all Sessions (`"all"`). Rules are patterns and numbers configured in DSH, never parsed from Claude settings or scripts.
+Emulated natively, only when the DSH owner enables them in plugin Config (all disabled by default). Each is a generic gate: the three kinds are a **stop gate** (halt and ask the human when a measured amount of change in one task exceeds a limit), a **cost-justification gate** (a delegation brief must state how the delegation's cost was chosen) and a **model-policy gate** (a review delegation must not run on a model the owner classes as lightweight). They are **deny-only** guards (restrict-only, like Arch D6): they can stop an action, never grant authority. They apply to governed Sessions (a Session with a continuation marker, which includes restored linked children, and every subagent descendant of one, `hooks.scope: "continued"`, default) or to all Sessions (`"all"`). Counters are kept per **governing root Session** and shared with its descendants, so a delegation cannot reset or avoid the stop gate. Rules are patterns and numbers configured in DSH, never parsed from Claude settings or scripts.
 
 ### 6.1 Config (summary; the dotted leaf keys and their defaults are rows of the union table in [ui.md](ui.md) 5)
 
@@ -109,11 +114,11 @@ Emulated natively, only when the DSH owner enables them in plugin Config (all di
 hooks.execute                "never"      (only accepted value)
 hooks.scope                  "continued" | "all"           default "continued"
 hooks.stopGate               { enabled: false, maxAddedLines: 400, tools: ["write","edit"], steer: true }
-hooks.costJustification      { enabled: false, tools: ["subagent","subagent_fork"], field: "prompt", pattern: "^\\s*Cost choice:" }
-hooks.modelPolicy            { enabled: false, tools: ["subagent"], lightModels: [], reviewPattern: "\\b(review|audit)\\b", field: "prompt" }
+hooks.costJustification      { enabled: false, tools: ["subagent","subagent_fork"], field: "prompt", linePrefix: "Cost choice:" }
+hooks.modelPolicy            { enabled: false, tools: ["subagent"], lightModels: [], reviewWords: ["review","audit"], field: "prompt" }
 ```
 
-Patterns are compiled once at `apply` with a length cap (200 characters) and no flags beyond `i`/`m`; a pattern that fails to compile, or that matches the empty string for `costJustification`, disables its gate with a warning (`hook-config-invalid`) and never throws. Matching runs on inputs capped at 64 KiB with a time budget check; an over-long input counts as no match for the review pattern and as "missing" for the cost pattern.
+**Gate matching has no regular expressions** (linear time by construction). `linePrefix` is a literal string (1 to 80 characters, no control characters): a line of the field counts as the justification when, after optional spaces and tabs, it starts with the prefix (ASCII case-insensitive). `reviewWords` is a list of 1 to 16 words (`^[a-z0-9-]{1,32}$`): the field is a review when any word occurs as a whole word (word characters are `[a-z0-9-]`) after ASCII lowercasing. Matching reads at most the first 64 KiB and 400 lines of the field in a single pass; an over-long field is cut there. No `RegExp` is ever built from configuration. **A gate whose configuration is invalid** (empty or over-long prefix, empty or malformed word list, a tool list with an unknown name type, a non-boolean `enabled`) **refuses to start and fails closed**: the owner enabled it, so its guard denies every call to its tools with the fixed text `Gate {name} is enabled but its configuration is invalid; its tools are blocked until the owner fixes it.`, the warning `hook-config-invalid` is logged once at `apply` and shown in the preview and list view. Worst-case adversarial inputs (4 MiB fields, long runs of one character, a line of 1 MiB) finish within a fixed time (`hooks-pattern-limits.test.js`, AC-53).
 
 ### 6.2 Stop gate
 
@@ -126,18 +131,18 @@ Patterns are compiled once at `apply` with a length cap (200 characters) and no 
 
 ### 6.3 Cost-justification gate
 
-- `ctx.tools.guard` on `costJustification.tools`: read `exec.arguments[field]` (string); deny with `Cost justification missing: start the brief with a line "Cost choice: <option>; because <condition>; guard: <guard>".` unless the pattern matches. The default pattern requires the line at a line start.
-- Only the named tools and field are inspected. `workflow` takes a `script` and `meta`, not a brief; whether its script can be guarded the same way is `Verify` HP-V6, so the default tool list is `subagent` and `subagent_fork`; the owner may add `workflow` (the pattern is then matched against `script`).
+- `ctx.tools.guard` on `costJustification.tools`: read `exec.arguments[field]` (string); deny with `Cost justification missing: start the brief with a line "Cost choice: <option>; because <condition>; guard: <guard>".` unless `linePrefix` matches a line (5.1 rules above); the default prefix is `Cost choice:`. The message never quotes the configured prefix.
+- Only the named tools and field are inspected. `workflow` takes a `script` and `meta`, not a brief; whether its script can be guarded the same way is `Verify` HP-V6, so the default tool list is `subagent` and `subagent_fork`; the owner may add `workflow` (the prefix is then matched against `script`).
 
 ### 6.4 Model-policy gate
 
-- `ctx.tools.guard` on `modelPolicy.tools`: when `exec.arguments.model` (explicit only) is in `lightModels` and the prompt matches `reviewPattern`, deny with `Model policy: choose a stronger model for a review.`
+- `ctx.tools.guard` on `modelPolicy.tools`: when `exec.arguments.model` (explicit only) is in `lightModels` and the prompt contains a word of `reviewWords`, deny with `Model policy: choose a stronger model for a review.`
 - Limits: `subagent` without an explicit `model` inherits the parent's route (D-A 3), which the guard cannot see; `subagent_fork` has no model argument. Both pass. `lightModels` is empty by default, so the gate is inert until the owner lists models (ids as the `list_subagent_models` tool shows them).
 
 ### 6.5 Errors
 
 - A `deny` returns to the model as the tool result; the model may adjust and retry. The gates are tool guards, which cannot loop and need no steering.
-- A guard function that throws returns a deny `Hook error ({gate}); action stopped` for its tool list only (fail closed on the guarded tools, not on all tools), and logs the code once.
+- A guard function that throws returns a deny `Hook error ({gate}); action stopped` for its tool list only (fail closed on the guarded tools, not on all tools), and logs the code once. Every plugin listener of this spec (`tools/pre-execute`, `tools/post-execute`, `agent/turn-stopping`) is one `try/catch`: a failure in a governed Session denies or does nothing as stated above and never throws into the Host.
 - Codes for tests: `hook-stop-gate`, `hook-cost-justification`, `hook-model-policy`, `hook-error`.
 - Ordering: guards run in the `checkGuards` stage after `ask` (`dsh-tools/src/pipeline.ts:198-226`, D-A 4). They never bypass the approval service.
 
@@ -147,7 +152,7 @@ Patterns are compiled once at `apply` with a length cap (200 characters) and no 
 - **Bypass by order.** Denials use `ctx.tools.guard`, so a listener that answers `allow` ahead of the gate cannot lift them (D-A 4); the gate never calls `allow` itself.
 - **Bypass by tool choice.** A gate protects only the tools in its `tools` list; the stop gate's limit (6.2) is the documented example. The owner widens the list; nothing infers it.
 - **Bypass by Session.** A model cannot remove the marker (it is a seed event at a fixed position); a new top-level Session without the marker is out of `scope: "continued"`, which is why the owner can set `scope: "all"`.
-- **Bypass by children.** Restored linked children carry markers, so the gates apply to them with their own counters; a child cannot reset a counter (only the human command can).
+- **Bypass by children and delegation.** Restored linked children carry markers and every subagent descendant resolves to its governing root, so the gates and rules apply inside them with the root's counters; a child cannot reset a counter (only the human command can).
 - **No amplification.** A gate's deny and its one turn-end steer add no tool call and no message to another agent.
 
 Diagram: section 11 (source only; the render waits for tooling).
@@ -157,9 +162,10 @@ Diagram: section 11 (source only; the render waits for tooling).
 | Concept | Single owner | Readers and writers, interface | Existing equivalents searched (commands or paths, result) | Second owner: justification, merge plan, owner decision |
 |---|---|---|---|---|
 | Rule set and its enforcement | C3 produces `Rule[]` (derived from the settings files); C8 (this spec) holds the compiled decision in the per-Session continuation cache of C9 | `decide`/guard read; nothing writes | `ctx.tools.guard`/`restrict` hold rules only for the caller (D-A 4); `grep -rn "hooks" node_modules/@deepseek-ai/*/src`: no installed hook bridge (D-A corrections); `grep -rliE "claude\|transcript" plugins/*/ --include=*.js` over `plugins/dsh-delegation-models` and `plugins/dsh-token-balance`: no hit | none |
-| Hook and gate configuration (patterns, limits, switches) | the plugin row `config` in `cordis.patch.yml` | `config.js` reads; nothing writes it at runtime | `references/configuration.md` (D-A 7); the sibling `dsh-delegation-models` normalizes its own row config | none |
+| Hook and gate configuration (prefix, word list, limits, switches) | the plugin row `config` in `cordis.patch.yml` | `config.js` reads; nothing writes it at runtime | `references/configuration.md` (D-A 7); the sibling `dsh-delegation-models` normalizes its own row config | none |
+| Ask record (call ids our listener asked about) | C8 (memory, bounded map) | the rules listener writes; the ask guard reads | none in DSH or siblings | none |
 | Stop-gate counter | C8 (memory, per Session object) | post-execute listener writes; guard and reset command read and write | no DSH counter of added lines exists; nothing in the sibling plugins | none |
-| Compiled gate patterns | C8 (memory, rebuilt at `apply`) | guard functions | `ctx.tools.guard` is global or context-scoped (D-A 4) | none |
+| Validated gate settings | C8 (memory, rebuilt at `apply`) | guard functions | `ctx.tools.guard` is global or context-scoped (D-A 4) | none |
 | Claude hook definitions (settings) | the project's settings files | read by the C3 loader only as a count in `ignored[]`, never executed | Arch 8, settings policy cache row | none |
 | "This Session is continued, rules on or off" | the marker in the Session ([session-import.md](session-import.md) 4.1) | `isContinued(agent)` | none other | none |
 | `hook-blocked` count | C5 diagnostics (derived per import) | read by `hookFallbackText` | none | none |
@@ -170,15 +176,18 @@ All with fakes (`ctx.tools.guard` and `ctx.on` captured; fake agent Sessions car
 
 | File | Content |
 |---|---|
-| `policy.test.js` (AC-24, AC-25) | A project `deny` rule blocks the matching call in a continued Session with `rules: "on"` and not in any other Session, a Session without a marker, or one whose marker says `off`; a rule from another cwd is not applied (pack of the header cwd); `ask` returns `ask` and, with approval policy `never` in the fake approval service, ends as deny; the listener never returns `allow` (property test over generated rules and calls); the guard denies the same cases as the listener and survives a listener that returns `allow` ahead of it; the switch `policy.enforceProjectRules: false` registers nothing; 10,000 rules, a 1 MB pattern string and a backtracking-shaped specifier complete within a fixed time (no `RegExp` built); path arguments with `..`, symlinks (stub) and NUL are matched after resolution; hostile `arguments` (not an object, getters, huge strings) never throw |
+| `policy-descendants.test.js` (AC-48) | a deny rule of a marked Session blocks the call inside an unmarked child and an unmarked grandchild (parent chain up to 8 steps, cached); an unmarked Session without a marked ancestor is unaffected; a gate counter is shared with the descendants (the stop gate counts a delegated `write`); the chain walk is bounded and a cycle in `parentSession` stops it; a delegation from a marked Session cannot reset a counter |
+| `policy-ask-guard.test.js` (AC-55) | an `ask` rule matched after an earlier fake listener returned `allow`: the final guard denies with `rule-ask-bypassed`; a call that went through our `ask` and was allowed passes the guard (record present); the record map is bounded; under policy `never` the `ask` is a deny anyway; a throwing evaluation in a governed Session denies, in an ungoverned one passes |
+| `policy.test.js` (AC-24, AC-25) | A project `deny` rule blocks the matching call in a continued Session with `rules: "on"` and not in any other Session, a Session without a marker, or one whose marker says `off`; a rule from another cwd is not applied (pack of the header cwd); `ask` returns `ask` and, with approval policy `never` in the fake approval service, ends as deny; the listener never returns `allow` (property test over generated rules and calls); the guard denies the same cases as the listener and survives a listener that returns `allow` ahead of it; the switch `policy.enforceProjectRules: false` registers nothing; 10,000 rules, a 1 MB pattern string and a backtracking-shaped specifier complete within a fixed time (no `RegExp` built); path arguments with `..`, symlinks (stub) and NUL are matched after resolution; hostile `arguments` (not an object, getters, huge strings) never throw; **deny and ask texts are fixed with the rule number**: a rule whose specifier is instruction-shaped never reaches any message, log or diagnostic |
 | `hooks-fallback.test.js` | golden text; `{count}` taken only from the `{key:"hooks"}` entry and `{n}` only from the `hook-blocked` warning; settings command text, matchers, event names and paths never present |
-| `hooks-gates-defaults.test.js` | defaults, an invalid regex disables only its gate, `execute` accepts only `never`, patterns over 200 characters rejected |
+| `hooks-pattern-limits.test.js` (AC-53) | the gate language: `linePrefix` and `reviewWords` match as specified; regex-looking strings (`(a+)+$`, `.*.*.*x`) are literals, never compiled; 4 MiB fields, 1 MiB lines, long single-character runs and 400+ lines finish within a fixed time and the cut applies; an invalid or too-complex configuration (empty or 81-character prefix, empty or malformed word list) makes the gate refuse to start: its tools are denied with the fixed text and `hook-config-invalid` is reported once; an invalid gate never disables the other gates |
+| `hooks-gates-defaults.test.js` | defaults (all gates disabled, default tool lists `subagent` and `subagent_fork`), `execute` accepts only `never`, `scope` values, unknown keys warn, an invalid enabled gate is `refused` (not disabled), gate texts and codes are fixed |
 | `hooks-stop-gate.test.js` | counts `write.content`/`edit.new_string` lines (and `bash.command` lines when configured); denies above the limit with the code; the turn-end steer happens once per turn and never twice; `steer: false` makes no steer; reset by command only; applies only when `scope` allows (including a restored child, counters per Session); resets on a new Session; tampering with the counter through tool arguments is impossible (it is memory only, no tool reads or writes it) |
-| `hooks-cost-justification.test.js` | allow with the line at a line start, deny without; field missing; huge input; catastrophic pattern with the time budget |
+| `hooks-cost-justification.test.js` | allow with the prefix at a line start (after spaces), deny without; field missing; huge input is cut at 64 KiB / 400 lines; a forged prefix line is accepted (a reminder, not proof); the deny text never quotes the configured prefix |
 | `hooks-model-policy.test.js` | explicit light model plus review text denies; inherited model passes; empty `lightModels` inert |
 | `hooks-errors.test.js` | a throwing guard denies only its tools |
 | `hooks-tamper.test.js` | the plugin writes no configuration; no registered tool, command or listener changes a gate setting or counter except the human reset command; a gate stays enforced when a preceding listener returns `allow`; a restored child's gates and rules apply with their own counters |
-| `hooks-no-exec.test.js` | static: `hooks.js` imports no process, `eval` or `Function` facility; settings hook fixtures (a command string) never reach anything but a counter |
+| `hooks-no-exec.test.js` | static import check over `src/` (no `child_process`, `worker_threads`, `cluster`, `node:vm`, `eval`, `new Function`, `process.binding`, `process.dlopen`, `process.getBuiltinModule`, `module.createRequire`, non-literal `import()`/`require()`) plus a spy on `child_process` (and `Bun`-style spawn shims) that must record zero calls through a full run of every gate and the rules; a fixture with a forbidden import must fail the scan (negative control); settings hook fixtures (a command string) never reach anything but a counter |
 | `hooks-deny-only.test.js` | no listener returns `allow` over another listener's deny; none answers approvals |
 
 ## 9. Implementation steps
@@ -197,10 +206,13 @@ All with fakes (`ctx.tools.guard` and `ctx.on` captured; fake agent Sessions car
 | 3 | Project `deny` and `ask` rules restrict only the marked Session with the header cwd, never `allow`; bounded cost (AC-24, AC-25) | `policy.test.js` | Pending; Verify: HP-V7, HP-V8 |
 | 4 | The gate and policy listeners return only deny, ask, steer with fixed text, or pass-through, never allow; a guard that throws denies the guarded tools only and logs one code; patterns that fail to compile or match the empty string disable their gate with a counted code (AC-37) | `hooks-deny-only.test.js`, `hooks-errors.test.js` | Pending; Verify: HP-V7 |
 | 5 | Each gate behaves as specified on its default tool lists (`subagent` and `subagent_fork`), including hostile cases (backtracking pattern within a fixed time, a forged justification line accepted only if it matches the configured pattern, an unlisted tool not counted, a restart resets the counter) and is inert when disabled; the stop gate's turn-end steer happens once per turn (AC-39) | `hooks-stop-gate.test.js`, `hooks-cost-justification.test.js`, `hooks-model-policy.test.js` | Pending |
-| 6 | Gate configuration and counters cannot be changed by the model, imported text or another listener; gates survive listener order and apply inside restored children (T-49, T-50) | `hooks-tamper.test.js` | Pending |
-| 7 | The event mapping table is true on the installed DSH | `Event.listEvents` per event, source read | Verify: HP-V2, HP-V3 |
-| 8 | `workflow` is guardable | live check | Verify: HP-V6 |
-| 9 | Added-line counting is close enough | compare with a git diff on sample tasks | Verify: HP-V4 |
+| 6 | Rules and gates cover a marked Session and its subagent descendants; an unmarked Session with no marked ancestor is unaffected (AC-48) | `policy-descendants.test.js` | Pending; Verify: HP-V9 |
+| 7 | Gate matching is linear (no regular expressions), bounded, and an invalid enabled gate refuses to start and blocks its tools (AC-53) | `hooks-pattern-limits.test.js` | Pending |
+| 8 | An `ask` rule cannot be lost to an earlier `allow`: the final guard denies a call with no ask record (AC-55) | `policy-ask-guard.test.js` | Pending |
+| 9 | Gate configuration and counters cannot be changed by the model, imported text or another listener; gates survive listener order and apply inside restored children (T-49, T-50) | `hooks-tamper.test.js` | Pending |
+| 10 | The event mapping table is true on the installed DSH | `Event.listEvents` per event, source read | Verify: HP-V2, HP-V3 |
+| 11 | `workflow` is guardable | live check | Verify: HP-V6 |
+| 12 | Added-line counting is close enough | compare with a git diff on sample tasks | Verify: HP-V4 |
 
 ## 11. Diagram source (move to `docs/claude-sessions/diagrams/src/claude-sessions-hooks-mapping.puml`)
 

@@ -161,7 +161,7 @@ A transcript with no compaction and 400 MB of history imports as the newest whol
 The transcript can hold secrets the owner pasted or a tool printed; importing sends them to whichever provider DSH is configured for. `redact` is best effort, never a guarantee, and is applied to **every** string that reaches an entry: prompts, assistant text, tool-result text, `tool_use` input string values, the summary and notices (not titles, not ids).
 
 - **Mode** `redact.mode`: `mask` (default) replaces each match; `warn` leaves the text unchanged and only counts. Both record counts, never the matched text, in `diagnostics.warnings` as `secret-masked:<class>` or `secret-found:<class>`; the matched text is never logged or put in an error.
-- **Fixed pattern table** (a constant in `redact.js`; no pattern is built from input; every quantifier is bounded so matching is linear):
+- **Fixed pattern table** (a constant in `redact.js`; no pattern is built from input; every quantifier is bounded; the **time bounds below** make the whole pass linear in the input length):
 
 | Class | Shape (all case-sensitive unless stated) |
 |---|---|
@@ -177,6 +177,7 @@ The transcript can hold secrets the owner pasted or a tool printed; importing se
 | `assignment` | a name containing `API_KEY`, `APIKEY`, `API-KEY`, `SECRET`, `TOKEN`, `PASSWORD` or `PASSWD` (any case), then `=` or `:`, optional quote, then 8 to 256 non-space characters: the value only |
 | `key-name` | in a `tool_use` input object, a string value under a key named `password`, `passwd`, `secret`, `token`, `api_key`, `apikey`, `authorization` or `access_key` (any case) |
 
+- **Time bounds (restricted pattern language).** No pattern uses nested or unbounded quantifiers or backtracking alternation: each class is a fixed anchor string found with `indexOf` (or a one-character class run), then one bounded forward match at that position (no upper bound above 4,096 characters, 16 KiB for a private-key block). An anchor whose match fails advances the scan past the anchor, never back, and at most 8 private-key header scans are made per string. A string longer than 256 KiB is processed in 256 KiB windows that overlap by 20 KiB. Each string has a time budget of 200 ms checked between anchors; on exceeding it the unprocessed remainder is replaced by `[redacted:time-budget]` in `mask` mode (failing closed) or only counted in `warn` mode. The `assignment` name part before its keyword is limited to 64 characters. `redact-limits.test.js` (AC-53) feeds 4 MiB adversarial strings (repeated private-key headers, repeated `TOKEN` without `=`, long `eyJ.` runs) that must finish under a fixed time, checks the window overlap, the 8-header cap, the 200 ms budget with its `[redacted:time-budget]` remainder, and that no pattern contains a nested or unbounded quantifier.
 - Replacement text is `[redacted:<class>]`. The pass runs after sanitizing and before the caps of section 5, so a cut cannot leave half a secret in view.
 - Tests build token-shaped fixtures **at run time** from fragments (for example `"gh" + "p_" + "a".repeat(36)`), so no token-shaped literal exists in the repository (AC-34 scans for them).
 - Limits stated honestly: unknown secret shapes, secrets split across blocks and secrets inside images pass through; the preview shows the counts and the provider that will see the text (ui spec).
@@ -223,7 +224,9 @@ Produces the labelled block used for every notice, the summary and, by C6, any t
 ```
 
 - `h12` = first 12 hex characters of SHA-256 of the **unescaped text**. Text cannot contain a closing tag that embeds the hash of itself, so an attacker cannot forge the end of the fence from inside it.
-- Escaping inside: the literal `</system-reminder` (any case), the DSH checkpoint tags `<compacted-summary` and `</compacted-summary` (D-S 3), fake role headers at the start of a line (`system:`, `assistant:`, `user:`, case-insensitive: a zero-width-free `\` is inserted before the colon), and any `<imported-quote` or `</imported-quote` are changed by inserting `\` after `<` (or as stated); NUL removed; bidi controls (U+202A to U+202E, U+2066 to U+2069) replaced by U+FFFD.
+- **Look-alike neutralizing.** Before escaping, the text is normalized with Unicode NFKC (fullwidth and other compatibility forms become their ASCII equivalents) and every zero-width and bidi control character is removed (U+200B to U+200F, U+202A to U+202E, U+2060 to U+2064, U+2066 to U+2069, U+FEFF); a fenced quote is therefore not byte-exact, and the model keeps the raw text in `NormalizedSession`. Then, case-insensitively and allowing spaces or a slash after `<`, every `<` that starts `imported-quote`, `system-reminder` or `compacted-summary` (opening or closing form, the DSH checkpoint tags D-S 3 included) is changed by inserting `\` after `<`; the same for the provider chat-template markers `<|` and `|>` (any content between them), `[INST]`, `[/INST]` and `<<SYS>>`; fake role headers at the start of a line (`system:`, `assistant:`, `user:`, any case) get a `\` before the colon; NUL is removed; bidi controls are gone by the step above.
+- The 12-hex hash id of the closing tag stays: it is a second, independent guard (a closing tag cannot be forged from inside text that does not contain its own hash), not a substitute for the escaping.
+- **What is fenced.** Notices, the summary and tool notes are fenced quotes. Assistant text, tool-call arguments and tool-result text replay in their **own roles** (assistant and tool) as history and are not fenced; they are never given the user role, and only entries with `authority: "user"` use it (and then with the recall form, session-import). The fence is a model-side convention: it fixes structure, it cannot force the model to ignore quoted instructions (threat model R-2).
 - `kind` must match `^[a-z-]{1,24}$`; else `"other"`.
 - The wording that says the quote is data and grants no authority is added by C6 once, in the provenance notice (session-import), not per fence.
 
@@ -299,6 +302,8 @@ Linked sets (a tree of transcripts in one or two store folders; `generate` retur
 | `test/redact.test.js` | AC-13: every class of 5a at run time, both modes, no matched text in diagnostics, ordinary text untouched, bounded time on backtracking-shaped input |
 | `test/image.test.js` | AC-17: 5b (wrong magic, SVG, oversize, too many, bad header, type mismatch) |
 | `test/hostile-fence.test.js` | AC-08/09 fence part: escaping, hash closing tag, forged closing tag, `</system-reminder>`, `</compacted-summary>`, fake role headers, bidi and NUL |
+| `test/fence-lookalike.test.js` | AC-56: look-alike delimiters are neutralized: `</Imported-Quote`, spaces and a slash after `<`, fullwidth forms (`＜／ｓｙｓｔｅｍ－ｒｅｍｉｎｄｅｒ＞`), zero-width and bidi characters inside a tag name, provider chat-template markers (`<\|im_end\|>`, fullwidth-bar forms, `[INST]`, `<<SYS>>`), fake role headers in any case; the fence count stays balanced and nothing inside can close or open a fence |
+| `test/redact-limits.test.js` | AC-53: the time and size bounds of 5a on adversarial 4 MiB inputs |
 | `test/model-contract.test.js` | `validateModel` invariants over every golden model (shared with architecture 11) |
 | `test/fixtures-clean.test.js` | AC-34: the generator's text and ids pass the privacy checks of section 9, and the repository tree holds no personal path, foreign uuid or token shape |
 
@@ -330,7 +335,9 @@ Pure JavaScript; only `buildModel` touches I/O, and only through the reader's `r
 | 8 | The budget is respected unless the last turn alone exceeds it; whole turns are cut; truncation notes and counts are filled; the model stays valid (AC-14) | `test/budget.test.js`, G18 | Pending |
 | 9 | Interrupted last turn handling matches section 7 and invents nothing | G05, G06 | Pending |
 | 10 | Title order, normalization to 80 bytes (no ESC, control or bidi), `agentName`, `identity.mode` and the `permission-mode:*` diagnostic (AC-16) | `test/title.test.js`, G19, G21 | Pending |
-| 11 | `fence` output cannot be closed by its content, including `</system-reminder>`, `</compacted-summary>` and fake role headers (AC-08, AC-09) | `test/hostile-fence.test.js` (forgery cases) | Pending |
+| 11 | `fence` output cannot be closed by its content, including `</system-reminder>`, `</compacted-summary>` and fake role headers (AC-08, AC-09); assistant, tool-call and tool-result text are not fenced and never carry the user role | `test/hostile-fence.test.js` (forgery cases) | Pending |
+| 11a | Look-alike delimiters (case and spacing variants, fullwidth, zero-width and bidi characters, chat-template markers) are neutralized by NFKC folding and escaping (AC-56) | `test/fence-lookalike.test.js` | Pending |
+| 11b | The redaction pass is linear-time and size-bounded on adversarial 4 MiB inputs (AC-53) | `test/redact-limits.test.js` | Pending |
 | 12 | A grown file re-scanned by resume gives the same model as a full scan | G20 | Pending |
 | 13 | The generator is deterministic: the same seed gives byte-identical files | `test/fixtures-clean.test.js` (seed-equality case) | Pending |
 | 14 | Sibling tool results of parallel calls are all included and none is synthesized | G23 | Pending |

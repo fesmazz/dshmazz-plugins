@@ -207,7 +207,7 @@ Rules for `src/result-parts.js` (L2, called by the normalizer C5; the model keep
 | `is_error: true` | `isError: true`, text unchanged |
 | result cut by the normalizer (`truncated`) | last `Text` line: `[truncated: {originalBytes} bytes in the original; the first part is shown]`. If a sidecar was pointed to: `The full output was kept in a file that is not available here.` (no path is ever printed). Sidecar bodies are read only when `reader.readSidecars` is true (default false, OD-6); otherwise the in-line text is used as it is and the warning `sidecar-skipped` is counted by the reader |
 
-Mapped calls keep their recorded result blocks. Note calls fold their result into a `note-result` text (3.7).
+Mapped calls keep their recorded result blocks, and the mapped call and its result replay in their own roles (`assistant` tool-call block, `tool` result) as history, **unfenced and documented as history to the model** (session-import 3.4); they are never placed in the user role. Only note calls (no DSH equivalent) fold their text into a fenced notice. This is the stated scope of the threat model's fence criterion: what is fenced is text that has no role of its own. Note calls fold their result into a `note-result` text (3.7).
 
 ## 5. State ownership
 

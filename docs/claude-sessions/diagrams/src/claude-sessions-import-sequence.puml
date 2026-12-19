@@ -1,6 +1,6 @@
 @startuml claude-sessions-import-sequence
 !include _style.iuml
-title Import a session tree and continue it
+title Import a session tree, then restore its children
 
 actor "User" as U
 participant "C11 Tool or command" as T
@@ -22,15 +22,24 @@ T -> G : build graph (root links)
 G -> R : probeHeads, relatedIndex
 G --> T : tree (resolved, ambiguous, unresolved)
 T --> U : tree preview (counts, cwds, route, total size)
-U -> T : confirm one named list of transcripts
+U -> T : confirm one named list
+T -> D : approval (asked by the tool body)
 T -> T : gate: locks and one tree reservation
-T -> I : import root
+T -> I : import root (list and fingerprints in the notice)
 I -> D : id check, prepare, create, attach
 I -> L : record (fail-soft hint)
+T --> U : root Session id
+
+== later, inside the continued Session ==
+
+U -> T : restore confirmed children
+T -> T : gate: locks and one reservation for the call
 loop each confirmed child, in turn
+  T -> R : open exactly the confirmed transcript
+  R --> T : fingerprint check (child-changed if not)
   T -> I : seed child (own marker, role child)
-  I -> D : prepare, startActivation (teammate)
+  I -> D : prepare, startActivation, restrict tools
   I -> L : record
 end
-T --> U : root Session id and teammate names
+T --> U : teammate names and statuses
 @enduml

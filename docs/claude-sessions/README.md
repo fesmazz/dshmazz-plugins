@@ -1,8 +1,9 @@
 # Claude Sessions: documentation index
 
-Status: Draft (revision 4). Plugin: `@fesmazz/dsh-claude-sessions` (`plugins/dsh-claude-sessions/`). It imports one Claude Code session from its
-on-disk transcript as a stored DeepSeek Harness Session and lets DSH continue it. It never runs `claude`, never reads Claude
-credentials, never writes into the Claude store, and treats all transcript text as data.
+Status: Draft (revision 5). Plugin: `@fesmazz/dsh-claude-sessions` (`plugins/dsh-claude-sessions/`). It imports a Claude Code session from its
+on-disk transcript as a stored DeepSeek Harness Session, restores its linked sessions as DSH teammates, and lets DSH continue the work. It never runs
+`claude`, never reads Claude credentials, never writes into the Claude store (it keeps a small continuation ledger of its own elsewhere), and treats all
+transcript text as data.
 
 Start with the [architecture overview](architecture.md). It holds the shared contract (the normalized session model, section 6) that every
 specification depends on, so a specification that needs to change the model changes the architecture first.
@@ -17,7 +18,7 @@ that produces or amends the document. Review state: the set has had two independ
 
 | Document | Purpose | Owner packet | Status |
 |---|---|---|---|
-| [architecture.md](architecture.md) | Context, options, chosen design, normalized model (schema 1.1), state ownership (including the continuation ledger), failure modes, validation plan, decision records DR-01 to DR-14, owner decisions Q1 to Q6 (decided) and OD-1 to OD-8 (pending), register of every `Verify` marker | P1 | Draft, revision 4 |
+| [architecture.md](architecture.md) | Context, options, chosen design, normalized model (schema 1.1), state ownership (including the continuation ledger), failure modes, validation plan, decision records DR-01 to DR-14, owner decisions Q1 to Q6 (decided) and OD-1 to OD-8 (pending), register of every `Verify` marker | P1 | Draft, revision 5 |
 | [specs/transcript-format.md](specs/transcript-format.md) | What the plugin accepts from Claude Code transcripts (line types, keys, blocks, tree, compaction, sidecars, drift, unknown-type policy) | P2a | Draft |
 | [specs/transcript-reader.md](specs/transcript-reader.md) | Streaming reader, store discovery and folder mapping, session listing by head and tail probe, size and time bounds | P2a | Draft |
 | [specs/context-reconstruction.md](specs/context-reconstruction.md) | Active-chain rule, keep and drop rules, budget, title and mode, interrupted tail, golden tests and the synthetic fixture generator | P2a | Draft |
@@ -38,7 +39,7 @@ Diagrams (each has a `.puml` source in `diagrams/src/` and a light and a dark SV
 |---|---|---|
 | [claude-sessions-components](diagrams/src/claude-sessions-components.puml) | Component: layers and components | architecture.md 4.1 |
 | [claude-sessions-dsh-services](diagrams/src/claude-sessions-dsh-services.puml) | Component: DSH services each component uses | architecture.md 4.1 |
-| [claude-sessions-import-sequence](diagrams/src/claude-sessions-import-sequence.puml) | Sequence: import a session tree and continue it (graph, one confirmation, root, restored children, ledger) | architecture.md 4.2 |
+| [claude-sessions-import-sequence](diagrams/src/claude-sessions-import-sequence.puml) | Sequence: import a session tree, then restore its children in a separate later call (graph, one confirmation, root, ledger) | architecture.md 4.2 |
 | [claude-sessions-import-states](diagrams/src/claude-sessions-import-states.puml) | State machine: one import attempt | specs/session-import.md |
 | [claude-sessions-toolmap-decision](diagrams/src/claude-sessions-toolmap-decision.puml) | Activity: disposition of one tool call | specs/tool-mapping.md |
 | [claude-sessions-hooks-mapping](diagrams/src/claude-sessions-hooks-mapping.puml) | Component: hook kinds to DSH events | specs/hooks-policy.md |

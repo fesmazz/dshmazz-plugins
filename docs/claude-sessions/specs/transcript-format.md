@@ -6,7 +6,7 @@ Status: Draft. [Docs index](../README.md) · [Architecture](../architecture.md) 
 |---|---|
 | Primary sources | None published. The format is undocumented. Every statement marked **observed** comes from the verified-facts record (**VF**): aggregates and key names measured on one live orchestrator session (about 446 MB, 176k lines) and a corpus of 171 main and 3,155 subagent transcripts (5.7 GB), 2026-12-19, plus the addendum of the same day (key sets, enums and counts of the same orchestrator session, written "observed in one orchestrator session" below). No transcript text, id or path is quoted here. Statements marked `Verify` are inferred or not yet measured, or are observed in one session only and not yet generalised across Claude Code versions (2.1.325 to 2.1.353 occur in one file). |
 | Used by | [transcript-reader.md](transcript-reader.md) (C1), [context-reconstruction.md](context-reconstruction.md) (C2, C5), tool-mapping and session-import (P2b), the synthetic fixture generator |
-| Scope | What the plugin **accepts** from a transcript store, read-only. The plugin never emits or writes this format (Q2: no write-back; `Owner decision pending`, recommended default "never"). It implements only the parts needed to rebuild the active context; anything else is skipped and counted. |
+| Scope | What the plugin **accepts** from a transcript store, read-only. The plugin never emits or writes this format (decided: the plugin never writes into the Claude store; its continuation ledger lives outside it, session-import 4.6). It implements only the parts needed to rebuild the active context; anything else is skipped and counted. |
 
 ## 1. Model
 
@@ -252,7 +252,7 @@ Ordered implementation steps (each leaves `node --test` green):
 
 | # | Criterion | Proven by | Status |
 |---|---|---|---|
-| 1 | The format layer (`src/format.js`) imports no module and performs no I/O: it is pure over parsed values | `test/format.test.js` (static check of its import list; file access is proven by the reader's seam tests) | Pending |
+| 1 | The format layer (`src/format.js`) imports no module and performs no I/O: it is pure over parsed values | `test/format.test.js` (static check of its import list, which also forbids `process.getBuiltinModule`, `process.binding`, `module.createRequire`, `process.dlopen` and non-literal `import()`/`require()`; file access is proven by the reader's seam tests) | Pending |
 | 2 | Every line class of 3.1 gives the stated result and count | `test/format.test.js` | Pending |
 | 3 | A `type` of `__proto__`, `constructor` or 10,000 distinct names cannot add a key to any object or more than 64 count keys | `test/hostile-format.test.js` | Pending |
 | 4 | `classifyUser` returns `prompt` only under rule 5 (both `origin.kind` and `turnOrigin` human, no demoting flag), the stated notice class for every other row of 3.2, and `user-unclassified` (plain text, non-meta) or `other` for lines without `turnOrigin` and `origin`; a spoofed `from="lead"` stays a `peer-message` notice (AC-12) | `test/classify.test.js` | Pending |
