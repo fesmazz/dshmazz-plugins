@@ -23,7 +23,7 @@ The Config key `hooks.execute` exists only to make the default visible: its only
 ## 2. What the facts show about hooks
 
 - Transcripts record hook activity as data: `attachment` lines of types `hook_success`, `hook_additional_context`, `hook_blocking_error`, and `system` lines `subtype: stop_hook_summary` (about 5.9k in the large probed session) (VF). Keys inside them are `Verify` HP-V1 (P2a `transcript-format` owns the key list).
-- **Handling in import (decision D6).** The model has no `hook` notice kind: `attachment` and `system` lines are dropped by default (context-reconstruction 3, `keepAttachmentTypes` default none). The normalizer (C5) counts `hook_blocking_error` attachment lines in the chosen chain and reports the count as the diagnostic `hook-blocked` (code and count only, no text). Everything else about hooks stays in the dropped counts. The text in a hook message could say "you must do X"; it never reaches the Session.
+- **Handling in import.** The model has no `hook` notice kind: `attachment` and `system` lines are dropped by default (context-reconstruction 3, `keepAttachmentTypes` default none). The normalizer (C5) counts `hook_blocking_error` attachment lines in the chosen chain and reports the count as the diagnostic `hook-blocked` (code and count only, no text). Everything else about hooks stays in the dropped counts. The text in a hook message could say "you must do X"; it never reaches the Session.
 - Settings files may declare hooks per event with a matcher and a command string. The settings loader (P2a) records the `hooks` settings key as one `ignored[]` entry `{source, key: "hooks", reason: "hooks-not-executed", count}` (shape owned by `instructions-and-settings.md`; `count` is the number of event keys). It does not parse hooks: no command text, matcher or event name reaches this plugin from settings. Only `source`, the count and the reason are ever shown.
 
 ## 3. Event mapping
@@ -44,7 +44,7 @@ Claude Code event names below are from public Claude Code documentation except t
 
 ## 4. v1: manual fallback (text only)
 
-No hook code in v1. The seed notice (session-import 5.1 item 6) and the provider rules carry this paragraph, built by `hookFallbackText({ignored, warnings})`:
+No hook code in v1. The seed notice (session-import 5.1 item 7) and the provider rules carry this paragraph, built by `hookFallbackText({ignored, warnings})`:
 
 ```text
 Automated hooks: the original Claude Code project settings declare hooks ({count} event entries) that do not run here. They could block tool calls or the end of a turn. In this session, do these by hand:
@@ -57,7 +57,7 @@ Hook messages in the original session blocked actions {n} times; that shows what
 
 `{count}` is the `count` of the `ignored[]` entry with `key: "hooks"`; that sentence is omitted when no such entry exists. `{n}` is the `count` of the `hook-blocked` warning of the model's `diagnostics`; the last sentence is omitted when it is zero or absent. The generic bullets do not name any project hook; they are the manual form of the three gates of section 6. A test fixes the text and checks that no command text or path from settings reaches it.
 
-## 5. v1.1: restrict-only enforcement of project rules (decision D7)
+## 5. v1.1: restrict-only enforcement of project rules
 
 C3 returns `permissions: {deny: Rule[], ask: Rule[], allowIgnored}` in the `InstructionPack` and the pure `matchRule(rule, call, ctx)`; it enforces nothing. This section is the whole enforcement design. Until it ships, the rules are shown in the preview and a line in the notice says they are not enforced (v1).
 
@@ -65,7 +65,7 @@ C3 returns `permissions: {deny: Rule[], ask: Rule[], allowIgnored}` in the `Inst
 
 - Config `policy.enforceProjectRules`, default `true`; inactive until v1.1 code exists (the listener is simply not registered before). Per import the user can turn it off: the import request carries `rules: "on"|"off"` (default from the config), recorded in the marker field `rules` (session-import 4.1), so the choice survives resume and is checkable.
 - The listener and guard act **only** on an agent whose Session carries a validated marker with `rules: "on"` (`isContinued(agent)`, plugin-owned source and position, session-import 6.1). Every other Session passes through untouched.
-- The rule set is the pack loaded for the Session's **header cwd** (`cwdLocal`, decision D1): the delivery listener caches `{text, marker, rules, cwdLocal, projectRoot}` per Session at `agent/created` (session-import 6.1); C8 reads that cache and never re-maps a directory. A rule source outside the project root or the user Claude folder is impossible by construction (the seam's roots).
+- The rule set is the pack loaded for the Session's **header cwd** (`cwdLocal`): the delivery listener caches `{text, marker, rules, cwdLocal, projectRoot}` per Session at `agent/created` (session-import 6.1); C8 reads that cache and never re-maps a directory. A rule source outside the project root or the user Claude folder is impossible by construction (the seam's roots).
 - Rules are bounded by C3 (at most 1,000 per list, 512 characters each, `rules-limit` warning); the matching cost is linear in the rule count and builds no `RegExp` from rule text (`matchRule` in C3).
 
 ### 5.2 Listener and guard
@@ -78,7 +78,7 @@ ctx.tools.guard((exec) => denyReason(exec))                                     
 `decide(exec)`:
 
 1. `entry = continuation(exec.agent)`; if absent or `rules !== "on"` → pass through (`next()`).
-2. `call = {name: exec.name, arguments: resolvePaths(exec.arguments, entry.cwdLocal)}`. `resolvePaths` resolves `file_path` and `path` arguments of `read`, `write`, `edit`, `grep` and `glob` with the seam's `candidate` handle (stat and realpath only, no read of file contents); a path that cannot be resolved stays lexical. `matchRule` stays pure: it receives only resolved paths (decision D8).
+2. `call = {name: exec.name, arguments: resolvePaths(exec.arguments, entry.cwdLocal)}`. `resolvePaths` resolves `file_path` and `path` arguments of `read`, `write`, `edit`, `grep` and `glob` with the seam's `candidate` handle (stat and realpath only, no read of file contents); a path that cannot be resolved stays lexical. `matchRule` stays pure: it receives only resolved paths.
 3. For each `deny` rule in order, `matchRule(rule, call, {cwd, projectRoot, home})`; the first match → `{kind: 'deny', reason}`.
 4. Otherwise each `ask` rule: the first match → `{kind: 'ask', reason, displayReason: {en}}`. DSH maps `allowed-once` to allow and everything else to deny (`dsh-tools/src/pipeline.ts:440-481`); **under approval policy `never`, `ask` is a deny** (D-A 4).
 5. No match → `await next()`.
@@ -159,7 +159,7 @@ All with fakes (`ctx.tools.guard` and `ctx.on` captured; fake agent Sessions car
 
 | File | Content |
 |---|---|
-| `policy.test.js` (AC-24, AC-25, D7) | A project `deny` rule blocks the matching call in a continued Session with `rules: "on"` and not in any other Session, a Session without a marker, or one whose marker says `off`; a rule from another cwd is not applied (pack of the header cwd); `ask` returns `ask` and, with approval policy `never` in the fake approval service, ends as deny; the listener never returns `allow` (property test over generated rules and calls); the guard denies the same cases as the listener and survives a listener that returns `allow` ahead of it; the switch `policy.enforceProjectRules: false` registers nothing; 10,000 rules, a 1 MB pattern string and a backtracking-shaped specifier complete within a fixed time (no `RegExp` built); path arguments with `..`, symlinks (stub) and NUL are matched after resolution; hostile `arguments` (not an object, getters, huge strings) never throw |
+| `policy.test.js` (AC-24, AC-25) | A project `deny` rule blocks the matching call in a continued Session with `rules: "on"` and not in any other Session, a Session without a marker, or one whose marker says `off`; a rule from another cwd is not applied (pack of the header cwd); `ask` returns `ask` and, with approval policy `never` in the fake approval service, ends as deny; the listener never returns `allow` (property test over generated rules and calls); the guard denies the same cases as the listener and survives a listener that returns `allow` ahead of it; the switch `policy.enforceProjectRules: false` registers nothing; 10,000 rules, a 1 MB pattern string and a backtracking-shaped specifier complete within a fixed time (no `RegExp` built); path arguments with `..`, symlinks (stub) and NUL are matched after resolution; hostile `arguments` (not an object, getters, huge strings) never throw |
 | `hooks-fallback.test.js` | golden text; `{count}` taken only from the `{key:"hooks"}` entry and `{n}` only from the `hook-blocked` warning; settings command text, matchers, event names and paths never present |
 | `hooks-gates-defaults.test.js` | defaults, an invalid regex disables only its gate, `execute` accepts only `never`, patterns over 200 characters rejected |
 | `hooks-stop-gate.test.js` | counts `write.content`/`edit.new_string` lines; denies above the limit with the code; reset by command only; applies only when `scope` allows; resets on a new Session |
@@ -195,9 +195,11 @@ All with fakes (`ctx.tools.guard` and `ctx.on` captured; fake agent Sessions car
 ![claude-sessions-hooks-mapping](../diagrams/svg/claude-sessions-hooks-mapping.svg)
 Source: [claude-sessions-hooks-mapping.puml](../diagrams/src/claude-sessions-hooks-mapping.puml).
 
-## 12. Cross-spec questions
+## 12. Agreements with other specifications
 
-1. **P2a:** `Rule[]` and `matchRule` stay as specified there; `matchRule` receives already-resolved paths, and C8 resolves them through the seam `candidate` handle (decision D8). The pack must be loadable for a given `cwdLocal` (decision D1) and cached per Session by C9.
-2. **P1:** C8's version column should read "v1 text, v1.1 project rules, v2 gates"; the marker gains the field `rules` ("on"|"off", session-import 4.1).
-3. **Threat model (P2c):** the regex time budget; the deny-message text is an injection surface (it contains only the tool name and a sanitized specifier from the owner's own settings, no transcript text).
-4. **P1/P2a:** the notice-kind set no longer contains `hook` or `queued`; the hook count is the diagnostic `hook-blocked`.
+No question is open. Settled:
+
+- `Rule[]` and `matchRule` are C3's; `matchRule` receives already-resolved paths and C8 resolves them through the seam `candidate` handle (architecture DR-09). The pack is loaded for a given `cwdLocal` and cached per Session by C9.
+- C8's version column reads "v1 text, v1.1 project rules, v2 gates"; the marker has the field `rules` ("on"|"off", session-import 4.1).
+- The regex time budget and the deny-message text are covered by the threat model: messages hold only the tool name and a sanitized specifier from the owner's own settings, no transcript text.
+- The notice-kind set has no `hook` or `queued`; the hook count is the diagnostic `hook-blocked`, and `hookFallbackText` takes `{ignored, warnings}` (`warnings` is the model's `diagnostics.warnings`; implementations and the wave plan use this name).

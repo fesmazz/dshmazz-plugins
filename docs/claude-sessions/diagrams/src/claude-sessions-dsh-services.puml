@@ -5,7 +5,7 @@ left to right direction
 
 package "Plugin components" {
   [C6 Session import] as C6
-  [C3 Skill provider] as C3
+  [C3 Skill exposure\n(per agent)] as C3
   [C9 Instruction delivery] as C9
   [C11 Tools and command] as C11
   [C8 Hook policy\n(v1.1, v2)] as C8

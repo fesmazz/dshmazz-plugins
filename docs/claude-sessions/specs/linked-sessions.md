@@ -34,7 +34,7 @@ Two relations beyond id mapping, both from the same lines:
 
 - **`resumed`**: two or more transcripts claim the same `local_x` through form (b), i.e. the session was resumed and Claude wrote a new file. They are one logical session; order them by first activity (`firstAtMs`, then `lastAtMs`). The newest is the **active** one. (This is a relation between *transcripts sharing a local id*; it is not the transcript line type `continued-in`.)
 - **`parent-reported`**: a child whose parent id appears in a `get_session`/`list_sessions` result in some transcript (`parentSessionId` or `startedBy`, VF keys). `Verify` LS-V2: the exact keys and where they appear; until measured the relation is only reported when a `parentSessionId` value matches a known `local_x`.
-- **`continued-in` and `derived-from`** are the names of two Claude Code **line types** (P2a `transcript-format` 3.5; model `LinkRef.via` and `asserter`): they give only uuids of other Claude sessions (`continuedInSessionId`, `sessions`), no `local_` id. The builder keeps them as edges with those names and `localId: null`; they never resolve a `local_x`. Review M-7: the four words are four distinct things, and the graph uses `resumed` and `parent-reported` for the two relations defined above.
+- **`continued-in` and `derived-from`** are the names of two Claude Code **line types** (P2a `transcript-format` 3.5; model `LinkRef.via` and `asserter`): they give only uuids of other Claude sessions (`continuedInSessionId`, `sessions`), no `local_` id. The builder keeps them as edges with those names and `localId: null`; they never resolve a `local_x`. The four words are four distinct things, and the graph uses `resumed` and `parent-reported` for the two relations defined above.
 
 The extraction itself belongs to P2a (`transcript-format` 3.5 produces `LinkRef` with `via` and `ambiguous`). This spec consumes `LinkRef[]` and adds the graph.
 
@@ -170,9 +170,10 @@ Fixtures are synthetic: `test/fixtures/make-links.js` generates parent and child
 | 9 | Id length range and reminder wording | probe | Verify: LS-V1 (also P2a F-items) |
 | 10 | Registry location (alternative resolver) | owner | Verify: LS-V4 |
 
-## 12. Cross-spec questions
+## 12. Agreements with other specifications
 
-Resolved (architecture revision 1.1): `LinkRef.asserter` is `"parent-reminder"|"child-head"|"continued-in"|"derived-from"`; `localId` is nullable; the builder maps a `reminder` hint to `parent-reminder` and a `side-notes` hint to `child-head`. A user-supplied mapping (v2) has no `asserter` value: it is kept in the graph node's `evidence` only (`"user"`), not in the model.
+No question is open. Settled:
 
-1. **P2a:** a head-probe function over many transcripts (`scanHead`) must return the `environment`/`queue-operation` hints without a full scan; link hints are produced only from injected line classes, never from `tool_result` or prompt text (`link-hints.test.js`).
-2. **P1:** v2 adds the tool `claude_sessions_links_read` and `claude_sessions_restore_links` (one child per call); the component table already lists C10.
+- `LinkRef.asserter` is `"parent-reminder"|"child-head"|"continued-in"|"derived-from"` and `localId` is nullable (architecture model 1.1 and later); the builder maps a `reminder` hint to `parent-reminder` and a `side-notes` hint to `child-head`. A user-supplied mapping (v2) has no `asserter` value: it is kept in the graph node's `evidence` only (`"user"`), not in the model.
+- The reader provides a head-probe function over many transcripts (`scanHead`) that returns the `environment` and `queue-operation` hints without a full scan; link hints are produced only from injected line classes, never from `tool_result` or prompt text (`link-hints.test.js`).
+- v2 adds the tools `claude_sessions_links_read` and `claude_sessions_restore_links` (one child per call); the component table lists C10.

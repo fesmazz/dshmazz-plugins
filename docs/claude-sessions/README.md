@@ -13,8 +13,7 @@ are digests of the installed DSH sources (sessions; agents, tools and UI). `Veri
 ## Documents
 
 Paths are relative to `docs/claude-sessions/`. Status values: Draft, Reviewed, Approved, Implemented. "Owner packet" names the planning packet
-that produces or amends the document. Review state: round 1 returned "changes required"; the fixes are applied in this revision and round 2 is pending, so no
-document is Reviewed yet.
+that produces or amends the document. Review state: the set has had two independent specification reviews (the second approved it with recorded acceptances, and its findings are applied). The independent security review pass and the owner's decisions on the questions in architecture.md section 14 are pending, so every document stays Draft.
 
 | Document | Purpose | Owner packet | Status |
 |---|---|---|---|
@@ -29,9 +28,9 @@ document is Reviewed yet.
 | [specs/hooks-policy.md](specs/hooks-policy.md) | Hook kinds mapped to DSH events; v1 manual fallback; v2 blocking emulation with opt-in | P2b | Draft |
 | [specs/ui.md](specs/ui.md) | Tools and slash command, preview and confirm flow, config fields and defaults, access, copy, verification plan | P2b | Draft |
 | [threat-model.md](threat-model.md) | Trust boundaries, threats, mitigations mapped to tests, invariants, per-release checklist, residual risks | P2c | Draft |
-| `decisions.md` | Decision records DR-01 to DR-11 drafted in architecture.md section 13, to be written in the repository's format | P1 (drafted), Lead (adopts) | Drafted in architecture.md; file not yet written |
+| `decisions.md` | Decision records DR-01 to DR-11 drafted in architecture.md section 13, to be written in the repository's format | P1 (drafted), maintainer (adopts) | Drafted in architecture.md; file not yet written |
 | [plan.md](plan.md) | Implementation plan in waves, work packages, dependency chart, milestones (contracts first, as in architecture.md section 12) | Implementation planner | Draft |
-| [diagrams/src/](diagrams/src/) | PlantUML sources and SVG renders (light and dark) listed below | P1 and the owning spec of each diagram | Rendered by the Lead; readability lint must pass |
+| [diagrams/src/](diagrams/src/) | PlantUML sources and SVG renders (light and dark) listed below | P1 and the owning spec of each diagram | Rendered by the maintainer; readability lint must pass |
 
 Diagrams (each has a `.puml` source in `diagrams/src/` and a light and a dark SVG in `diagrams/svg/`):
 

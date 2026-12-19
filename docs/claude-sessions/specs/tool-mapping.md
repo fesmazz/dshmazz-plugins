@@ -35,7 +35,7 @@ does); read files; resolve linked sessions (linked-sessions does); change DSH to
 
 ## 2. Interfaces
 
-All types are plain JSON-clean data. **The signatures below are the contract** (review M-1): they replace the Arch 4.3 row (`mapCall(name, input) -> {name, arguments} or {note}`, `unavailable(tools) -> text`), which the architecture follows; the older shapes are not supported.
+All types are plain JSON-clean data. **The signatures below are the contract**: they replace the Arch 4.3 row (`mapCall(name, input) -> {name, arguments} or {note}`, `unavailable(tools) -> text`), which the architecture follows; the older shapes are not supported.
 
 ```text
 mapCall(use: ToolUse, ctx: { tsMs: int|null, config: ToolMapConfig }) -> CallMapping
@@ -53,7 +53,7 @@ dshToolFor(claudeTool: string) -> string | null                                 
 displayName(name: string, n: int) -> string                                                             // the name if it matches ^[A-Za-z0-9_.:-]{1,64}$, else "unknown tool #n"
 ```
 
-`dshToolFor` is the one function that other components call to translate a Claude tool name (C3 uses it to turn `Bash(...)`-style rules into DSH tool names and to show the `tools:` list of an agent definition). **Display only**: its result is data for previews and for the rule `tool` field; it never grants authority (decision D10: agent frontmatter `tools`, `model`, `hooks` and skill `allowed-tools` are read as data and never widen what a session may call). `n` in `displayName` is the 1-based position of the name among the unknown names of `ToolStat[]`, in first-seen order.
+`dshToolFor` is the one function that other components call to translate a Claude tool name (C3 uses it to turn `Bash(...)`-style rules into DSH tool names and to show the `tools:` list of an agent definition). **Display only**: its result is data for previews and for the rule `tool` field; it never grants authority (agent frontmatter `tools`, `model`, `hooks` and skill `allowed-tools` are read as data and never widen what a session may call). `n` in `displayName` is the 1-based position of the name among the unknown names of `ToolStat[]`, in first-seen order.
 
 - `ToolMapConfig`: `argBytes` (default 4096), `noteResultBytes` (2000), `noteInputBytes` (500), `noticeMaxLines` (40). Fields are owned by [ui.md](ui.md) section 5.
 - `available`: the set of DSH tool names visible to the continued agent, or `null` when unknown. A runtime caller builds it with `ctx.tools.get(name, scope) !== undefined`
@@ -197,12 +197,12 @@ Rules for `src/result-parts.js` (L2, called by the normalizer C5; the model keep
 | `null`, empty array, empty string | one `Text` with `(no output)` |
 | part `text` | `Text` |
 | part `image` with base64 source that passes `image-check.js` (type allowlist png, jpeg, webp, gif; magic-byte check; size limits; owned by C5, context-reconstruction) and `import.keepImages` is true | `Image` (session-import stores it through `attachments.saveImage`) |
-| part `image` that fails the check, is over a limit, or arrives while `import.keepImages` is false (the default, decision D4) | `Text`: `[image omitted: {mediaType}, {bytes} bytes, {reason}]` (`reason`: `not-kept`, `type`, `magic`, `size`) |
+| part `image` that fails the check, is over a limit, or arrives while `import.keepImages` is false (the default) | `Text`: `[image omitted: {mediaType}, {bytes} bytes, {reason}]` (`reason`: `not-kept`, `type`, `magic`, `size`) |
 | part `tool_reference` (ToolSearch output) | `Text`: `[tool reference: {tool_name}]`, name restricted as in 3.1 |
 | part `document` | `Text`: `[document omitted: {media_type}, {bytes} bytes]`; DSH cannot take document blocks in tool results (D-S 2, files in tool results are `Verify`) |
 | any other part type | `Text`: `[unsupported result part: {type}]` (type restricted to 40 safe characters); warning `result-part-unknown` |
 | `is_error: true` | `isError: true`, text unchanged |
-| result cut by the normalizer (`truncated`) | last `Text` line: `[truncated: {originalBytes} bytes in the original; the first part is shown]`. If a sidecar was pointed to: `The full output was kept in a file that is not available here.` (no path is ever printed). Sidecar bodies are read only when `reader.readSidecars` is true (default false, decision D2, OD-6); otherwise the in-line text is used as it is and the warning `sidecar-skipped` is counted by the reader |
+| result cut by the normalizer (`truncated`) | last `Text` line: `[truncated: {originalBytes} bytes in the original; the first part is shown]`. If a sidecar was pointed to: `The full output was kept in a file that is not available here.` (no path is ever printed). Sidecar bodies are read only when `reader.readSidecars` is true (default false, OD-6); otherwise the in-line text is used as it is and the warning `sidecar-skipped` is counted by the reader |
 
 Mapped calls keep their recorded result blocks. Note calls fold their result into a `note-result` text (3.7).
 
@@ -257,15 +257,16 @@ a tool whose DSH target is not in `available` appears in the first list with rea
 
 `node scripts/tool-key-census.js <store-dir>` streams transcripts and prints, per tool name, only the **sorted input key names with counts** and the result part types with counts: never values, ids or paths.
 It runs on the owner's machine; its output is compared with the alias lists (a key seen in more than 0.5% of calls and absent from the table is a table bug). The script is read-only and shares `store-fs.js` (no write API).
-Clears TM-V1, TM-V2, TM-V5, TM-V6 when the output is attached to the review.
+Clears TM-V1, TM-V2, TM-V5, TM-V6 when the output is attached to the specification review.
 
-## 9. Cross-spec questions
+## 9. Agreements with other specifications
 
-Resolved in this round (architecture revision 1.1): C5 owns `result-parts.js` and the part conversion; `Entry.assistant` is one API message; `fence(kind, text, meta?)` is the signature (the first argument names the kind, here `tool-input`, `tool-result`, `summary`); `ToolStat.calls` counts the active context only.
+No question is open. Settled with the architecture and the other specs:
 
-1. **P1:** Arch 4.3 should show the signatures of section 2 (including `dshToolFor` and `displayName`).
-2. **P2a:** `image-check.js` (type allowlist, magic bytes, limits) is called by `result-parts.js` for tool-result images and by the normalizer for prompt images; `reader.readSidecars` default false; C3 uses `dshToolFor` for rule tool names and agent `tools` display.
-3. **Threat model:** name charset and `unknown tool #n` are aligned with T-20 (`{1,64}`).
+- C5 owns `result-parts.js` and the part conversion; `Entry.assistant` is one API message; `fence(kind, text, meta?)` is the signature (the first argument names the kind, here `tool-input`, `tool-result`, `summary`); `ToolStat.calls` counts the active context only.
+- Architecture 4.3 shows the signatures of section 2, including `dshToolFor` and `displayName`.
+- `image-check.js` (type allowlist, magic bytes, limits) is called by `result-parts.js` for tool-result images and by the normalizer for prompt images; `reader.readSidecars` defaults to false; C3 uses `dshToolFor` for rule tool names and the agent `tools` display.
+- The name charset and `unknown tool #n` match the threat model T-20 (`{1,64}`).
 
 ## 10. Implementation steps
 
@@ -288,7 +289,7 @@ Resolved in this round (architecture revision 1.1): C5 owns `result-parts.js` an
 | 7 | The module is pure and never throws on hostile input | `toolmap-pure.test.js`, `toolmap-hostile.test.js` | Pending |
 | 8 | No call from a transcript is ever executed by this module (it is pure); the seed-level proof (AC-10, INV-4) is owned by session-import | `toolmap-pure.test.js` (module), the seed-level replay test of session-import (one owner) | Pending |
 | 9 | `update_plan` becomes `todo_write` with coerced statuses; status vocabulary | `toolmap.test.js` | Verify: TM-V2 (`advance`, `done`, `start` semantics; statuses), needs key census |
-| 10 | Alias lists match the corpus | key census attached to review | Verify: TM-V1 (Bash timeout unit), TM-V5 (Grep, Glob, WebFetch, Skill keys), TM-V6 (`Agent` keys), TM-V4 (`Monitor`, `SubagentHandback`, `PushNotification`, `ScheduleWakeup` keys; texts do not depend on them) |
+| 10 | Alias lists match the corpus | key census attached to the specification review | Verify: TM-V1 (Bash timeout unit), TM-V5 (Grep, Glob, WebFetch, Skill keys), TM-V6 (`Agent` keys), TM-V4 (`Monitor`, `SubagentHandback`, `PushNotification`, `ScheduleWakeup` keys; texts do not depend on them) |
 | 11 | Todo history effect in the DSH UI | live evidence | Verify: TM-V9 |
 
 Marker numbering: `TM-V3`, `TM-V7` and `TM-V8` are not used (retired drafts); the markers of this spec are TM-V1, V2, V4, V5, V6 and V9.
@@ -296,7 +297,7 @@ Marker numbering: `TM-V3`, `TM-V7` and `TM-V8` are not used (retired drafts); th
 ## 12. Diagram source
 
 ![Toolmap decision](../diagrams/svg/claude-sessions-toolmap-decision.svg)
-Source: [claude-sessions-toolmap-decision.puml](../diagrams/src/claude-sessions-toolmap-decision.puml). Updated content for the Lead to re-extract (adds the token matching and the name check; review L-4):
+Source: [claude-sessions-toolmap-decision.puml](../diagrams/src/claude-sessions-toolmap-decision.puml). Source with the token matching and the name check:
 
 ![claude-sessions-toolmap-decision](../diagrams/svg/claude-sessions-toolmap-decision.svg)
 Source: [claude-sessions-toolmap-decision.puml](../diagrams/src/claude-sessions-toolmap-decision.puml).
