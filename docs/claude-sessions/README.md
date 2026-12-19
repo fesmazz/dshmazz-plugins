@@ -14,7 +14,7 @@ are digests of the installed DSH sources (sessions; agents, tools and UI). `Veri
 ## Documents
 
 Paths are relative to `docs/claude-sessions/`. Status values: Draft, Reviewed, Approved, Implemented. "Owner packet" names the planning packet
-that produces or amends the document. Review state: the set has had two independent specification reviews (the second approved it with recorded acceptances, and its findings are applied). The independent security review pass and the owner's decisions on the questions in architecture.md section 14 are pending, so every document stays Draft.
+that produces or amends the document. Review state: the specification has had two independent reviews, and an independent security pass on the specification has been done; their findings are applied. Package-level security passes are decided at WP-00 of the plan. Every document stays Draft pending the owner's decisions on the questions in architecture.md section 14.
 
 | Document | Purpose | Owner packet | Status |
 |---|---|---|---|

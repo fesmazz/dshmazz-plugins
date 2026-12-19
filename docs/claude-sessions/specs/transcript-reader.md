@@ -79,7 +79,7 @@ independent of file size. The node table grows with line count only.
 
 ## State ownership
 
-One owner per stateful concept (state ownership rule, HD-0035). Searches ran on 2026-12-19: `grep -rlE "createReadStream|createInterface" node_modules/@deepseek-ai/*/src`
+One owner per stateful concept. Searches ran on 2026-12-19: `grep -rlE "createReadStream|createInterface" node_modules/@deepseek-ai/*/src`
 (hits: attachment stores, `fs-local`, instruction file reading, speech runtime; none reads JSONL transcripts, and none is a plain-JS import for this plugin);
 `grep -rlE "createReadStream|readline" plugins --include=*.js` over the sibling plugins `plugins/dsh-delegation-models` and `plugins/dsh-token-balance` (no hit); `grep -rliE "claude|transcript" plugins --include=*.js` (no hit, reviewer run, 2026-12-19); architecture 8 rows "Claude transcript", "Transcript index or cache".
 

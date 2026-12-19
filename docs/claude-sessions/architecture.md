@@ -383,7 +383,7 @@ The graph relations of linked-sessions (`resumed`, `parent-reported`) are builde
 
 ## 8. State ownership
 
-One owner per stateful concept (state ownership rule, HD-0035). Searches ran on 2026-12-19 on the development box (`rg` is not installed; `grep -r` was used
+One owner per stateful concept. Searches ran on 2026-12-19 on the development box (`rg` is not installed; `grep -r` was used
 for the commands shown). Where a row cites D-S or D-A, the fact comes from the digests of the installed DSH tree (`node_modules/@deepseek-ai/*`, 0.2.2-rc.5),
 not from a fresh command. Repositories searched: the installed DSH tree and the sibling plugins in this repository (`plugins/dsh-delegation-models`, `plugins/dsh-token-balance`).
 
@@ -503,7 +503,7 @@ The repository has no decisions folder yet; these are drafted for `docs/claude-s
 | DR-06 | Imported permissions can only restrict; hook entries and `env` from settings are never executed, stored or echoed. Agent and skill frontmatter (`tools`, `model`, `hooks`, `allowed-tools`) is display data only. | A cloned repository cannot grant authority; Claude `allow` rules do not carry over. |
 | DR-07 | History tool calls are rewritten to DSH names or fenced as text, and are never executed. | Pairing stays valid; the model sees mapped names; unmapped tools are explained, not offered. |
 | DR-08 | The deterministic session id `claude-<transcriptId>` carries the link; no second registry. | Idempotency without state; a store-wide id check before `create` is mandatory (V6, SI-V7). |
-| DR-09 | `store-fs.js` is the single read seam (roots `store`, `userClaude`, `project`, and a stat-only `candidate` handle) and the only `src/` module importing `node:fs`; no directory is ever created. | One place to enforce the allowlist and test read-only behaviour (INV-2); C3 and C11 depend on C1 for file access. |
+| DR-09 | `store-fs.js` is the single read seam (roots `store`, `userClaude`, `project`, and a stat-only `candidate` handle) and, with C7's `ledger-fs.js`, one of exactly two `src/` modules importing `node:fs`; no directory is created except the ledger's own 0700 directory by `ledger-fs.js`. | One place to enforce the allowlist and test read-only behaviour (INV-2); C3 and C11 depend on C1 for file access; the static check lists exactly the two importers. |
 | DR-10 | The working directory is decided once, at import, and lives in the Session header; later consumers never re-map. Allowed roots are explicit (`roots.allowedCwd`, default empty). | A resumed Session resolves the same tree as the import; each import needs an explicit choice until roots are configured (OD-1). |
 | DR-11 | Secret shapes are masked by default and images and reasoning are off by default; sidecars are not read. | Less disclosure to the model provider; possible loss of useful text; all four are config switches (OD-2, OD-3, OD-6). |
 | DR-12 | Linked children are restored as continuable DSH teammates seeded from their own transcripts; the graph is rebuilt from transcripts only; unresolved links are reported, never guessed; one confirmation covers a named list under a total size cap and one tree reservation (Q1, Q4). | The orchestrator can message its children with `send_message`; fan-out is bounded; part of the graph stays unresolved without the desktop registry. |

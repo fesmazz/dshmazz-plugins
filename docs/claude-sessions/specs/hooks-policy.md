@@ -225,5 +225,5 @@ No question is open. Settled:
 
 - `Rule[]` and `matchRule` are C3's; `matchRule` receives already-resolved paths and C8 resolves them through the seam `candidate` handle (architecture DR-09). The pack is loaded for a given `cwdLocal` and cached per Session by C9.
 - C8 is v1 in full (fallback text, project rules, gates); the marker has the field `rules` ("on"|"off", session-import 4.1).
-- The regex time budget and the deny-message text are covered by the threat model: messages hold only the tool name and a sanitized specifier from the owner's own settings, no transcript text.
+- Gate matching has no regular expressions (6.1), and every deny and ask message is fixed plugin text with the rule number and the DSH tool name; no text from settings, a rule or a transcript appears in a message (5.3, threat model T-30, INV-7).
 - The notice-kind set has no `hook` or `queued`; the hook count is the diagnostic `hook-blocked`, and `hookFallbackText` takes `{ignored, warnings}` (`warnings` is the model's `diagnostics.warnings`; implementations and the wave plan use this name).

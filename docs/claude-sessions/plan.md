@@ -1,6 +1,6 @@
 # Implementation plan in waves: @fesmazz/dsh-claude-sessions
 
-Status: Draft, revision 4 (matches the owner decisions of 2026-12-19 and the revised architecture and specifications). [Docs index](README.md) · [Architecture](architecture.md) · [Threat model](threat-model.md)
+Status: Draft (matches the owner decisions of 2026-12-19 and the current architecture and specifications). [Docs index](README.md) · [Architecture](architecture.md) · [Threat model](threat-model.md)
 
 This plan splits the plugin `plugins/dsh-claude-sessions/` into **work packages (WPs)** that agents can build in parallel. It elaborates the architecture,
 the nine specifications in `specs/` and the threat model; it changes none of them. Where a document is silent or two documents disagree, the plan lists a question
@@ -36,7 +36,7 @@ the scale figures (450 MB scan time and memory). Estimates are relative size cla
    minor version when it is additive and the major when it is not (architecture 6.3), is reviewed before it opens and merges first; dependants rebase.
 5. **Start when dependencies are merged**, not when the whole previous wave is done. A wave is opened by the owner (section 3); inside an opened wave the orchestrator launches
    every package whose prerequisites are merged, in batches of two to four, and merges serially with a rebase between merges.
-6. **Testable without a live harness.** Every package is verified by `node --test` with fakes, generated fixtures and golden files. Live checks are WP-45 and the per-package
+6. **Testable without a live harness.** Every package is verified by `node --test` with fakes, generated fixtures and golden files. Live checks are WP-47 and the per-package
    `Verify` rows, and are owner-assisted.
 7. **Stop conditions for a package agent.** An unexpected file to change, a spec contradiction, a failing check twice for an unclear reason, a `Verify` item that blocks
    the work, or growth past about twice the size class: stop and report; do not widen scope or change a spec.
@@ -144,7 +144,7 @@ Topic is the branch and title word. **Pass** is the independent security review 
 |---|---|---|---|---|---|---|---|
 | WP-00 | Specification review and owner approval | spec-review | W0 | none | M | n/a | none |
 | WP-01 | Scaffold, gates and static scanners | scaffold | W1 | WP-00 | S | | none (first) |
-| WP-02 | Model contract, fence, Result, code registry | model | W1 | WP-01 | M | A | WP-03, WP-06, WP-07, WP-08 |
+| WP-02 | Model contract, fence, Result, code registry | model | W1 | WP-01 | M | A | WP-03, WP-06, WP-08 |
 | WP-03 | Format, path and text leaves | format | W1 | WP-01 | M | B | WP-02, WP-06, WP-07, WP-08 |
 | WP-04 | Synthetic transcript generator | generator | W1 | WP-03 | L | | WP-05, WP-06, WP-07, WP-08 |
 | WP-05 | DSH fakes and frozen models | fakes | W1 | WP-02 | M | | WP-04, WP-06, WP-07, WP-08 |
@@ -156,14 +156,14 @@ Topic is the branch and title word. **Pass** is the independent security review 
 | WP-12 | Active chain selection | chain | W2 | WP-02, WP-03 | M | | WP-10, WP-11 |
 | WP-13 | Normalizer core | normalize | W2 | WP-11, WP-12 | L | D | none |
 | WP-14 | Budget, title, sidecars, images, redaction wiring | budget | W2 | WP-13, WP-07 | M | D | none |
-| WP-20 | Tool map table and call engine | toolmap | W3 | WP-02 | L | | WP-22, WP-25, WP-26 |
+| WP-20 | Tool map table and call engine | toolmap | W3 | WP-02 | L | | WP-22, WP-26 |
 | WP-21 | Tool results, notes, live schema, census | toolmap-results | W3 | WP-20, WP-07 | M | | WP-22 to WP-26 |
 | WP-22 | Working-directory mapping and instructions | instructions | W3 | WP-10, WP-03 | L | E | WP-20, WP-26 |
 | WP-23 | Settings and permission rules | settings | W3 | WP-22, WP-20 | L | E | WP-21, WP-25, WP-26 |
 | WP-24 | Agents, skills and `loadPack` | agents-skills | W3 | WP-23 | M | | WP-21, WP-25, WP-26 |
 | WP-25 | Link graph, report and history notes | links-graph | W3 | WP-11, WP-13, WP-20 | L | | WP-21 to WP-24, WP-26 |
 | WP-26 | Hook fallback text | hooks-fallback | W3 | WP-02 | S | | all of W3 |
-| WP-30 | Marker, ids, confirmed-list reader, `validateSeed` | marker | W4 | WP-05, WP-02 | M | F | WP-34 |
+| WP-30 | Marker, ids, confirmed-list reader, `validateSeed` | marker | W4 | WP-05, WP-02 | M | F | none |
 | WP-31 | Seed and notice templates | seed | W4 | WP-30, WP-21, WP-26 | L | F | WP-34 |
 | WP-32 | Import flow | import | W4 | WP-31, WP-22 | L | G | WP-33, WP-34 |
 | WP-33 | Instruction delivery, continuation cache, skill exposure | delivery | W4 | WP-31, WP-24 | L | G | WP-32, WP-34 |
@@ -213,8 +213,8 @@ Every test file in a spec's Testing table is created by exactly one package (nam
 
 ## 6. Common rules for every card
 
-- **Files.** All code, tests and fixtures are under `plugins/dsh-claude-sessions/`. The only named wiring outside it: the root `README.md` row and root `CHANGELOG.md` (WP-43), the
-  spec status rows and `README.md` table of `docs/claude-sessions/`, and `docs/claude-sessions/evidence/` (WP-45). A package that needs any other file stops and reports.
+- **Files.** All code, tests and fixtures are under `plugins/dsh-claude-sessions/`. The only named wiring outside it: the root `README.md` row and root `CHANGELOG.md` (WP-45), the
+  spec status rows and `README.md` table of `docs/claude-sessions/`, and `docs/claude-sessions/evidence/` (WP-47). A package that needs any other file stops and reports.
 - **Done means:** every deliverable present; every test named on the card exists and passes (`cd plugins/dsh-claude-sessions && node --test`); the gates of section 10 pass; the
   spec acceptance rows the package covers are set to `Passing` with their test names; one `Unreleased` changelog line; every error or warning code the package introduces is registered in `src/codes.js`;
   no `TODO` without an issue; code concise and readable (small modules, clear names, no compression to fit a size class; comments are not counted); hostile-input tests present wherever the card says so.
@@ -235,7 +235,7 @@ Every test file in a spec's Testing table is created by exactly one package (nam
 ### W0
 
 #### WP-00: Specification review and owner approval
-- **Scope:** an independent read-only review of architecture revision 3, the nine specs and the threat model (lenses: implementation strategy, project architecture, security), the open questions of section 14,
+- **Scope:** an independent read-only review of the architecture, the nine specs and the threat model (lenses: implementation strategy, project architecture, security), the open questions of section 14,
   the owner answers to OD-1 to OD-8 and the confirmation of the route of the package security passes (sections 3 and 9; one **owner gate**, each answer recorded, an unanswered one keeps its default and stays marked pending; Q1 to Q6 are already decided and are recorded as such), and adoption of the decision records drafted in architecture section 13 into `docs/claude-sessions/decisions.md`. No code.
 - **Files:** `docs/claude-sessions/**` only (spec text, `decisions.md`, README statuses). The only package allowed to change a spec's text.
 - **Specs:** all. **Precedent:** none. **Tests:** a manual link check; the review reports list findings by severity.
@@ -266,7 +266,7 @@ Every test file in a spec's Testing table is created by exactly one package (nam
 - **Precedent:** none in the repository (pure modules; follow the `src/policy.js` style of `dsh-delegation-models`).
 - **Tests:** `model-contract` (each invariant, each mutation; a model lacking `schemaVersion` or with another major gives `model-version`; notice kinds limited to those a line class produces), `hostile-fence` (escaping, forged closing tag, lengthened token, look-alike delimiters, `</system-reminder>`, `</compacted-summary>`, fake role headers, bidi, NUL, ANSI), `codes`.
 - **Size/review:** M, RC and **pass A** (TB2: authority labels and fencing decide what the model treats as instruction). **Branch** `feat/w1-wp-02-model`;
-  **title** `[W1/WP-02] model: Add the normalized session contract, fence, Result and code registry`. **Parallel:** WP-03, WP-06, WP-07, WP-08. **Conflicts:** `src/codes.js` is appended to by every later package (trivial).
+  **title** `[W1/WP-02] model: Add the normalized session contract, fence, Result and code registry`. **Parallel:** WP-03, WP-06, WP-08. **Conflicts:** `src/codes.js` is appended to by every later package (trivial).
 - **State ownership:** plan 4 "Frozen models", "Code registry"; architecture 8 "Normalized model".
 
 #### WP-03: Format, path and text leaves
@@ -381,7 +381,7 @@ Every test file in a spec's Testing table is created by exactly one package (nam
 - **Specs:** `tool-mapping.md` 1 to 3, 7 (Q5), steps 1 and 2; threat model TB2, TB7 (unknown names normalized), T-20.
 - **Precedent:** WP-02 (`fence.js` is the only import).
 - **Size/review:** L, RC (the module is pure and fenced). **Branch** `feat/w3-wp-20-toolmap`;
-  **title** `[W3/WP-20] toolmap: Map Claude tool calls to DSH tools or explained dispositions`. **Parallel:** WP-22, WP-25, WP-26. **Conflicts:** `src/toolmap.js` with WP-21 (sequential).
+  **title** `[W3/WP-20] toolmap: Map Claude tool calls to DSH tools or explained dispositions`. **Parallel:** WP-22, WP-26. **Conflicts:** `src/toolmap.js` with WP-21 (sequential).
 - **State ownership:** plan 4 "Tool-call fixture".
 
 #### WP-21: Tool results, notes, live schema and census
@@ -436,7 +436,7 @@ Every test file in a spec's Testing table is created by exactly one package (nam
 - **Files:** `src/hooks.js`, `test/hooks-fallback.test.js` (golden text; no command text, matcher, event name or path from settings can appear).
 - **Specs:** `hooks-policy.md` 4, 9 step 1, criterion 2; `session-import.md` 5.1 (hook paragraph source).
 - **Precedent:** WP-02 (`fence`).
-- **Size/review:** S, RC. **Branch** `feat/w3-wp-26-hooks-fallback`; **title** `[W3/WP-26] hooks-fallback: Add the manual hook fallback text`. **Parallel:** all of W3. **Conflicts:** `src/hooks.js` is extended by WP-50, WP-70 and WP-71 later.
+- **Size/review:** S, RC. **Branch** `feat/w3-wp-26-hooks-fallback`; **title** `[W3/WP-26] hooks-fallback: Add the manual hook fallback text`. **Parallel:** all of W3. **Conflicts:** `src/hooks.js` is extended by WP-50 to WP-52 later.
 - **State ownership:** none new; owned by `src/hooks.js` (hooks-policy 7).
 
 ### W4: import
@@ -447,7 +447,7 @@ Every test file in a spec's Testing table is created by exactly one package (nam
 - **Specs:** `session-import.md` 2, 4.1, 4.3 (validation), 10, 11 step 1; threat model TB6, AC-22, AC-28.
 - **Precedent:** WP-05 (fakes).
 - **Size/review:** M, RC and **pass F** (TB6: the marker gates the instruction provider and the project rules; reviewed with WP-31). **Branch** `feat/w4-wp-30-marker`;
-  **title** `[W4/WP-30] marker: Add Session ids, the continuation marker and seed validation`. **Parallel:** WP-34. **Conflicts:** none.
+  **title** `[W4/WP-30] marker: Add Session ids, the continuation marker and seed validation`. **Parallel:** none. **Conflicts:** none.
 - **State ownership:** architecture 8 "Session-to-transcript link".
 
 #### WP-31: Seed and notice templates
@@ -494,7 +494,7 @@ Every test file in a spec's Testing table is created by exactly one package (nam
 - **Specs:** `ui.md` 2, 3, 6, 11, 12 steps 2, criteria 1, 6; `session-import.md` 4.3 to 4.5; `linked-sessions.md` 5.1, 5.2, 12 step 2, criterion 3; threat model AC-13, AC-16, AC-31 (gate), AC-41, OD-5.
 - **Precedent:** WP-05 (fake `ctx`); `dsh-delegation-models/index.js` registrations as effects.
 - **Size/review:** L, RC and **pass I** (TB6, TB7: the preview and its token decide what one confirmation covers; reviewed with WP-41). **Branch** `feat/w5-wp-40-service`;
-  **title** `[W5/WP-40] service: Add the service, the import gate, the list and the tree preview`. **Parallel:** WP-50 (not WP-41, which extends the same files). **Conflicts:** `index.js` and `src/service.js` are extended by WP-41, WP-42, WP-43 and WP-44 (sequential).
+  **title** `[W5/WP-40] service: Add the service, the import gate, the list and the tree preview`. **Parallel:** WP-50 (disjoint files). **Conflicts:** `index.js` and `src/service.js` are extended by WP-41, WP-42, WP-43 and WP-44 (sequential).
 - **State ownership:** `ui.md` 10 "List cache, preview cache, import gate"; architecture 8 "Import lock and progress"; plan 4 "Continuation ledger".
 
 #### WP-41: Import tool, preview token and approval
