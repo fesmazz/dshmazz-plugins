@@ -144,7 +144,7 @@ One table for this spec; defaults marked `Verify` are tuned on a measured DSH mo
 | `context.maxEntries` | int | 4,000 | context |
 | `context.maxSidecarReads` | int | 50 (only with `reader.readSidecars`) | context |
 | `context.maxImages` / `context.imageMaxBytes` / `context.imageTotalBytes` | int | 20 / 1 MiB / 8 MiB (below DSH's own limits, D-S 7; only with `import.keepImages`) | context |
-| `redact.mode` | `"mask"` \| `"warn"` | `"mask"` (`Owner decision pending` OD-2, recommended default) | context |
+| `redact.mode` | `"mask"` \| `"warn"` | `"mask"` (OD-2, decided 2026-12-19) | context |
 
 Cutting rules, in order; each applies only while the total is over budget, and each is deterministic:
 

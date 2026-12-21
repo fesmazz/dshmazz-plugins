@@ -75,9 +75,9 @@ Relative size units: S = 1, M = 2, L = 4, XL = 8. WP-15 is not used (its work is
 | Q3 | Emulate the blocking hooks in v1, opt-in, no hook command ever executed | Project rules WP-50; cost-justification and model-policy gates WP-51; stop gate WP-52 |
 | Q4 | Transcripts only (no desktop registry) | Nothing to build; unresolved links are reported, never guessed |
 | Q5 | Disable and explain tools without an equivalent | WP-20, WP-21 notes |
-| Q6 | The independent security review pass of the specifications runs inside DSH, in its own reviewer session, as a recorded substitute for an external reviewer (approved for that pass only) | Section 9: the plan assumes the same route for the package passes and asks the owner to confirm it at the WP-00 gate |
+| Q6 | The independent security review pass of the specifications ran inside DSH, in its own reviewer session, read-only | Section 9: package passes run inside DSH on the premium tier (owner, 2026-12-20); model-tier choices live in the owner's project records |
 
-**Still pending (`Owner decision pending`).** WP-00 collects every answer below in one owner gate before any code starts; the plan builds the recommended default and keeps the alternative cheap.
+**Decided 2026-12-19.** The owner accepted the recommended defaults for OD-1 to OD-8. The table keeps each default and what the plan would do if the owner chose otherwise; no answer is collected at the WP-00 gate for these.
 
 | Id | Decision | Recommended default the plan builds | Effect on the plan if the owner chooses otherwise |
 |---|---|---|---|
@@ -90,7 +90,7 @@ Relative size units: S = 1, M = 2, L = 4, XL = 8. WP-15 is not used (its work is
 | OD-7 | Expose Claude skills (`skills.expose`) | `imported` | WP-24 mode `always` or `off` becomes the default; tests exist for each mode |
 | OD-8 | Treat lines without `turnOrigin` and `origin` as prompts | Off (they become fenced `user-unclassified` notices) | A rejected switch: it would re-open the authority boundary; WP-13 and WP-03 tests would flip |
 
-**Gates.** The owner approves W0 (the specifications and the answers above) and then each later wave before its first package starts; the owner may approve several waves in one answer
+**Gates.** The owner approves W0 (the specifications) and then each later wave before its first package starts; the owner may approve several waves in one answer
 (a rolling gate). Each wave ends with the retrospective of section 12 before the next gate. Publication of the package is the owner's action and is never part of any package.
 
 ## 4. State ownership
@@ -604,7 +604,7 @@ The critical path is WP-00, WP-01, WP-03, WP-04, WP-10, WP-11, WP-13, WP-25, WP-
 Each package gets one ordinary reviewer (RC) for wording, code, tests and a security lens. A package that implements a trust-boundary decision also takes part in **one independent security review pass**, never more than one per package. A package is accepted unless a Medium-or-higher finding stays open, with at most two review rounds, then the owner decides.
 Fixes are verified by the ordinary reviewer and the tests, never by a second security pass unless the owner approves one for a new Critical or High question. Low findings are fixed and recorded.
 
-**How the pass is run.** The owner decided (Q6) that the independent security review pass of the specifications runs inside DSH, in its own reviewer session, read-only, as a recorded substitute for an external reviewer; that approval is for that pass only. The plan assumes the same route for the package passes below, with a reviewer that is not the author's session and receives no author reasoning, only the branch and range, the cards, the specs they name and the threat-model rows listed on the cards. **The owner confirms or changes this route at the WP-00 gate**; routing the passes elsewhere changes no package.
+**How the pass is run.** Each pass runs inside DSH, in its own reviewer session, read-only, on the premium tier (owner, 2026-12-20); the tier choice is kept in the owner's project records. The reviewer is not the author's session and receives no author reasoning, only the branch and range, the cards, the specs they name and the threat-model rows listed on the cards.
 
 **Grouping.** Adjacent packages that edit the same boundary are reviewed in one security pass over their combined diff. That gives **twelve passes in all** for v1 (W1 to W6): the plan's upper bound.
 

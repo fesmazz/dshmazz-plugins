@@ -59,7 +59,7 @@ One table; C12 validates and owns persistence (ui config table), this spec owns 
 | Key | Type | Default | Owner | Basis |
 |---|---|---|---|---|
 | `store.dir` | absolute path | `<home>/.claude/projects` | reader | `Verify` that the sync places sessions there (VF: it covers only "the projects store"); replaces the ui key `storeDir` |
-| `reader.readSidecars` | boolean | `false` | reader | `Owner decision pending` OD-6 (recommended off; threat model AC-05) |
+| `reader.readSidecars` | boolean | `false` | reader | OD-6 (recommended off; threat model AC-05) |
 | `limits.lineCapBytes` | int | 4 MiB | reader | observed maximum line 2.3 to 2.4 MB |
 | `limits.fileCapBytes` | int | 1 GiB | reader | observed maximum 450 MB |
 | `limits.maxNodes` | int | 500,000 | reader | observed 176k lines in the largest file; about 100 MB of node table at the cap (`Verify`) |

@@ -14,7 +14,7 @@ are digests of the installed DSH sources (sessions; agents, tools and UI). `Veri
 ## Documents
 
 Paths are relative to `docs/claude-sessions/`. Status values: Draft, Reviewed, Approved, Implemented. "Owner packet" names the planning packet
-that produces or amends the document. Review state: the specification has had two independent reviews, and an independent security pass on the specification has been done; their findings are applied. Package-level security passes are decided at WP-00 of the plan. Every document stays Draft pending the owner's decisions on the questions in architecture.md section 14.
+that produces or amends the document. Review state: the specification has had two independent reviews, and an independent security pass on the specification has been done; their findings are applied. Every owner question in architecture.md section 14 is decided. Every document stays Draft until the owner approves the specification set.
 
 | Document | Purpose | Owner packet | Status |
 |---|---|---|---|
@@ -78,12 +78,12 @@ Listed once here and once with effects and costs in architecture.md section 14.
 | Q3 | Hook emulation | Decided 2026-12-19: three opt-in blocking gates and restrict-only project rules in v1 |
 | Q4 | Desktop registry | Decided 2026-12-19: transcripts only |
 | Q5 | Tools without an equivalent | Decided 2026-12-19: disable and explain |
-| Q6 | Independent security pass | Decided 2026-12-19 for the specification pass only: run inside DSH at the highest effort, recorded as a substitute. Package-level passes: a separate owner decision asked at WP-00 of the plan (recommended: same route) |
-| OD-1 | Allowed roots for the mapped working directory | Owner decision pending; default: empty, explicit user choice per import |
-| OD-2 | Secret masking at import | Owner decision pending; default: `mask` |
-| OD-3 | Images and reasoning blocks | Owner decision pending; default: both off |
-| OD-4 | OS-level read-only mount of the store | Owner decision pending; default: document only |
-| OD-5 | Prompt excerpt in the preview | Owner decision pending; default: none (counts and title) |
-| OD-6 | Read tool-result sidecar files | Owner decision pending; default: off |
-| OD-7 | Expose Claude skills (`skills.expose`) | Owner decision pending; default: `imported` |
-| OD-8 | Treat lines without `turnOrigin` and `origin` as prompts | Owner decision pending; default: off |
+| Q6 | Independent security pass | Decided: the specification pass ran inside DSH at the highest available effort; package-level passes run inside DSH on the premium tier (owner, 2026-12-20), one per package or group as scheduled in plan.md section 9 |
+| OD-1 | Allowed roots for the mapped working directory | Decided 2026-12-19 (recommended default): empty, explicit user choice per import |
+| OD-2 | Secret masking at import | Decided 2026-12-19 (recommended default): `mask` |
+| OD-3 | Images and reasoning blocks | Decided 2026-12-19 (recommended default): both off |
+| OD-4 | OS-level read-only mount of the store | Decided 2026-12-19 (recommended default): document only |
+| OD-5 | Prompt excerpt in the preview | Decided 2026-12-19 (recommended default): none (counts and title) |
+| OD-6 | Read tool-result sidecar files | Decided 2026-12-19 (recommended default): off |
+| OD-7 | Expose Claude skills (`skills.expose`) | Decided 2026-12-19 (recommended default): `imported` |
+| OD-8 | Treat lines without `turnOrigin` and `origin` as prompts | Decided 2026-12-19 (recommended default): off |

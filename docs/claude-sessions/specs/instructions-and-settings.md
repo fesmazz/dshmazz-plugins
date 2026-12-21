@@ -58,7 +58,7 @@ One table; C12 owns persistence and validation, this spec owns meaning and defau
 
 | Key | Type | Default | Owner |
 |---|---|---|---|
-| `roots.allowedCwd` | absolute paths | `[]` (empty: every import needs an explicit user choice in the preview; `Owner decision pending` OD-1) | instructions |
+| `roots.allowedCwd` | absolute paths | `[]` (empty: every import needs an explicit user choice in the preview; OD-1) | instructions |
 | `instructions.pathMap` | `{from, to}[]` (at most 16) | `[]` | instructions |
 | `instructions.fallbackCwd` | absolute path or null | `null` (when set it is itself an allowed root) | instructions |
 | `instructions.userClaudeDir` | absolute path | `<home>/.claude` (the seam's `userClaude` root) | instructions |
@@ -68,7 +68,7 @@ One table; C12 owns persistence and validation, this spec owns meaning and defau
 | `instructions.maxFileBytes` / `instructions.packBudgetBytes` / `instructions.maxPackFiles` | int | 256 KiB / 192 KiB / 100 | instructions |
 | `instructions.dshNames` | string[] | `["AGENTS.md","CLAUDE.md","AGENTS.local.md","CLAUDE.local.md"]`; must mirror DSH's `dsh-agent-instructions` candidates (change both together) | instructions |
 | `instructions.dshMaxBytes` | int | 65,536, mirrors DSH's `maxBytes` for the dedup of section 3 | instructions |
-| `skills.expose` | `"imported"` \| `"always"` \| `"off"` | `"imported"` (`Owner decision pending` OD-7, formerly D-I1) | instructions |
+| `skills.expose` | `"imported"` \| `"always"` \| `"off"` | `"imported"` (OD-7, formerly D-I1) | instructions |
 | `agents.catalog` | boolean | `true` | instructions |
 
 ## State ownership
@@ -226,7 +226,7 @@ Recommendation: A in v1; B is a candidate for v1.1 after the `restrict` behaviou
 
 **Skills.** Files `<projectRoot>/.claude/skills/<name>/SKILL.md` and `<userClaudeDir>/skills/<name>/SKILL.md`, one level deep (DSH's own scanner format, D-A 2); gate applied; at most 128.
 `SkillDef` needs `name` and `description`; DSH requires a kebab-case `name` (D-A 2): the name is lower-cased and `_` and spaces become `-`; if it still does not match `^[a-z0-9][a-z0-9-]{0,63}$` the skill is skipped (`skill-name-invalid`). The frontmatter keys `allowed-tools`, `model` and `hooks` are read as data for display only, never grant authority and cannot be honored by DSH: their names (a closed list: `allowed-tools`, `model`, `hooks`, `disallowedTools`, `permissionMode`, `mcpServers`) are listed in `SkillDef.ignoredKeys` and in the preview; any other unknown key is counted under `frontmatter-unknown-key`.
-Exposure depends on `skills.expose` (`Owner decision pending` OD-7, default `"imported"`; the alternative `"always"` is one config value):
+Exposure depends on `skills.expose` (OD-7, default `"imported"`; the alternative `"always"` is one config value):
 
 - `"imported"` (default): only the skill names the user saw in the confirmed preview are exposed, and only to Sessions that carry the continuation marker. The seed notice lists the exposed skill names (session-import writes them into the seed notice); the `agent/created` listener of session-import calls `exposeSkills(agent, names, cwdLocal)`, which registers each name in the **agent's own context** (`agent.ctx.skills.register(SkillRegistration)`, `rank` 260, body read through the gate on `get`). A name that is in the list but no longer has a file is skipped; a file that appeared after the preview is never exposed (AC-21). `Verify`: that `agent.ctx` offers `skills.register` from plain JavaScript and that a registration owned by that context is scoped to that agent (D-A 2: registrations are owned by the calling context). If it is not possible, the fallback is a global provider (below) filtered by the same name list read through the marker (`AssembleContext.agent`, architecture V3 cleared for that path), and the preview says "skills are not exposed" when neither works.
 - `"always"`: a global provider registered in `apply` with `ctx.skills.registerProvider`; `list({cwd, signal})` returns candidates `{name, description, rank, locator, source, provider, invocation, path, resourceBase: {kind: "directory"}}` (D-A 2) for any cwd whose project has `.claude/skills`, `get(candidate)` re-reads the body through the gate. This exposes names no preview showed, so it is the one exception to AC-21 and needs the owner's explicit choice. `rank` 260 puts it below DSH's `.dsh/skills` 100 and `.agents/skills` 200 (`Verify` that lower is higher priority).

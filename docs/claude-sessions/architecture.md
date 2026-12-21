@@ -485,7 +485,7 @@ Not a migration of existing data: a new plugin. All of it is v1 (owner decisions
 3. **Import wave.** C6, C7 (marker, ids, ledger), C9 against fakes for DSH services, then one live check.
 4. **Tree wave.** C10 (graph, tree preview, restore as a separate later call) and C8 (project rules and the three gates) against fakes, then a live check with synthetic parent and child transcripts.
 5. **Surface wave.** C11, C12, changelog, root README row.
-6. **Independent security review passes**, one per package or group as scheduled in [plan.md](plan.md) section 9 (the Q6 approval covers the specification security pass only; whether package-level passes use the same route is a separate owner decision, asked at WP-00 of the plan, with the same route recommended and confirmed then), then the review loop, before the owner's publication decision.
+6. **Independent security review passes**, one per package or group as scheduled in [plan.md](plan.md) section 9, run inside DSH on the premium tier (owner decision, 2026-12-20), then the review loop, before the owner's publication decision.
 
 Rollback: uninstall the bundle; imported Sessions and restored teammates remain normal DSH Sessions and can be deleted from DSH; the ledger is a hint and can be deleted. The wave plan is [plan.md](plan.md); it elaborates this section and changes no design decision.
 
@@ -510,7 +510,7 @@ The repository has no decisions folder yet; these are drafted for `docs/claude-s
 | DR-13 | A continuation ledger outside the Claude store: one plugin-owned JSON file, closed schema, no content, mode 600, atomic, derived from and rebuildable from the Session markers, written only by `ledger-fs.js`, never an authority (Q2). | Fast "continued in DSH" listing without scanning every Session; a second `node:fs` module with a fixed path; a lost or forged ledger changes only a hint. |
 | DR-14 | The blocking hook gates are native, opt-in listeners driven by plugin config; no hook command is ever executed (Q3). | The owner's gates work in DSH without running foreign scripts; rule semantics are the plugin's, not Claude's. |
 
-## 14. Owner decisions (Q1 to Q6 decided; OD-1 to OD-8 pending)
+## 14. Owner decisions (all decided 2026-12-19)
 
 ### Decided on 2026-12-19
 
@@ -521,11 +521,11 @@ The repository has no decisions folder yet; these are drafted for `docs/claude-s
 | Q3 | Hook emulation | Decided 2026-12-19: emulate the blocking hooks in v1 (the recommendation was v2). | C8 is v1: restrict-only project rules plus three generic, opt-in gates (a stop gate on a measured amount of change, a cost-justification gate on delegation briefs, a model-policy gate on review delegations), native listeners driven by plugin config; no hook command is ever executed (DR-14). |
 | Q4 | Desktop registry | Decided 2026-12-19: transcripts only, as recommended. | No registry is read; part of the link graph stays unresolved and is reported (V11). |
 | Q5 | Tools without an equivalent | Decided 2026-12-19: disable and explain, as recommended. | Desktop-only tools (archive, stop, set model, usage and similar) stay unsupported with an explanation in the continued session's notice. |
-| Q6 | Independent security pass | Decided 2026-12-19: the specification security pass may run inside DSH on a capable model at its highest effort as a substitute for the highest-tier pass, by explicit owner approval for that pass only. | That pass is recorded as a substitute, not as the highest-tier pass. Package-level security passes are a separate owner decision, asked at WP-00 of the plan (recommended: the same route, confirmed then). |
+| Q6 | Independent security pass | Decided: the specification security pass ran inside DSH at the highest available effort; package-level security passes run inside DSH on the premium tier (owner, 2026-12-20), one per package or group as scheduled in plan.md section 9. | Model-tier choices are kept in the owner's project records, not in this public repository. |
 
-### Pending
+### Decided 2026-12-19
 
-The design follows each recommended default and keeps the alternative cheap (a config value or one component). None is decided here. Each is `Owner decision pending`.
+OD-1 to OD-8 are decided with their recommended defaults (owner, 2026-12-19). The table below keeps each default and its alternative.
 
 | Id | Question | Recommended default | Cost of the alternative |
 |---|---|---|---|
