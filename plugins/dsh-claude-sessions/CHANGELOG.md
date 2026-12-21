@@ -9,4 +9,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 
 - Wave W1 scaffold: an installable bundle that resolves and activates without registering anything, plus the docs-lint, hygiene and static scanners and their negative controls.
+- Model contract (`model.js`, `validateModel`), the labelled fence (`fence.js`), `Result` helpers and the code registry (`codes.js`) with the frozen 1.1 model fixture.
+- Transcript line types, user classification, path and text rules (`format.js`, `paths.js`, `text.js`).
+- The synthetic transcript generator (all 29 line types, scenarios G01–G27 and linked sets L01–L06, deterministic and streamable).
+- DSH service fakes and frozen model fixtures.
 - Configuration normalization (`config.js`): `normalizeConfig` and `CONFIG_KEYS` for the union table of `ui.md` section 5, with defaults, validation, removed-key and ledger-path confinement warnings, and the `check-config-table.js` gate that keeps code, fixture and table in step.
+- Secret-shape redaction (`redact.js`) and image checks (`image-check.js`).
+- Wave W1 traceability: a requirement-to-test gate that checks every test file named in the threat model's AC/INV rows sits in exactly one spec acceptance table, with a `--files` mode for later waves.
