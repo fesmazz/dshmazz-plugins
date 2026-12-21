@@ -1,0 +1,101 @@
+{
+  "schemaVersion": "1.1",
+  "source": {
+    "transcriptId": "transcript-interrupted-tail",
+    "storeKey": "frozen-store",
+    "byteLength": 4096,
+    "mtimeMs": 1700000000000,
+    "stable": true,
+    "linesRead": 8,
+    "linesSkipped": {},
+    "clientVersions": [
+      "2.1.353"
+    ]
+  },
+  "identity": {
+    "title": "frozen interrupted-tail",
+    "titleSource": "custom-title",
+    "agentName": "demo-agent",
+    "mode": "normal",
+    "cwdRecorded": "/Users/example/work/demo-interrupted-tail",
+    "cwdRelocated": null,
+    "models": [
+      "synthetic-model"
+    ],
+    "firstAtMs": 1700000000000,
+    "lastAtMs": 1700000001000
+  },
+  "context": {
+    "mode": "whole",
+    "spliceBasis": "inferred",
+    "preservedCount": 0,
+    "postCount": 2,
+    "interruptedTail": true,
+    "truncation": {
+      "entriesDropped": 0,
+      "bytesCut": 0,
+      "reasons": []
+    }
+  },
+  "entries": [
+    {
+      "kind": "user",
+      "id": "entry-user-1",
+      "tsMs": 1700000000001,
+      "authority": "user",
+      "blocks": [
+        {
+          "type": "text",
+          "text": "Run the long task."
+        }
+      ]
+    },
+    {
+      "kind": "assistant",
+      "id": "entry-assistant-1",
+      "tsMs": 1700000000002,
+      "model": "synthetic-model",
+      "blocks": [
+        {
+          "type": "text",
+          "text": "Starting the long task."
+        },
+        {
+          "type": "tool_use",
+          "callId": "call-bash-1",
+          "name": "Bash",
+          "input": {
+            "command": "neutral command"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "tool_result",
+      "id": "entry-result-1",
+      "tsMs": 1700000000003,
+      "callId": "call-bash-1",
+      "isError": true,
+      "synthetic": true,
+      "blocks": [
+        {
+          "type": "text",
+          "text": "interrupted: outcome unknown"
+        }
+      ],
+      "truncated": null,
+      "sidecar": null
+    }
+  ],
+  "tools": [
+    {
+      "name": "Bash",
+      "calls": 1,
+      "mapped": "unknown"
+    }
+  ],
+  "links": [],
+  "diagnostics": {
+    "warnings": []
+  }
+}

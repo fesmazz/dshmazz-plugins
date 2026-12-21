@@ -1,0 +1,126 @@
+{
+  "schemaVersion": "1.1",
+  "source": {
+    "transcriptId": "transcript-whole",
+    "storeKey": "frozen-store",
+    "byteLength": 4096,
+    "mtimeMs": 1700000000000,
+    "stable": true,
+    "linesRead": 8,
+    "linesSkipped": {},
+    "clientVersions": [
+      "2.1.353"
+    ]
+  },
+  "identity": {
+    "title": "frozen whole",
+    "titleSource": "custom-title",
+    "agentName": "demo-agent",
+    "mode": "normal",
+    "cwdRecorded": "/Users/example/work/demo-whole",
+    "cwdRelocated": null,
+    "models": [
+      "synthetic-model"
+    ],
+    "firstAtMs": 1700000000000,
+    "lastAtMs": 1700000001000
+  },
+  "context": {
+    "mode": "whole",
+    "spliceBasis": "inferred",
+    "preservedCount": 0,
+    "postCount": 2,
+    "interruptedTail": false,
+    "truncation": {
+      "entriesDropped": 0,
+      "bytesCut": 0,
+      "reasons": []
+    }
+  },
+  "entries": [
+    {
+      "kind": "user",
+      "id": "entry-user-1",
+      "tsMs": 1700000000001,
+      "authority": "user",
+      "blocks": [
+        {
+          "type": "text",
+          "text": "Start a fresh frozen session."
+        }
+      ]
+    },
+    {
+      "kind": "assistant",
+      "id": "entry-assistant-1",
+      "tsMs": 1700000000002,
+      "model": "synthetic-model",
+      "blocks": [
+        {
+          "type": "text",
+          "text": "Starting now."
+        },
+        {
+          "type": "tool_use",
+          "callId": "call-edit-1",
+          "name": "Edit",
+          "input": {
+            "path": "demo.txt",
+            "new_text": "neutral"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "tool_result",
+      "id": "entry-result-1",
+      "tsMs": 1700000000003,
+      "callId": "call-edit-1",
+      "isError": false,
+      "synthetic": false,
+      "blocks": [
+        {
+          "type": "text",
+          "text": "edit applied"
+        }
+      ],
+      "truncated": null,
+      "sidecar": null
+    },
+    {
+      "kind": "user",
+      "id": "entry-user-2",
+      "tsMs": 1700000000004,
+      "authority": "user",
+      "blocks": [
+        {
+          "type": "text",
+          "text": "Now verify it."
+        }
+      ]
+    },
+    {
+      "kind": "assistant",
+      "id": "entry-assistant-2",
+      "tsMs": 1700000000005,
+      "model": "synthetic-model",
+      "blocks": [
+        {
+          "type": "text",
+          "text": "Verified."
+        }
+      ]
+    }
+  ],
+  "tools": [
+    {
+      "name": "Edit",
+      "calls": 1,
+      "mapped": "unknown"
+    }
+  ],
+  "links": [],
+  "diagnostics": {
+    "warnings": []
+  }
+}

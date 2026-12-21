@@ -1,0 +1,87 @@
+{
+  "schemaVersion": "1.1",
+  "source": {
+    "transcriptId": "transcript-unclassified-notices",
+    "storeKey": "frozen-store",
+    "byteLength": 4096,
+    "mtimeMs": 1700000000000,
+    "stable": true,
+    "linesRead": 8,
+    "linesSkipped": {},
+    "clientVersions": [
+      "2.1.353"
+    ]
+  },
+  "identity": {
+    "title": "frozen unclassified-notices",
+    "titleSource": "custom-title",
+    "agentName": "demo-agent",
+    "mode": "normal",
+    "cwdRecorded": "/Users/example/work/demo-unclassified-notices",
+    "cwdRelocated": null,
+    "models": [
+      "synthetic-model"
+    ],
+    "firstAtMs": 1700000000000,
+    "lastAtMs": 1700000001000
+  },
+  "context": {
+    "mode": "whole",
+    "spliceBasis": "inferred",
+    "preservedCount": 0,
+    "postCount": 2,
+    "interruptedTail": false,
+    "truncation": {
+      "entriesDropped": 0,
+      "bytesCut": 0,
+      "reasons": []
+    }
+  },
+  "entries": [
+    {
+      "kind": "user",
+      "id": "entry-user-1",
+      "tsMs": 1700000000001,
+      "authority": "user",
+      "blocks": [
+        {
+          "type": "text",
+          "text": "A real prompt."
+        }
+      ]
+    },
+    {
+      "kind": "notice",
+      "id": "entry-notice-1",
+      "tsMs": 1700000000002,
+      "authority": "none",
+      "noticeKind": "user-unclassified",
+      "text": "An earlier message whose origin was not established."
+    },
+    {
+      "kind": "assistant",
+      "id": "entry-assistant-1",
+      "tsMs": 1700000000003,
+      "model": "synthetic-model",
+      "blocks": [
+        {
+          "type": "text",
+          "text": "Understood."
+        }
+      ]
+    },
+    {
+      "kind": "notice",
+      "id": "entry-notice-2",
+      "tsMs": 1700000000004,
+      "authority": "none",
+      "noticeKind": "user-unclassified",
+      "text": "Another unclassified line."
+    }
+  ],
+  "tools": [],
+  "links": [],
+  "diagnostics": {
+    "warnings": []
+  }
+}
