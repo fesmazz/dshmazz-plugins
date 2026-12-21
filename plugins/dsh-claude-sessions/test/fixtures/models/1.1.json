@@ -1,0 +1,105 @@
+{
+  "schemaVersion": "1.1",
+  "source": {
+    "transcriptId": "transcript-frozen-1",
+    "storeKey": "frozen-store",
+    "byteLength": 12345,
+    "mtimeMs": 1700000000000,
+    "stable": true,
+    "linesRead": 6,
+    "linesSkipped": {},
+    "clientVersions": ["2.1.353"]
+  },
+  "identity": {
+    "title": "frozen demo transcript",
+    "titleSource": "custom-title",
+    "agentName": "demo-agent",
+    "mode": "normal",
+    "cwdRecorded": "/Users/example/work/demo-frozen",
+    "cwdRelocated": null,
+    "models": ["synthetic-model"],
+    "firstAtMs": 1700000000000,
+    "lastAtMs": 1700000001000
+  },
+  "context": {
+    "mode": "compacted",
+    "summaryEntryId": "entry-summary",
+    "compaction": { "trigger": "auto", "preTokens": 5000, "postTokens": 2000 },
+    "spliceBasis": "inferred",
+    "preservedCount": 1,
+    "postCount": 2,
+    "interruptedTail": false,
+    "truncation": { "entriesDropped": 0, "bytesCut": 0, "reasons": [] }
+  },
+  "entries": [
+    {
+      "kind": "summary",
+      "id": "entry-summary",
+      "tsMs": 1700000000000,
+      "text": "Earlier work summarized by another system."
+    },
+    {
+      "kind": "user",
+      "id": "entry-user-1",
+      "tsMs": 1700000000100,
+      "authority": "user",
+      "blocks": [
+        { "type": "text", "text": "Please continue the frozen demo." },
+        { "type": "image", "mediaType": "image/png", "bytesBase64": null, "omitted": true }
+      ]
+    },
+    {
+      "kind": "assistant",
+      "id": "entry-assistant-1",
+      "tsMs": 1700000000200,
+      "model": "synthetic-model",
+      "blocks": [
+        { "type": "text", "text": "I read the file." },
+        { "type": "reasoning", "text": "The file is short." },
+        { "type": "tool_use", "callId": "call-read-1", "name": "Read", "input": { "path": "demo.txt" } }
+      ]
+    },
+    {
+      "kind": "tool_result",
+      "id": "entry-result-1",
+      "tsMs": 1700000000300,
+      "callId": "call-read-1",
+      "isError": false,
+      "synthetic": false,
+      "blocks": [{ "type": "text", "text": "demo file contents" }],
+      "truncated": null,
+      "sidecar": null
+    },
+    {
+      "kind": "notice",
+      "id": "entry-notice-1",
+      "tsMs": 1700000000400,
+      "authority": "none",
+      "noticeKind": "peer-message",
+      "text": "A teammate sent a message."
+    },
+    {
+      "kind": "user",
+      "id": "entry-user-2",
+      "tsMs": 1700000000500,
+      "authority": "user",
+      "blocks": [{ "type": "text", "text": "Continue." }]
+    }
+  ],
+  "tools": [
+    { "name": "Read", "calls": 1, "mapped": "unknown" }
+  ],
+  "links": [
+    {
+      "localId": null,
+      "claudeId": "linked-frozen-child",
+      "via": "reminder",
+      "asserter": "parent-reminder",
+      "ambiguous": false,
+      "nameHint": "child"
+    }
+  ],
+  "diagnostics": {
+    "warnings": [{ "code": "secret-masked:api-key", "count": 2 }]
+  }
+}
