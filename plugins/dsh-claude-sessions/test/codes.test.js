@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { listCodes, getCode, hasCode, registerCodes } from '../src/codes.js'
+import { listCodes, getCode, hasCode, registerCodes, baseOf, hasCodeOrDerived } from '../src/codes.js'
 
 const CODE_RE = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/
 
@@ -49,4 +49,8 @@ test('registerCodes appends a new code for a later component', () => {
 test('derived colon-suffixed keys map to their registered base (C4)', () => {
   assert.equal(hasCode('model-version:reopen'), false)
   assert.equal(hasCode('model-version'), true)
+  assert.equal(baseOf('model-version:reopen'), 'model-version')
+  assert.equal(baseOf('model-version'), 'model-version')
+  assert.equal(hasCodeOrDerived('model-version:reopen'), true)
+  assert.equal(hasCodeOrDerived('nope:nope'), false)
 })
