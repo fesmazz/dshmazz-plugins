@@ -1,0 +1,113 @@
+{
+  "schemaVersion": "1.1",
+  "source": {
+    "transcriptId": "transcript-images",
+    "storeKey": "frozen-store",
+    "byteLength": 4096,
+    "mtimeMs": 1700000000000,
+    "stable": true,
+    "linesRead": 8,
+    "linesSkipped": {},
+    "clientVersions": [
+      "2.1.353"
+    ]
+  },
+  "identity": {
+    "title": "frozen images",
+    "titleSource": "custom-title",
+    "agentName": "demo-agent",
+    "mode": "normal",
+    "cwdRecorded": "/Users/example/work/demo-images",
+    "cwdRelocated": null,
+    "models": [
+      "synthetic-model"
+    ],
+    "firstAtMs": 1700000000000,
+    "lastAtMs": 1700000001000
+  },
+  "context": {
+    "mode": "whole",
+    "spliceBasis": "inferred",
+    "preservedCount": 0,
+    "postCount": 2,
+    "interruptedTail": false,
+    "truncation": {
+      "entriesDropped": 0,
+      "bytesCut": 0,
+      "reasons": []
+    }
+  },
+  "entries": [
+    {
+      "kind": "user",
+      "id": "entry-user-1",
+      "tsMs": 1700000000001,
+      "authority": "user",
+      "blocks": [
+        {
+          "type": "text",
+          "text": "Inspect this image."
+        },
+        {
+          "type": "image",
+          "mediaType": "image/png",
+          "bytesBase64": null,
+          "omitted": true
+        }
+      ]
+    },
+    {
+      "kind": "assistant",
+      "id": "entry-assistant-1",
+      "tsMs": 1700000000002,
+      "model": "synthetic-model",
+      "blocks": [
+        {
+          "type": "text",
+          "text": "Inspecting the image."
+        },
+        {
+          "type": "tool_use",
+          "callId": "call-read-1",
+          "name": "Read",
+          "input": {
+            "path": "image.png"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "tool_result",
+      "id": "entry-result-1",
+      "tsMs": 1700000000003,
+      "callId": "call-read-1",
+      "isError": false,
+      "synthetic": false,
+      "blocks": [
+        {
+          "type": "text",
+          "text": "image contents"
+        },
+        {
+          "type": "image",
+          "mediaType": "image/png",
+          "bytesBase64": null,
+          "omitted": true
+        }
+      ],
+      "truncated": null,
+      "sidecar": null
+    }
+  ],
+  "tools": [
+    {
+      "name": "Read",
+      "calls": 1,
+      "mapped": "unknown"
+    }
+  ],
+  "links": [],
+  "diagnostics": {
+    "warnings": []
+  }
+}

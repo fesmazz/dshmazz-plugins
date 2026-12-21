@@ -1,0 +1,21 @@
+@startuml claude-sessions-import-states
+!include _style.iuml
+title One import attempt
+[*] --> Previewed : preview key
+Previewed --> Gated : import(key), lock and reserve
+Gated --> Rejected : busy, too-large, stale
+Gated --> AlreadyImported : id exists
+Gated --> Validated : seed built and checked
+Gated --> Aborted : unload or cancel
+Validated --> Rejected : prepare throws
+Validated --> Written : create, append, flush, close
+Validated --> Aborted : cancel before create
+Written --> Attached : attachSession
+Written --> OrphanOrDetached : attach or storage failure
+Attached --> Released : release in finally
+OrphanOrDetached --> Released : release in finally
+AlreadyImported --> Released
+Rejected --> Released
+Aborted --> Released
+Released --> [*]
+@enduml

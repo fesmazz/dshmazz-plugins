@@ -1,0 +1,46 @@
+@startuml claude-sessions-trust-boundaries
+!include _style.iuml
+title Claude Sessions plugin: what is trusted and where the checks sit
+
+actor "Transcript author\n(untrusted)" as X1
+actor "Repository author\n(untrusted)" as X2
+actor "DSH owner (user)" as U
+
+node "Claude store (synced, read-only)" <<untrusted>> as Store {
+  artifact "<uuid>.jsonl" as T
+  artifact "tool-results (read only if readSidecars is on; default off)" as S
+}
+node "Cloned project" <<untrusted>> as Repo {
+  artifact "CLAUDE.md and @imports" as CM
+  artifact "settings.json (permissions only)" as ST
+  artifact "agents and skills" as AS
+}
+node "DSH Host process (OS user, no sandbox for reads)" <<trusted>> as Host {
+  package "Plugin: dsh-claude-sessions" <<trust boundary>> {
+    component "TB1 C1 read-only facade" as C1
+    component "TB2 C5 normalizer and fence" as C5
+    component "TB3/TB4 C3 loader and settings projection" as C3
+    component "TB5 path mapping" as PM
+    component "TB6 C6 import (needs approval)" as C6
+  }
+  component "DSH approval service" as AP
+  component "DSH Session store and Workspace" <<trusted>> as SS
+}
+node "Model provider (owner-configured)" as MP
+
+X1 ..> T : authors text
+X2 ..> CM : authors text
+X2 ..> ST : authors rules
+T --> C1 : bytes
+CM --> C3 : text
+ST --> C3 : deny and ask only
+AS --> C3 : names
+C1 --> C5 : decoded lines
+C3 --> C5 : fenced sections
+C5 --> C6 : NormalizedSession
+PM --> C6 : mapped cwd (allowed roots)
+C6 --> AP : summary for confirmation
+U --> AP : confirms
+C6 --> SS : create, append, flush, close
+SS --> MP : context after the user opens it
+@enduml

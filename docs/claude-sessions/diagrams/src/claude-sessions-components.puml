@@ -1,0 +1,42 @@
+@startuml claude-sessions-components
+!include _style.iuml
+title Claude Sessions plugin: layers and components
+
+package "L5 Surface" {
+  [C11 Tools, command,\nservice, copy] as C11
+  [C12 Config] as C12
+}
+package "L4 DSH adapters" {
+  [C6 Session import] as C6
+  [C7 Marker, ids\nand ledger] as C7
+  [C9 Instruction delivery] as C9
+  [C8 Hook policy\nand gates] as C8
+  [C10 Linked sessions] as C10
+}
+package "L3 Policies" {
+  [C3 Instructions and\nsettings loader] as C3
+  [C4 Tool mapping] as C4
+}
+package "L2 Model" {
+  [C5 Normalizer] as C5
+  [NormalizedSession\ncontract 1.1] as M
+}
+package "L1 and L0 Pipeline" {
+  [C2 Context\nreconstruction] as C2
+  [C1 Store and reader\n(store-fs.js: only read seam)] as C1
+}
+
+C11 ..> C6
+C11 ..> C12
+C6 ..> C4
+C6 ..> C7
+C9 ..> C3
+C6 ..> M
+C3 ..> M
+C3 ..> C1
+C8 ..> C9
+C10 ..> M
+C5 --> M
+C5 ..> C2
+C2 ..> C1
+@enduml

@@ -1,0 +1,32 @@
+@startuml claude-sessions-toolmap-decision
+!include _style.iuml
+title Disposition of one tool call from a transcript
+start
+:name from tool_use;
+if (name matches [A-Za-z0-9_.:-]{1,64}?) then (yes)
+else (no)
+  :shown as "unknown tool #n";
+endif
+if (exact table row?) then (yes)
+elseif (DSH-native lowercase name?) then (yes)
+  :drift = true;
+elseif (starts with mcp__ and a family token matches?) then (yes)
+else (no)
+  :unknown;
+  :note with fenced input;
+  stop
+endif
+if (disposition is map?) then (yes)
+  :alias keys, coerce, cap;
+  if (valid against DSH schema and tool visible?) then (yes)
+    :call with DSH name;
+    stop
+  else (no)
+    :note: unmappable or tool-disabled;
+    stop
+  endif
+else (note or unsupported)
+  :note text and hint;
+  stop
+endif
+@enduml

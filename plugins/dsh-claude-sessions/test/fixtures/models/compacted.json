@@ -1,0 +1,142 @@
+{
+  "schemaVersion": "1.1",
+  "source": {
+    "transcriptId": "transcript-compacted",
+    "storeKey": "frozen-store",
+    "byteLength": 4096,
+    "mtimeMs": 1700000000000,
+    "stable": true,
+    "linesRead": 8,
+    "linesSkipped": {},
+    "clientVersions": [
+      "2.1.353"
+    ]
+  },
+  "identity": {
+    "title": "frozen compacted",
+    "titleSource": "custom-title",
+    "agentName": "demo-agent",
+    "mode": "normal",
+    "cwdRecorded": "/Users/example/work/demo-compacted",
+    "cwdRelocated": null,
+    "models": [
+      "synthetic-model"
+    ],
+    "firstAtMs": 1700000000000,
+    "lastAtMs": 1700000001000
+  },
+  "context": {
+    "mode": "compacted",
+    "summaryEntryId": "entry-summary",
+    "compaction": {
+      "trigger": "auto",
+      "preTokens": 5000,
+      "postTokens": 2000
+    },
+    "spliceBasis": "inferred",
+    "preservedCount": 1,
+    "postCount": 2,
+    "interruptedTail": false,
+    "truncation": {
+      "entriesDropped": 0,
+      "bytesCut": 0,
+      "reasons": []
+    }
+  },
+  "entries": [
+    {
+      "kind": "summary",
+      "id": "entry-summary",
+      "tsMs": 1700000000001,
+      "text": "Earlier work summarized by another system."
+    },
+    {
+      "kind": "user",
+      "id": "entry-user-1",
+      "tsMs": 1700000000002,
+      "authority": "user",
+      "blocks": [
+        {
+          "type": "text",
+          "text": "Continue the frozen compacted session."
+        }
+      ]
+    },
+    {
+      "kind": "assistant",
+      "id": "entry-assistant-1",
+      "tsMs": 1700000000003,
+      "model": "synthetic-model",
+      "blocks": [
+        {
+          "type": "text",
+          "text": "I read the earlier notes."
+        },
+        {
+          "type": "tool_use",
+          "callId": "call-read-1",
+          "name": "Read",
+          "input": {
+            "path": "notes.txt"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "tool_result",
+      "id": "entry-result-1",
+      "tsMs": 1700000000004,
+      "callId": "call-read-1",
+      "isError": false,
+      "synthetic": false,
+      "blocks": [
+        {
+          "type": "text",
+          "text": "the earlier notes"
+        }
+      ],
+      "truncated": null,
+      "sidecar": null
+    },
+    {
+      "kind": "notice",
+      "id": "entry-notice-1",
+      "tsMs": 1700000000005,
+      "authority": "none",
+      "noticeKind": "peer-message",
+      "text": "A teammate sent a note."
+    },
+    {
+      "kind": "user",
+      "id": "entry-user-2",
+      "tsMs": 1700000000006,
+      "authority": "user",
+      "blocks": [
+        {
+          "type": "text",
+          "text": "Keep going."
+        }
+      ]
+    }
+  ],
+  "tools": [
+    {
+      "name": "Read",
+      "calls": 1,
+      "mapped": "unknown"
+    }
+  ],
+  "links": [
+    {
+      "localId": null,
+      "claudeId": "linked-frozen-child",
+      "via": "reminder",
+      "asserter": "parent-reminder",
+      "ambiguous": false,
+      "nameHint": "child"
+    }
+  ],
+  "diagnostics": {
+    "warnings": []
+  }
+}

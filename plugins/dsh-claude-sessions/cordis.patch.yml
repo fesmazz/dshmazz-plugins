@@ -1,0 +1,3 @@
+- insert:
+    - id: claude-sessions
+      name: '@fesmazz/dsh-claude-sessions'

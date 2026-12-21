@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Claude Sessions",
+    "description": "Pick up a Claude Code session from its transcript and continue it in DeepSeek Harness with DSH's own model and tools."
+  }
+}
