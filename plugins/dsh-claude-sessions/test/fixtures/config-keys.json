@@ -1,0 +1,501 @@
+[
+  {
+    "key": "store.dir",
+    "type": "path",
+    "default": "<home>/.claude/projects"
+  },
+  {
+    "key": "reader.readSidecars",
+    "type": "bool",
+    "default": false
+  },
+  {
+    "key": "limits.lineCapBytes",
+    "type": "int",
+    "default": 4194304
+  },
+  {
+    "key": "limits.fileCapBytes",
+    "type": "int",
+    "default": 1073741824
+  },
+  {
+    "key": "limits.maxNodes",
+    "type": "int",
+    "default": 500000
+  },
+  {
+    "key": "limits.readChunkBytes",
+    "type": "int",
+    "default": 1048576
+  },
+  {
+    "key": "limits.scanTimeMs",
+    "type": "int",
+    "default": 120000
+  },
+  {
+    "key": "limits.probeHeadBytes",
+    "type": "int",
+    "default": 65536
+  },
+  {
+    "key": "limits.probeTailBytes",
+    "type": "int",
+    "default": 262144
+  },
+  {
+    "key": "limits.maxFolders",
+    "type": "int",
+    "default": 500
+  },
+  {
+    "key": "limits.maxCandidates",
+    "type": "int",
+    "default": 200
+  },
+  {
+    "key": "limits.maxSidecarBytes",
+    "type": "int",
+    "default": 1048576
+  },
+  {
+    "key": "limits.maxLinkHints",
+    "type": "int",
+    "default": 500
+  },
+  {
+    "key": "limits.maxLinkProbes",
+    "type": "int",
+    "default": 500
+  },
+  {
+    "key": "limits.linkProbeTimeMs",
+    "type": "int",
+    "default": 30000
+  },
+  {
+    "key": "context.budgetBytes",
+    "type": "int",
+    "default": 409600
+  },
+  {
+    "key": "context.summaryMaxBytes",
+    "type": "int",
+    "default": 131072
+  },
+  {
+    "key": "context.promptMaxBytes",
+    "type": "int",
+    "default": 65536
+  },
+  {
+    "key": "context.assistantTextMaxBytes",
+    "type": "int",
+    "default": 32768
+  },
+  {
+    "key": "context.toolInputMaxBytes",
+    "type": "int",
+    "default": 8192
+  },
+  {
+    "key": "context.toolResultMaxBytes",
+    "type": "int",
+    "default": 8192
+  },
+  {
+    "key": "context.noticeMaxBytes",
+    "type": "int",
+    "default": 2048
+  },
+  {
+    "key": "context.maxNotices",
+    "type": "int",
+    "default": 20
+  },
+  {
+    "key": "context.maxEntries",
+    "type": "int",
+    "default": 4000
+  },
+  {
+    "key": "context.maxSidecarReads",
+    "type": "int",
+    "default": 50
+  },
+  {
+    "key": "context.maxImages",
+    "type": "int",
+    "default": 20
+  },
+  {
+    "key": "context.imageMaxBytes",
+    "type": "int",
+    "default": 1048576
+  },
+  {
+    "key": "context.imageTotalBytes",
+    "type": "int",
+    "default": 8388608
+  },
+  {
+    "key": "redact.mode",
+    "type": "enum",
+    "default": "mask"
+  },
+  {
+    "key": "roots.allowedCwd",
+    "type": "paths",
+    "default": []
+  },
+  {
+    "key": "instructions.pathMap",
+    "type": "pathMap",
+    "default": []
+  },
+  {
+    "key": "instructions.fallbackCwd",
+    "type": "pathOrNull",
+    "default": null
+  },
+  {
+    "key": "instructions.userClaudeDir",
+    "type": "path",
+    "default": "<home>/.claude"
+  },
+  {
+    "key": "instructions.loadUserClaudeMd",
+    "type": "bool",
+    "default": true
+  },
+  {
+    "key": "instructions.loadAncestors",
+    "type": "bool",
+    "default": true
+  },
+  {
+    "key": "instructions.maxAncestors",
+    "type": "int",
+    "default": 8
+  },
+  {
+    "key": "instructions.maxImportDepth",
+    "type": "int",
+    "default": 5
+  },
+  {
+    "key": "instructions.maxImports",
+    "type": "int",
+    "default": 64
+  },
+  {
+    "key": "instructions.maxFileBytes",
+    "type": "int",
+    "default": 262144
+  },
+  {
+    "key": "instructions.packBudgetBytes",
+    "type": "int",
+    "default": 196608
+  },
+  {
+    "key": "instructions.maxPackFiles",
+    "type": "int",
+    "default": 100
+  },
+  {
+    "key": "instructions.dshNames",
+    "type": "strings",
+    "default": [
+      "AGENTS.md",
+      "CLAUDE.md",
+      "AGENTS.local.md",
+      "CLAUDE.local.md"
+    ]
+  },
+  {
+    "key": "instructions.dshMaxBytes",
+    "type": "int",
+    "default": 65536
+  },
+  {
+    "key": "skills.expose",
+    "type": "enum",
+    "default": "imported"
+  },
+  {
+    "key": "agents.catalog",
+    "type": "bool",
+    "default": true
+  },
+  {
+    "key": "import.includeReasoning",
+    "type": "bool",
+    "default": false
+  },
+  {
+    "key": "import.keepImages",
+    "type": "bool",
+    "default": false
+  },
+  {
+    "key": "import.noticeKinds",
+    "type": "strings",
+    "default": [
+      "peer-message",
+      "user-unclassified"
+    ]
+  },
+  {
+    "key": "import.titlePrefix",
+    "type": "string",
+    "default": ""
+  },
+  {
+    "key": "import.maxSeedBytes",
+    "type": "int",
+    "default": 67108864
+  },
+  {
+    "key": "import.maxEvents",
+    "type": "int",
+    "default": 50000
+  },
+  {
+    "key": "import.budgetBytes",
+    "type": "int",
+    "default": 268435456
+  },
+  {
+    "key": "import.seedNoticeMaxBytes",
+    "type": "int",
+    "default": 8192
+  },
+  {
+    "key": "ledger.enabled",
+    "type": "bool",
+    "default": true
+  },
+  {
+    "key": "ledger.path",
+    "type": "pathOrEmpty",
+    "default": ""
+  },
+  {
+    "key": "ledger.maxEntries",
+    "type": "int",
+    "default": 5000
+  },
+  {
+    "key": "ledger.maxBytes",
+    "type": "int",
+    "default": 4194304
+  },
+  {
+    "key": "ledger.rebuildTimeMs",
+    "type": "int",
+    "default": 30000
+  },
+  {
+    "key": "delivery.mode",
+    "type": "enum",
+    "default": "provider"
+  },
+  {
+    "key": "delivery.maxBytes",
+    "type": "int",
+    "default": 32768
+  },
+  {
+    "key": "delivery.loadTimeoutMs",
+    "type": "int",
+    "default": 5000
+  },
+  {
+    "key": "delivery.order",
+    "type": "int",
+    "default": 1000
+  },
+  {
+    "key": "policy.enforceProjectRules",
+    "type": "bool",
+    "default": true
+  },
+  {
+    "key": "toolMap.argBytes",
+    "type": "int",
+    "default": 4096
+  },
+  {
+    "key": "toolMap.noteInputBytes",
+    "type": "int",
+    "default": 500
+  },
+  {
+    "key": "toolMap.noteResultBytes",
+    "type": "int",
+    "default": 2000
+  },
+  {
+    "key": "toolMap.noticeMaxLines",
+    "type": "int",
+    "default": 40
+  },
+  {
+    "key": "ui.listLimit",
+    "type": "int",
+    "default": 20
+  },
+  {
+    "key": "ui.confirmTtlSeconds",
+    "type": "int",
+    "default": 600
+  },
+  {
+    "key": "ui.pickerOptions",
+    "type": "int",
+    "default": 8
+  },
+  {
+    "key": "ui.command",
+    "type": "string",
+    "default": "claude-sessions"
+  },
+  {
+    "key": "links.maxNodes",
+    "type": "int",
+    "default": 50
+  },
+  {
+    "key": "links.maxDepth",
+    "type": "int",
+    "default": 3
+  },
+  {
+    "key": "links.maxChildren",
+    "type": "int",
+    "default": 8
+  },
+  {
+    "key": "links.readLines",
+    "type": "int",
+    "default": 200
+  },
+  {
+    "key": "links.maxTreeBytes",
+    "type": "int",
+    "default": 134217728
+  },
+  {
+    "key": "links.maxMessagesPerChild",
+    "type": "int",
+    "default": 100
+  },
+  {
+    "key": "links.maxMessagesPerTree",
+    "type": "int",
+    "default": 300
+  },
+  {
+    "key": "links.readsPerTurn",
+    "type": "int",
+    "default": 5
+  },
+  {
+    "key": "links.readBytesPerTree",
+    "type": "int",
+    "default": 2097152
+  },
+  {
+    "key": "links.searchTimeMs",
+    "type": "int",
+    "default": 5000
+  },
+  {
+    "key": "hooks.execute",
+    "type": "enum",
+    "default": "never"
+  },
+  {
+    "key": "hooks.scope",
+    "type": "enum",
+    "default": "continued"
+  },
+  {
+    "key": "hooks.stopGate.enabled",
+    "type": "bool",
+    "default": false
+  },
+  {
+    "key": "hooks.stopGate.maxAddedLines",
+    "type": "int",
+    "default": 400
+  },
+  {
+    "key": "hooks.stopGate.tools",
+    "type": "strings",
+    "default": [
+      "write",
+      "edit"
+    ]
+  },
+  {
+    "key": "hooks.stopGate.steer",
+    "type": "bool",
+    "default": true
+  },
+  {
+    "key": "hooks.costJustification.enabled",
+    "type": "bool",
+    "default": false
+  },
+  {
+    "key": "hooks.costJustification.tools",
+    "type": "strings",
+    "default": [
+      "subagent",
+      "subagent_fork"
+    ]
+  },
+  {
+    "key": "hooks.costJustification.field",
+    "type": "string",
+    "default": "prompt"
+  },
+  {
+    "key": "hooks.costJustification.linePrefix",
+    "type": "string",
+    "default": "Cost choice:"
+  },
+  {
+    "key": "hooks.modelPolicy.enabled",
+    "type": "bool",
+    "default": false
+  },
+  {
+    "key": "hooks.modelPolicy.tools",
+    "type": "strings",
+    "default": [
+      "subagent"
+    ]
+  },
+  {
+    "key": "hooks.modelPolicy.field",
+    "type": "string",
+    "default": "prompt"
+  },
+  {
+    "key": "hooks.modelPolicy.lightModels",
+    "type": "strings",
+    "default": []
+  },
+  {
+    "key": "hooks.modelPolicy.reviewWords",
+    "type": "strings",
+    "default": [
+      "review",
+      "audit"
+    ]
+  }
+]
