@@ -86,7 +86,11 @@ export function scan(root, options = {}) {
       const st = statSync(path)
       if (st.isDirectory()) walk(path)
       else if (TEXT_EXT.test(entry)) {
-        const skipIds = GENERATED_DIRS.has(relative(root, dir).split('/')[0]) || entry.includes('fixtures')
+        const relDir = relative(root, dir).split('/')
+        // Generator-owned subtrees (fixtures, goldens, frozen models) may carry
+        // synthetic uuids and `local_` ids; the golden models under
+        // test/fixtures/golden/ rely on this exemption.
+        const skipIds = relDir.some((seg) => GENERATED_DIRS.has(seg)) || entry.includes('fixtures')
         const text = readFileSync(path, 'utf8')
         findings.push(...scanText(text, relative(root, path), { skipIds, denylist: options.denylist }))
       }

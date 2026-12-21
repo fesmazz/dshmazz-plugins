@@ -1,0 +1,193 @@
+{
+  "schemaVersion": "1.1",
+  "source": {
+    "transcriptId": "3e774731-d33d-9224-ac36-af3d85ba1f81",
+    "storeKey": "-Users-example-work-demo-1",
+    "byteLength": 6074,
+    "mtimeMs": 0,
+    "stable": true,
+    "linesRead": 12,
+    "linesSkipped": {},
+    "clientVersions": [
+      "2.1.353"
+    ]
+  },
+  "identity": {
+    "title": null,
+    "titleSource": "none",
+    "agentName": null,
+    "mode": null,
+    "cwdRecorded": "/Users/example/work/demo-1",
+    "cwdRelocated": null,
+    "models": [
+      "neutral-model"
+    ],
+    "firstAtMs": 1767225600000,
+    "lastAtMs": 1767225600011
+  },
+  "context": {
+    "mode": "whole",
+    "summaryEntryId": null,
+    "compaction": null,
+    "spliceBasis": "inferred",
+    "preservedCount": 0,
+    "postCount": 12,
+    "interruptedTail": false,
+    "truncation": {
+      "entriesDropped": 0,
+      "bytesCut": 0,
+      "reasons": []
+    }
+  },
+  "entries": [
+    {
+      "kind": "user",
+      "id": "f9adeea0-88e0-d8fb-c899-86452daacd1f",
+      "tsMs": 1767225600000,
+      "authority": "user",
+      "blocks": [
+        {
+          "type": "text",
+          "text": "omicron-0 nu-98 omega-28 omicron-72 kappa-99 lambda-48 delta-40 zeta-15"
+        }
+      ]
+    },
+    {
+      "kind": "assistant",
+      "id": "2ce70a5f-f3cf-a300-e8b7-cfa56cbbbbf3",
+      "tsMs": 1767225600001,
+      "model": "neutral-model",
+      "blocks": [
+        {
+          "type": "text",
+          "text": "mu-6 kappa-76 eta-19 alpha-42 xi-79 eta-20 rho-54 tau-19"
+        }
+      ]
+    },
+    {
+      "kind": "user",
+      "id": "ae206386-9406-9073-f2b0-a4f6594cc649",
+      "tsMs": 1767225600002,
+      "authority": "user",
+      "blocks": [
+        {
+          "type": "text",
+          "text": "sigma-45 tau-99 zeta-75 delta-32 kappa-24 delta-72 xi-12 eta-4"
+        }
+      ]
+    },
+    {
+      "kind": "assistant",
+      "id": "3497f7de-f3d6-081e-6f65-ac6e577296bc",
+      "tsMs": 1767225600003,
+      "model": "neutral-model",
+      "blocks": [
+        {
+          "type": "text",
+          "text": "omicron-86 zeta-98 sigma-40 eta-67 psi-92 rho-91 phi-93 gamma-3"
+        }
+      ]
+    },
+    {
+      "kind": "user",
+      "id": "b3f03445-ee3b-fe0f-b9d9-165a9c2fbf22",
+      "tsMs": 1767225600004,
+      "authority": "user",
+      "blocks": [
+        {
+          "type": "text",
+          "text": "phi-29 chi-51 psi-70 delta-67 psi-13 omega-16 iota-11 kappa-32"
+        }
+      ]
+    },
+    {
+      "kind": "assistant",
+      "id": "d20c66ff-5d1e-d0ea-d83b-c5ebbea7103f",
+      "tsMs": 1767225600005,
+      "model": "neutral-model",
+      "blocks": [
+        {
+          "type": "text",
+          "text": "rho-50 nu-7 upsilon-85 eta-16 eta-89 eta-14 rho-54 theta-12"
+        }
+      ]
+    },
+    {
+      "kind": "user",
+      "id": "70c1e198-fb6f-acd8-0486-b4b4a116d195",
+      "tsMs": 1767225600006,
+      "authority": "user",
+      "blocks": [
+        {
+          "type": "text",
+          "text": "delta-6 eta-67 omicron-11 mu-52 epsilon-79 zeta-99 psi-87 alpha-18"
+        }
+      ]
+    },
+    {
+      "kind": "assistant",
+      "id": "cf5bccb8-bb99-2335-704d-f099b2ba064b",
+      "tsMs": 1767225600007,
+      "model": "neutral-model",
+      "blocks": [
+        {
+          "type": "text",
+          "text": "alpha-98 theta-72 phi-9 zeta-86 upsilon-79 zeta-9 delta-40 nu-28"
+        }
+      ]
+    },
+    {
+      "kind": "user",
+      "id": "5e9c4e64-1aa4-a9f4-994f-eb21b10a454d",
+      "tsMs": 1767225600008,
+      "authority": "user",
+      "blocks": [
+        {
+          "type": "text",
+          "text": "chi-31 chi-86 omicron-66 zeta-38 theta-20 eta-93 omega-15 theta-7"
+        }
+      ]
+    },
+    {
+      "kind": "assistant",
+      "id": "f30ab531-b8a2-537e-8dcc-aeb38a096cf9",
+      "tsMs": 1767225600009,
+      "model": "neutral-model",
+      "blocks": [
+        {
+          "type": "text",
+          "text": "alpha-78 iota-24 delta-82 theta-89 nu-42 rho-34 zeta-53 tau-79"
+        }
+      ]
+    },
+    {
+      "kind": "user",
+      "id": "da6770f9-7858-119a-b59c-80a3c230fbeb",
+      "tsMs": 1767225600010,
+      "authority": "user",
+      "blocks": [
+        {
+          "type": "text",
+          "text": "beta-20 omicron-64 alpha-32 kappa-87 omicron-35 iota-60 alpha-92 nu-56"
+        }
+      ]
+    },
+    {
+      "kind": "assistant",
+      "id": "764e9d0f-2419-4353-9395-a315592835b5",
+      "tsMs": 1767225600011,
+      "model": "neutral-model",
+      "blocks": [
+        {
+          "type": "text",
+          "text": "omicron-12 beta-81 delta-71 eta-64 eta-54 psi-7 gamma-17 rho-4"
+        }
+      ]
+    }
+  ],
+  "tools": [],
+  "links": [],
+  "diagnostics": {
+    "warnings": []
+  }
+}

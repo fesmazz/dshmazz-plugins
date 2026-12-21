@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { normalizeTitle, truncateUtf8, utf8ByteLength } from '../src/text.js'
+import { runLines } from './fixtures/golden-harness.js'
 
 // AC-16: titles are normalized to 80 UTF-8 bytes with no ESC, CSI/OSC, control
 // or bidi characters. This file covers the `text.js` cases; WP-14 extends it
@@ -57,4 +58,118 @@ test('utf8ByteLength counts bytes, not code units', () => {
   assert.equal(utf8ByteLength('abc'), 3)
   assert.equal(utf8ByteLength('€'), 3)
   assert.equal(utf8ByteLength('a😀b'), 6)
+})
+
+// ---- identity.title order, agentName and identity.mode (section 6) ----
+
+const CWD = '/Users/example/work/demo-title'
+const VERSION = '2.1.353'
+
+let seq = 0
+const uid = () => `n${seq++}`
+
+const base = (type, uuid, parent) => ({
+  type, uuid, parentUuid: parent ?? null, isSidechain: false, isMeta: false,
+  isCompactSummary: false, timestamp: '2026-01-01T00:00:00.000Z', cwd: CWD, version: VERSION,
+})
+
+const prompt = (uuid, parent) => ({
+  ...base('user', uuid, parent), origin: { kind: 'human' }, turnOrigin: 'human',
+  promptSource: 'sdk', message: { role: 'user', content: 'hello' },
+})
+
+const answer = (uuid, parent) => ({
+  ...base('assistant', uuid, parent), isApiErrorMessage: false, apiBlockIndex: 0,
+  message: { role: 'assistant', id: uid(), model: 'neutral-model', content: [{ type: 'text', text: 'hi' }] },
+})
+
+const turn = (parent) => {
+  const u = prompt(uid(), parent)
+  const a = answer(uid(), u.uuid)
+  return { u, a }
+}
+
+/** One plain turn plus the given metadata lines, then the identity model. */
+async function identityModel(metadata, { sidecars = {}, opts = {} } = {}) {
+  const t = turn(null)
+  const lines = [t.u, t.a, ...metadata]
+  const result = await runLines(lines, { sidecars, opts })
+  assert.equal(result.ok, true, result.message)
+  return result.value.identity
+}
+
+test('title order: custom-title.json sidecar, then custom-title, agent-name, last-prompt, none', async () => {
+  const customTitleLine = { type: 'custom-title', customTitle: 'line title' }
+  const agentNameLine = { type: 'agent-name', agentName: 'agent title' }
+  const lastPromptLine = { type: 'last-prompt', lastPrompt: 'prompt title', leafUuid: null }
+
+  // Sidecar wins over the line and every other source.
+  const sidecar = await identityModel([customTitleLine, agentNameLine, lastPromptLine], {
+    sidecars: { 'custom-title.json': JSON.stringify({ customTitle: 'sidecar title' }) },
+  })
+  assert.equal(sidecar.title, 'sidecar title')
+  assert.equal(sidecar.titleSource, 'custom-title')
+
+  // Custom-title line wins over agent-name and last-prompt.
+  const line = await identityModel([customTitleLine, agentNameLine, lastPromptLine])
+  assert.equal(line.title, 'line title')
+  assert.equal(line.titleSource, 'custom-title')
+
+  // agent-name wins over last-prompt.
+  const agent = await identityModel([agentNameLine, lastPromptLine])
+  assert.equal(agent.title, 'agent title')
+  assert.equal(agent.titleSource, 'agent-name')
+
+  // last-prompt is the final fallback.
+  const lastPrompt = await identityModel([lastPromptLine])
+  assert.equal(lastPrompt.title, 'prompt title')
+  assert.equal(lastPrompt.titleSource, 'last-prompt')
+
+  // Nothing → none.
+  const none = await identityModel([])
+  assert.equal(none.title, null)
+  assert.equal(none.titleSource, 'none')
+})
+
+test('agentName is normalized like a title and defaults to null', async () => {
+  const noAgent = await identityModel([])
+  assert.equal(noAgent.agentName, null)
+
+  const hostile = { type: 'agent-name', agentName: '  Agent\u200e\u001b[31m Name  ' }
+  const withAgent = await identityModel([hostile])
+  assert.equal(withAgent.agentName, 'Agent Name')
+})
+
+test('identity.mode is the last mode line matching the pattern, else null', async () => {
+  const normal = await identityModel([{ type: 'mode', mode: 'normal' }])
+  assert.equal(normal.mode, 'normal')
+
+  // An invalid value (out-of-pattern) is ignored.
+  const invalid = await identityModel([{ type: 'mode', mode: 'not valid!' }])
+  assert.equal(invalid.mode, null)
+})
+
+test('permission-mode is recorded as a diagnostic, never a model field', async () => {
+  const result = await runLines((() => {
+    const t = turn(null)
+    return [t.u, t.a, { type: 'permission-mode', permissionMode: 'auto' }]
+  })())
+  assert.equal(result.ok, true)
+  assert.equal(result.value.identity.mode, null)
+  assert.ok(result.value.diagnostics.warnings.some((w) => w.code === 'permission-mode:auto'))
+})
+
+test('cwdRecorded and cwdRelocated come from the transcript tail', async () => {
+  const identity = await identityModel([{ type: 'relocated', relocatedCwd: '/Users/example/work/demo-relocated' }])
+  assert.equal(identity.cwdRecorded, CWD)
+  assert.equal(identity.cwdRelocated, '/Users/example/work/demo-relocated')
+})
+
+test('a secret-shaped title or agent name is masked (F-2)', async () => {
+  const customTitleLine = { type: 'custom-title', customTitle: 'key ' + 'sk-' + 'a'.repeat(20) }
+  const masked = await identityModel([customTitleLine])
+  assert.ok(!masked.title.includes('sk-'), `secret survived in title: ${masked.title}`)
+  const agentNameLine = { type: 'agent-name', agentName: 'token ' + 'ghp_' + 'a'.repeat(36) }
+  const maskedAgent = await identityModel([agentNameLine])
+  assert.ok(!maskedAgent.agentName.includes('ghp_'), `secret survived in agent name: ${maskedAgent.agentName}`)
 })

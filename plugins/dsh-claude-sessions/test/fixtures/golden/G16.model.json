@@ -1,0 +1,64 @@
+{
+  "schemaVersion": "1.1",
+  "source": {
+    "transcriptId": "3e774731-d33d-9224-ac36-af3d85ba1f81",
+    "storeKey": "-Users-example-work-demo-16",
+    "byteLength": 2924,
+    "mtimeMs": 0,
+    "stable": true,
+    "linesRead": 6,
+    "linesSkipped": {},
+    "clientVersions": [
+      "2.1.353"
+    ]
+  },
+  "identity": {
+    "title": null,
+    "titleSource": "none",
+    "agentName": null,
+    "mode": null,
+    "cwdRecorded": "/Users/example/work/demo-16",
+    "cwdRelocated": null,
+    "models": [],
+    "firstAtMs": 1767225600005,
+    "lastAtMs": 1767225600005
+  },
+  "context": {
+    "mode": "whole",
+    "summaryEntryId": null,
+    "compaction": null,
+    "spliceBasis": "inferred",
+    "preservedCount": 0,
+    "postCount": 1,
+    "interruptedTail": true,
+    "truncation": {
+      "entriesDropped": 0,
+      "bytesCut": 0,
+      "reasons": []
+    }
+  },
+  "entries": [
+    {
+      "kind": "user",
+      "id": "d20c66ff-5d1e-d0ea-d83b-c5ebbea7103f",
+      "tsMs": 1767225600005,
+      "authority": "user",
+      "blocks": [
+        {
+          "type": "text",
+          "text": "psi-13 omega-16 iota-11 kappa-32 rho-50 nu-7 upsilon-85 eta-16"
+        }
+      ]
+    }
+  ],
+  "tools": [],
+  "links": [],
+  "diagnostics": {
+    "warnings": [
+      {
+        "code": "chain-break",
+        "count": 1
+      }
+    ]
+  }
+}

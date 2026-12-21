@@ -68,7 +68,7 @@ Definitions: a **conversational node** has type `user` or `assistant`, no `SIDEC
    - a `parentUuid` that is missing from `byUuid`, an oversize node, or a node already visited (cycle) → record the warning `chain-break`; the walk stops; the nodes collected so far are the **post chain**; mode `whole` is reported and the preview must show `chain-break` (architecture 10). The user may import the shorter tail or cancel.
    - Hard limit: 1,000,000 steps or the node count; whichever first.
    Observed: the walk is 175 steps in the probed session (with the older 8 compactions behind it). Never follow `logicalParentUuid` (a walk through it crosses all older compactions: 6,894 steps, observed).
-2a. **Sibling tool results.** Build once a children index over the node table (`parentUuid` to child indices; O(nodes), local to this call). For every collected node N, add each child of N that is a `user` line with `HAS_TOOL_RESULT`, no `SIDECHAIN` flag and not yet collected. Observed (one orchestrator session): 785 parents have more than one child and every one is an assistant line with its tool-result lines (parallel calls); the leaf-to-root walk follows only one result per call, so without this step the other results would be reported as missing and synthesized wrongly. Added nodes are placed right after the node's chain-child result, in file order. Nothing else is added: any other extra child is `branching-seen` and ignored. The same step is applied to the preserved segment.
+2a. **Sibling tool results.** Build once a children index over the node table (`parentUuid` to child indices; O(nodes), local to this call). For every collected node N, add each child of N that is a `user` line with `HAS_TOOL_RESULT`, no `SIDECHAIN` flag and not yet collected. Observed (one orchestrator session): 785 parents have more than one child and every one is an assistant line with its tool-result lines (parallel calls); the leaf-to-root walk follows only one result per call, so without this step the other results would be reported as missing and synthesized wrongly. Added nodes are placed right after the node's chain-child result, in file order. A sibling `assistant` line whose `message.id` equals the chain child's `message.id` is one assistant message written one line per content block and is included too (ordered by `apiBlockIndex`, then file order); unrelated extra children are `branching-seen`. Nothing else is added: any other extra child is `branching-seen` and ignored. The same step is applied to the preserved segment.
 3. **Boundary.** In `compacted` mode, with S the summary node: the boundary is the nearest preceding `BOUNDARY` node in file order (observed: each summary is preceded by one). The summary's `parentUuid` is **not** the boundary (observed in one orchestrator session: for the last summary it is an attachment line, the boundary's own parent is null and the summary has exactly one child), so the match is by file order only; no test relies on the parent. If no boundary precedes S: `compaction` = null, no preserved segment, warning `no-boundary`.
 4. **Preserved segment.** From the boundary's `preservedSegment {headUuid, anchorUuid, tailUuid}` (observed):
    1. If `anchorUuid` differs from S's uuid → warning `splice-anchor-mismatch` and continue (only the last compaction is observed, and there the anchor is the summary; `Verify`).
@@ -325,27 +325,27 @@ Pure JavaScript; only `buildModel` touches I/O, and only through the reader's `r
 
 | # | Criterion | Proven by | Status |
 |---|---|---|---|
-| 1 | With compactions, the order is summary, preserved head-to-tail, post chain, and only the latest compaction is used | G02, G03 and `test/context-chain.test.js` | Pending |
-| 2 | The walk from the leaf never follows `logicalParentUuid` and terminates on cycles and missing parents within the guard | G03, G16 | Pending |
+| 1 | With compactions, the order is summary, preserved head-to-tail, post chain, and only the latest compaction is used | G02, G03 and `test/context-chain.test.js` | Passing |
+| 2 | The walk from the leaf never follows `logicalParentUuid` and terminates on cycles and missing parents within the guard | G03, G16 | Passing |
 | 3 | The splice order is correct for real Claude Code transcripts (V1) | Review of a sanitized structure of one real compaction by the owner, or Claude Code source | Verify |
 | 4 | An unreachable preserved segment is omitted whole with a warning | `test/context-chain.test.js` | Pending |
-| 5 | Dropped item classes of section 3 are never entries and are counted | G09, G10, G15 | Pending |
-| 6 | Only `classifyUser` rule 5 yields `authority: "user"`; injected instructions in any other text are fenced notices | G11, G22, `test/model-contract.test.js` | Pending |
-| 7 | Tool calls and results are balanced across segment boundaries; a missing result is synthesized; an orphan result is dropped | G05, G08 | Pending |
-| 8 | The budget is respected unless the last turn alone exceeds it; whole turns are cut; truncation notes and counts are filled; the model stays valid (AC-14) | `test/budget.test.js`, G18 | Pending |
-| 9 | Interrupted last turn handling matches section 7 and invents nothing | G05, G06 | Pending |
-| 10 | Title order, normalization to 80 bytes (no ESC, control or bidi), `agentName`, `identity.mode` and the `permission-mode:*` diagnostic (AC-16) | `test/title.test.js`, G19, G21 | Pending |
+| 5 | Dropped item classes of section 3 are never entries and are counted | G09, G10, G15 | Passing |
+| 6 | Only `classifyUser` rule 5 yields `authority: "user"`; injected instructions in any other text are fenced notices | G11, G22, `test/model-contract.test.js` | Passing |
+| 7 | Tool calls and results are balanced across segment boundaries; a missing result is synthesized; an orphan result is dropped | G05, G08 | Passing |
+| 8 | The budget is respected unless the last turn alone exceeds it; whole turns are cut; truncation notes and counts are filled; the model stays valid (AC-14) | `test/budget.test.js`, G18 | Passing |
+| 9 | Interrupted last turn handling matches section 7 and invents nothing | G05, G06 | Passing |
+| 10 | Title order, normalization to 80 bytes (no ESC, control or bidi), `agentName`, `identity.mode` and the `permission-mode:*` diagnostic (AC-16) | `test/title.test.js`, G19, G21 | Passing |
 | 11 | `fence` output cannot be closed by its content, including `</system-reminder>`, `</compacted-summary>` and fake role headers (AC-08, AC-09); assistant, tool-call and tool-result text are not fenced and never carry the user role | `test/hostile-fence.test.js` (forgery cases) | Pending |
 | 11a | Look-alike delimiters (case and spacing variants, fullwidth, zero-width and bidi characters, chat-template markers) are neutralized by NFKC folding and escaping (AC-56) | `test/fence-lookalike.test.js` | Pending |
 | 11b | The redaction pass is linear-time and size-bounded on adversarial 4 MiB inputs (AC-53) | `test/redact-limits.test.js` | Pending |
 | 12 | A grown file re-scanned by resume gives the same model as a full scan | G20 | Pending |
 | 13 | The generator is deterministic: the same seed gives byte-identical files | `test/fixtures-clean.test.js` (seed-equality case) | Pending |
-| 14 | Sibling tool results of parallel calls are all included and none is synthesized | G23 | Pending |
-| 15 | Lines without `turnOrigin` never become prompts and never vanish: they are kept as fenced quoted `user-unclassified` notices with the default `noticeKinds`; classes not in `import.noticeKinds` are dropped and counted | G11, G24 | Pending |
-| 16 | Secrets are masked per `redact.mode`, with counts only in diagnostics; ordinary text is untouched (AC-13) | `test/redact.test.js`, G25 | Pending |
-| 17 | Images are omitted by default; when on, type allowlist, magic bytes, dimensions and caps apply (AC-17) | `test/image.test.js`, G13 | Pending |
-| 18 | Decoded values are lossless and unpolluted: `-0`, `1e999`, lone surrogates, NUL, `__proto__` and `constructor` keys (AC-15) | `test/hostile-model.test.js`, G26 | Pending |
-| 19 | With `reader.readSidecars` off no sidecar is read and a pointer result keeps its in-line text with `sidecar-skipped` | G12 | Pending |
-| 20 | `hook-blocked` equals the count of `hook_blocking_error` attachments on the chain; a trailing meta notice is dropped and counted | G11, G27 | Pending |
+| 14 | Sibling tool results of parallel calls are all included and none is synthesized | G23 | Passing |
+| 15 | Lines without `turnOrigin` never become prompts and never vanish: they are kept as fenced quoted `user-unclassified` notices with the default `noticeKinds`; classes not in `import.noticeKinds` are dropped and counted | G11, G24 | Passing |
+| 16 | Secrets are masked per `redact.mode`, with counts only in diagnostics; ordinary text is untouched (AC-13) | `test/redact.test.js`, G25 | Passing |
+| 17 | Images are omitted by default; when on, type allowlist, magic bytes, dimensions and caps apply (AC-17) | `test/image.test.js`, G13 | Passing |
+| 18 | Decoded values are lossless and unpolluted: `-0`, `1e999`, lone surrogates, NUL, `__proto__` and `constructor` keys (AC-15) | `test/hostile-model.test.js`, G26 | Passing |
+| 19 | With `reader.readSidecars` off no sidecar is read and a pointer result keeps its in-line text with `sidecar-skipped` | G12 | Passing |
+| 20 | `hook-blocked` equals the count of `hook_blocking_error` attachments on the chain; a trailing meta notice is dropped and counted | G11, G27 | Passing |
 | 21 | The generator and the repository contain no real-looking or token-shaped data (AC-34) | `test/fixtures-clean.test.js` | Pending |
 | 22 | The observed facts (per-block assistant lines merged by `message.id`, parallel-call branching only, summary parent is an attachment, `origin`/`turnOrigin` discriminators, key names of identity lines) generalise across Claude Code versions 2.1.325 to 2.1.353, the CLI and the desktop app; no other fork type exists (`branching-seen`); the "last conversational line" leaf rule; V1 splice order; sidecar pointer format; title order sidecar versus line; the linked-status reminder prefix; budget defaults against the DSH model window | A sanitized probe on a second session of a different version and entrypoint; measurement on the chosen DSH model | Verify |

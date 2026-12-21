@@ -1,0 +1,128 @@
+{
+  "schemaVersion": "1.1",
+  "source": {
+    "transcriptId": "3e774731-d33d-9224-ac36-af3d85ba1f81",
+    "storeKey": "-Users-example-work-demo-11",
+    "byteLength": 8448,
+    "mtimeMs": 0,
+    "stable": true,
+    "linesRead": 16,
+    "linesSkipped": {},
+    "clientVersions": [
+      "2.1.353"
+    ]
+  },
+  "identity": {
+    "title": null,
+    "titleSource": "none",
+    "agentName": null,
+    "mode": null,
+    "cwdRecorded": "/Users/example/work/demo-11",
+    "cwdRelocated": null,
+    "models": [
+      "neutral-model"
+    ],
+    "firstAtMs": 1767225600000,
+    "lastAtMs": 1767225600015
+  },
+  "context": {
+    "mode": "compacted",
+    "summaryEntryId": "cc471c1a-c39e-9f79-d651-11b47de18d7b",
+    "compaction": {
+      "trigger": "auto",
+      "preTokens": 1200,
+      "postTokens": 600
+    },
+    "spliceBasis": "inferred",
+    "preservedCount": 2,
+    "postCount": 3,
+    "interruptedTail": false,
+    "truncation": {
+      "entriesDropped": 0,
+      "bytesCut": 0,
+      "reasons": []
+    }
+  },
+  "entries": [
+    {
+      "kind": "summary",
+      "id": "cc471c1a-c39e-9f79-d651-11b47de18d7b",
+      "tsMs": 1767225600003,
+      "text": "This session continues from a previous conversation. sigma-45 tau-99 zeta-75 delta-32 kappa-24 delta-72 xi-12 eta-4 omicron-86 zeta-98 sigma-40 eta-67 psi-92 rho-91 phi-93 gamma-3 phi-29 chi-51 psi-70 delta-67"
+    },
+    {
+      "kind": "user",
+      "id": "f9adeea0-88e0-d8fb-c899-86452daacd1f",
+      "tsMs": 1767225600000,
+      "authority": "user",
+      "blocks": [
+        {
+          "type": "text",
+          "text": "omicron-0 nu-98 omega-28 omicron-72 kappa-99 lambda-48 delta-40 zeta-15"
+        }
+      ]
+    },
+    {
+      "kind": "assistant",
+      "id": "2ce70a5f-f3cf-a300-e8b7-cfa56cbbbbf3",
+      "tsMs": 1767225600001,
+      "model": "neutral-model",
+      "blocks": [
+        {
+          "type": "text",
+          "text": "mu-6 kappa-76 eta-19 alpha-42 xi-79 eta-20 rho-54 tau-19"
+        }
+      ]
+    },
+    {
+      "kind": "notice",
+      "id": "b3f03445-ee3b-fe0f-b9d9-165a9c2fbf22",
+      "tsMs": 1767225600004,
+      "authority": "none",
+      "noticeKind": "peer-message",
+      "text": "<cross-session-message from=\"local_3497f7def3d6\" from-name=\"neutral-peer\">psi-13 omega-16 iota-11 kappa-32</cross-session-message>"
+    },
+    {
+      "kind": "notice",
+      "id": "0eac98ee-f79c-5ee7-0829-d71638c50c78",
+      "tsMs": 1767225600009,
+      "authority": "none",
+      "noticeKind": "user-unclassified",
+      "text": "alpha-98 theta-72 phi-9 zeta-86"
+    },
+    {
+      "kind": "assistant",
+      "id": "94cd9ced-d9a2-46dc-bfc7-c28eb33bfcca",
+      "tsMs": 1767225600015,
+      "model": "neutral-model",
+      "blocks": [
+        {
+          "type": "text",
+          "text": "alpha-78 iota-24 delta-82 theta-89 nu-42 rho-34 zeta-53 tau-79"
+        }
+      ]
+    }
+  ],
+  "tools": [],
+  "links": [],
+  "diagnostics": {
+    "warnings": [
+      {
+        "code": "notice-dropped:other",
+        "count": 4
+      },
+      {
+        "code": "notice-dropped:system-reminder",
+        "count": 3
+      },
+      {
+        "code": "user-unclassified",
+        "count": 1
+      },
+      {
+        "code": "hook-blocked",
+        "count": 2
+      }
+    ]
+  }
+}
