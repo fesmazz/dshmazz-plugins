@@ -201,3 +201,15 @@ test('with readSidecars on a missing sidecar keeps the pointer and counts sideca
   assert.ok(tr.blocks.some((b) => b.type === 'text' && b.text.includes('tool-results/missing.txt')), 'pointer lost')
   assert.equal(result.value.diagnostics.warnings.find((w) => w.code === 'sidecar-missing')?.count, 1)
 })
+
+test('a tool_use name is sanitized and capped at 64 UTF-8 bytes (F-4)', async () => {
+  const long = 'x'.repeat(200)
+  const u = userPrompt(id('1'), null, 'go')
+  const a = assistantBlocks(id('2'), id('1'), id('3'), [{ type: 'tool_use', id: 'call1', name: long, input: {} }])
+  const r = await runLines([u, a])
+  assert.equal(r.ok, true, r.message)
+  const toolUse = r.value.entries.find((e) => e.kind === 'assistant')?.blocks.find((b) => b.type === 'tool_use')
+  assert.ok(toolUse, 'tool_use block missing')
+  assert.ok(toolUse.name.length <= 64, `name not capped: ${toolUse.name.length}`)
+  assert.ok(r.value.diagnostics.warnings.some((w) => w.code === 'tool-name-truncated'), 'no truncation warning')
+})

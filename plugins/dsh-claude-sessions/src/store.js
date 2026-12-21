@@ -266,7 +266,7 @@ export function createStore({ seam, config, now = Date.now }) {
       if (!isErr(stat)) found.push(key)
     }
     if (found.length === 0) return notFound()
-    if (found.length > 1) return err('ambiguous-id', `transcript id appears in multiple folders: ${found.join(', ')}`)
+    if (found.length > 1) return err('ambiguous-id', `transcript id appears in ${found.length} folders`)
     return ok({ folderKey: found[0], transcriptId })
   }
 

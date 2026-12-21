@@ -164,3 +164,12 @@ test('cwdRecorded and cwdRelocated come from the transcript tail', async () => {
   assert.equal(identity.cwdRecorded, CWD)
   assert.equal(identity.cwdRelocated, '/Users/example/work/demo-relocated')
 })
+
+test('a secret-shaped title or agent name is masked (F-2)', async () => {
+  const customTitleLine = { type: 'custom-title', customTitle: 'key ' + 'sk-' + 'a'.repeat(20) }
+  const masked = await identityModel([customTitleLine])
+  assert.ok(!masked.title.includes('sk-'), `secret survived in title: ${masked.title}`)
+  const agentNameLine = { type: 'agent-name', agentName: 'token ' + 'ghp_' + 'a'.repeat(36) }
+  const maskedAgent = await identityModel([agentNameLine])
+  assert.ok(!maskedAgent.agentName.includes('ghp_'), `secret survived in agent name: ${maskedAgent.agentName}`)
+})

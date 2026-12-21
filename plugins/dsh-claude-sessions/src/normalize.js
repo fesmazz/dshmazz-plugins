@@ -300,7 +300,7 @@ function assistantBlocks(content, ctx) {
     if (b.type === 'text') {
       blocks.push({ type: 'text', text: redactString(sanitizeText(b.text), ctx.redactMode, undefined, ctx.warnings) })
     } else if (b.type === 'tool_use') {
-      blocks.push({ type: 'tool_use', callId: b.id, name: b.name, input: sanitizeInput(b.input, ctx.warnings, ctx.redactMode) })
+      blocks.push({ type: 'tool_use', callId: b.id, name: sanitizeToolName(b.name, ctx.warnings), input: sanitizeInput(b.input, ctx.warnings, ctx.redactMode) })
     } else if (b.type === 'thinking') {
       if (ctx.includeReasoning) {
         const text = typeof b.thinking === 'string' ? b.thinking : typeof b.text === 'string' ? b.text : ''
@@ -311,6 +311,22 @@ function assistantBlocks(content, ctx) {
     }
   }
   return blocks
+}
+
+/** Cap and strip control characters from a tool name (T-20/AC-09). */
+function sanitizeToolName(name, warnings) {
+  const text = typeof name === 'string' ? sanitizeText(name) : ''
+  if (utf8ByteLength(text) <= 64) return text
+  addWarning(warnings, 'tool-name-truncated')
+  let cut = 0
+  let out = ''
+  for (const ch of text) {
+    const n = utf8ByteLength(ch)
+    if (cut + n > 64) break
+    out += ch
+    cut += n
+  }
+  return out
 }
 
 /** Text and image parts of a tool-result (tool_reference/document wait for
@@ -439,7 +455,7 @@ function entryBytes(e) {
   let total = 0
   for (const b of e.blocks ?? []) {
     if (b.type === 'text' || b.type === 'reasoning') total += utf8ByteLength(typeof b.text === 'string' ? b.text : '')
-    else if (b.type === 'tool_use') total += utf8ByteLength(JSON.stringify(b.input ?? {}))
+    else if (b.type === 'tool_use') total += utf8ByteLength(JSON.stringify(b.input ?? {})) + utf8ByteLength(typeof b.name === 'string' ? b.name : '')
   }
   return total
 }
@@ -612,6 +628,11 @@ function applyBudget(entries, limits, warnings, truncation) {
   if (lastTurnBytes(entries) > limits.budgetBytes) cutLastTurn(entries, limits, truncation, warnings)
 }
 
+/** Mask secret-shaped text before it enters a title or agent name (T-14). */
+function redactValue(value) {
+  return typeof value === 'string' ? redact(value, 'mask').text : value
+}
+
 /** Derive the identity (section 6): title order, agent name, mode, cwd. */
 async function deriveIdentity(store, ref, tree, warnings) {
   const latest = tree.latest ?? {}
@@ -627,7 +648,7 @@ async function deriveIdentity(store, ref, tree, warnings) {
   let title = null
   let titleSource = 'none'
   for (const [value, source] of titleCandidates) {
-    const normalized = normalizeTitle(value)
+    const normalized = normalizeTitle(redactValue(value))
     if (normalized !== null) {
       title = normalized
       titleSource = source
@@ -635,7 +656,7 @@ async function deriveIdentity(store, ref, tree, warnings) {
     }
   }
 
-  const agentName = normalizeTitle(latest.agentName?.value)
+  const agentName = normalizeTitle(redactValue(latest.agentName?.value))
 
   const modeRaw = latest.mode?.value
   const mode = typeof modeRaw === 'string' && MODE_PATTERN.test(modeRaw) ? modeRaw : null
@@ -829,13 +850,15 @@ export async function buildModel(store, ref, tree, selection, opts = {}) {
     }
   }
   for (const e of merged) {
+    if (e.kind === 'assistant') {
+      delete e.apiMessageId
+      delete e.apiBlockIndex
+    }
     if (e.kind !== 'assistant' || e.parts === undefined) continue
     const allIndexed = e.parts.every((p) => p.apiBlockIndex !== null && p.apiBlockIndex !== undefined)
     const ordered = allIndexed ? e.parts.slice().sort((a, b) => a.apiBlockIndex - b.apiBlockIndex) : e.parts
     e.blocks = ordered.flatMap((p) => p.blocks)
     delete e.parts
-    delete e.apiMessageId
-    delete e.apiBlockIndex
   }
 
   // Pair tool calls with results.

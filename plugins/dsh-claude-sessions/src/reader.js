@@ -424,9 +424,9 @@ export async function scan(seam, ref, { signal, limits, resume, now = Date.now }
 
     const collectSide = (obj, type) => {
       const version = stringKey(obj, 'version')
-      if (version !== null) versions.add(version)
+      if (version !== null && versions.size < MAX_VERSIONS) versions.add(version)
       const model = obj.message !== null && typeof obj.message === 'object' ? stringKey(obj.message, 'model') : null
-      if (model !== null) models.add(model)
+      if (model !== null && models.size < MAX_MODELS) models.add(model)
       if (linkHints.length < limits.maxLinkHints) {
         const hints = extractLinkHints(obj, { firstQueueOperation: !seenQueueOperation })
         for (const hint of hints) {

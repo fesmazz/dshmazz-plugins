@@ -764,6 +764,11 @@ Each marker is cleared by the named package or step, or stays in the release not
 
 No contradiction with a verified fact was found. None of the points above blocks W1.
 
+### Open notes (W2, for the contract PR or the acceptance sweep)
+
+1. **Scale line density.** The generator's `--bytes` mode emits ~514-byte lines (~2041 nodes per MiB), so a 450 MiB file reaches ~918k nodes and trips the default `limits.maxNodes` (500k); the shipped scale pass returns `too-many-nodes` and only the relaxed pass measures. Decide whether to raise the default or make the generator emit realistic transcript line sizes.
+2. **G18 budget shape.** G18 emits 2000 small turns (~246 KiB) under the 400 KiB default budget, so its golden shows no turn-drop. Turn-drop and last-turn-kept are proven by `budget.test.js` with a small budget; the G18 scenario row ("3 MB") should be amended to match, or G18 run under a small budget.
+
 ## 15. Definition of ready and done, and the agent prompt
 
 - **Ready:** the prerequisites of the card are merged; the specs it names read `Approved`; any blocking question of section 14 is answered; the wave is open (section 3); the packet is pre-filled.

@@ -208,7 +208,8 @@ test('resolve: a uuid in two folders gives ambiguous-id with folder keys', async
     const result = await store.resolve({ transcriptId: ID })
     assert.equal(result.ok, false)
     assert.equal(result.code, 'ambiguous-id')
-    assert.ok(result.message.includes('alpha') && result.message.includes('beta'))
+    assert.ok(result.message.includes('2 folders'), 'message reports the count')
+    assert.ok(!result.message.includes('alpha') && !result.message.includes('beta'), 'message must not list folder keys')
     assert.ok(!result.message.includes('/'), 'message must not contain a path')
   } finally {
     rmSync(root, { recursive: true, force: true })
