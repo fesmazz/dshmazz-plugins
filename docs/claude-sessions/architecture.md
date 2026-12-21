@@ -1,6 +1,6 @@
 # Architecture overview: @fesmazz/dsh-claude-sessions
 
-Status: Draft (revision 5). [Docs index](README.md)
+Status: Approved (revision 5). [Docs index](README.md)
 
 `@fesmazz/dsh-claude-sessions` is a DeepSeek Harness (DSH) bundle in `plugins/dsh-claude-sessions/`. It lets a DSH
 agent pick up a Claude Code session, including one made in the Claude desktop app, from its on-disk transcript and

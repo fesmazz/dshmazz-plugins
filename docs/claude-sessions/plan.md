@@ -1,6 +1,6 @@
 # Implementation plan in waves: @fesmazz/dsh-claude-sessions
 
-Status: Draft (matches the owner decisions of 2026-12-19 and the current architecture and specifications). [Docs index](README.md) · [Architecture](architecture.md) · [Threat model](threat-model.md)
+Status: Approved (matches the owner decisions of 2026-12-19 and the current architecture and specifications). [Docs index](README.md) · [Architecture](architecture.md) · [Threat model](threat-model.md)
 
 This plan splits the plugin `plugins/dsh-claude-sessions/` into **work packages (WPs)** that agents can build in parallel. It elaborates the architecture,
 the nine specifications in `specs/` and the threat model; it changes none of them. Where a document is silent or two documents disagree, the plan lists a question

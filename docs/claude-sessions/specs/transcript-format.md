@@ -1,6 +1,6 @@
 # Claude Code transcript format (as accepted by the plugin)
 
-Status: Draft. [Docs index](../README.md) · [Architecture](../architecture.md) · Next: [transcript-reader.md](transcript-reader.md), [context-reconstruction.md](context-reconstruction.md)
+Status: Approved. [Docs index](../README.md) · [Architecture](../architecture.md) · Next: [transcript-reader.md](transcript-reader.md), [context-reconstruction.md](context-reconstruction.md)
 
 | | |
 |---|---|

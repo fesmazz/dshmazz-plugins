@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Draft |
+| Status | Approved |
 | Layer | L4 DSH adapters (C8); v1 holds the manual fallback text, the restrict-only project rules and three opt-in blocking gates |
 | Licence | MIT |
 | Work package | one package in the import wave group: fallback text, project rules (section 5), gates (section 6) |

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Draft |
+| Status | Approved |
 | Layer | L5 surface (C11 tools and command, C12 config) |
 | Licence | MIT |
 | Work package | Unassigned until the wave plan exists (surface wave, last in v1) |

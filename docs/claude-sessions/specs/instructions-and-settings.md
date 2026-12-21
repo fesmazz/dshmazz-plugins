@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Draft |
+| Status | Approved |
 | Layer | L3 policies (architecture 4.1, component C3); delivery of the pack is C9 (session-import spec) |
 | Licence | Repository licence (`dshmazz-plugins`) |
 | Work package | Wave 2 reader wave, parallel to C1/C2/C5 (architecture 12); enforcement of the project rules and the gates is C8 (hooks-policy spec, v1) |

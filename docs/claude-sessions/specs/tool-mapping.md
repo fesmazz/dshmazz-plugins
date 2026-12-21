@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Draft |
+| Status | Approved |
 | Layer | L3 policies (C4); the result-part rules in section 4 live in L2 `src/result-parts.js`, called by the normalizer (C5) |
 | Licence | MIT |
 | Work package | Unassigned until the wave plan exists (reader wave, in parallel with C3) |

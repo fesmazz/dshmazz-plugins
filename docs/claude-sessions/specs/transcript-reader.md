@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Draft |
+| Status | Approved |
 | Layer | L0 filesystem (architecture 4.1, component C1) |
 | Licence | Repository licence (`dshmazz-plugins`) |
 | Work package | Wave 2 reader wave (architecture 12); the wave plan assigns the number |

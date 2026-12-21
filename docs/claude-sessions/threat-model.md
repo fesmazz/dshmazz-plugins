@@ -1,6 +1,6 @@
 # Threat model: @fesmazz/dsh-claude-sessions
 
-Status: Draft. [Docs index](README.md) · [Architecture](architecture.md)
+Status: Approved. [Docs index](README.md) · [Architecture](architecture.md)
 
 ## 0. Scope, method and sources
 

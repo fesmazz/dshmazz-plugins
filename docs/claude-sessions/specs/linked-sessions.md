@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Draft |
+| Status | Approved |
 | Layer | L4 DSH adapters (C10); the graph builder is pure, the restore path uses `ctx.subagents` |
 | Licence | MIT |
 | Work package | graph, report and tree preview in the reader and import waves; restore, messaging and read tools after the import wave (all v1, decision Q1 of 2026-12-19) |

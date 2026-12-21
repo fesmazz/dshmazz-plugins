@@ -1,6 +1,6 @@
 # Claude Sessions: documentation index
 
-Status: Draft (revision 5). Plugin: `@fesmazz/dsh-claude-sessions` (`plugins/dsh-claude-sessions/`). It imports a Claude Code session from its
+Status: Approved (revision 5). Plugin: `@fesmazz/dsh-claude-sessions` (`plugins/dsh-claude-sessions/`). It imports a Claude Code session from its
 on-disk transcript as a stored DeepSeek Harness Session, restores its linked sessions as DSH teammates, and lets DSH continue the work. It never runs
 `claude`, never reads Claude credentials, never writes into the Claude store (it keeps a small continuation ledger of its own elsewhere), and treats all
 transcript text as data.
@@ -14,22 +14,22 @@ are digests of the installed DSH sources (sessions; agents, tools and UI). `Veri
 ## Documents
 
 Paths are relative to `docs/claude-sessions/`. Status values: Draft, Reviewed, Approved, Implemented. "Owner packet" names the planning packet
-that produces or amends the document. Review state: the specification has had two independent reviews, and an independent security pass on the specification has been done; their findings are applied. Every owner question in architecture.md section 14 is decided. Every document stays Draft until the owner approves the specification set.
+that produces or amends the document. Review state: the specification has had two independent reviews, and an independent security pass on the specification has been done; their findings are applied. Every owner question in architecture.md section 14 is decided, and the owner approved the specification set on 2026-12-20.
 
 | Document | Purpose | Owner packet | Status |
 |---|---|---|---|
-| [architecture.md](architecture.md) | Context, options, chosen design, normalized model (schema 1.1), state ownership (including the continuation ledger), failure modes, validation plan, decision records DR-01 to DR-14, owner decisions Q1 to Q6 (decided) and OD-1 to OD-8 (pending), register of every `Verify` marker | P1 | Draft, revision 5 |
-| [specs/transcript-format.md](specs/transcript-format.md) | What the plugin accepts from Claude Code transcripts (line types, keys, blocks, tree, compaction, sidecars, drift, unknown-type policy) | P2a | Draft |
-| [specs/transcript-reader.md](specs/transcript-reader.md) | Streaming reader, store discovery and folder mapping, session listing by head and tail probe, size and time bounds | P2a | Draft |
-| [specs/context-reconstruction.md](specs/context-reconstruction.md) | Active-chain rule, keep and drop rules, budget, title and mode, interrupted tail, golden tests and the synthetic fixture generator | P2a | Draft |
-| [specs/instructions-and-settings.md](specs/instructions-and-settings.md) | Working-directory mapping, `CLAUDE.md` with `@` imports, settings permissions as plain data, agents and skills exposure | P2a | Draft |
-| [specs/tool-mapping.md](specs/tool-mapping.md) | Every Claude tool seen mapped to a DSH tool or a disposition; argument drift; result shapes; history-only rule | P2b | Draft |
-| [specs/session-import.md](specs/session-import.md) | Normalized model to DSH Session, ids and marker, validation, durable preamble, multi-import admission, the continuation ledger (4.6), errors, tests | P2b | Draft |
-| [specs/linked-sessions.md](specs/linked-sessions.md) | Rebuild linked sessions from transcripts, preview the tree, restore children as DSH teammates, map desktop operations (v1, owner decision Q1) | P2b | Draft |
-| [specs/hooks-policy.md](specs/hooks-policy.md) | Hook kinds mapped to DSH events; manual fallback text; restrict-only project rules; three opt-in blocking gates (v1, owner decision Q3) | P2b | Draft |
-| [specs/ui.md](specs/ui.md) | Tools and slash command, preview and confirm flow, config fields and defaults, access, copy, verification plan | P2b | Draft |
-| [threat-model.md](threat-model.md) | Trust boundaries, threats, mitigations mapped to tests, invariants, per-release checklist, residual risks | P2c | Draft |
-| `decisions.md` | Decision records DR-01 to DR-14 drafted in architecture.md section 13, to be written in the repository's format | P1 (drafted), maintainer (adopts) | Drafted in architecture.md; file not yet written |
+| [architecture.md](architecture.md) | Context, options, chosen design, normalized model (schema 1.1), state ownership (including the continuation ledger), failure modes, validation plan, decision records DR-01 to DR-14, owner decisions Q1 to Q6 (decided) and OD-1 to OD-8 (pending), register of every `Verify` marker | P1 | Approved, revision 5 |
+| [specs/transcript-format.md](specs/transcript-format.md) | What the plugin accepts from Claude Code transcripts (line types, keys, blocks, tree, compaction, sidecars, drift, unknown-type policy) | P2a | Approved |
+| [specs/transcript-reader.md](specs/transcript-reader.md) | Streaming reader, store discovery and folder mapping, session listing by head and tail probe, size and time bounds | P2a | Approved |
+| [specs/context-reconstruction.md](specs/context-reconstruction.md) | Active-chain rule, keep and drop rules, budget, title and mode, interrupted tail, golden tests and the synthetic fixture generator | P2a | Approved |
+| [specs/instructions-and-settings.md](specs/instructions-and-settings.md) | Working-directory mapping, `CLAUDE.md` with `@` imports, settings permissions as plain data, agents and skills exposure | P2a | Approved |
+| [specs/tool-mapping.md](specs/tool-mapping.md) | Every Claude tool seen mapped to a DSH tool or a disposition; argument drift; result shapes; history-only rule | P2b | Approved |
+| [specs/session-import.md](specs/session-import.md) | Normalized model to DSH Session, ids and marker, validation, durable preamble, multi-import admission, the continuation ledger (4.6), errors, tests | P2b | Approved |
+| [specs/linked-sessions.md](specs/linked-sessions.md) | Rebuild linked sessions from transcripts, preview the tree, restore children as DSH teammates, map desktop operations (v1, owner decision Q1) | P2b | Approved |
+| [specs/hooks-policy.md](specs/hooks-policy.md) | Hook kinds mapped to DSH events; manual fallback text; restrict-only project rules; three opt-in blocking gates (v1, owner decision Q3) | P2b | Approved |
+| [specs/ui.md](specs/ui.md) | Tools and slash command, preview and confirm flow, config fields and defaults, access, copy, verification plan | P2b | Approved |
+| [threat-model.md](threat-model.md) | Trust boundaries, threats, mitigations mapped to tests, invariants, per-release checklist, residual risks | P2c | Approved |
+| `decisions.md` | Decision records DR-01 to DR-14 drafted in architecture.md section 13, to be written in the repository's format | P1 (drafted), main session | Approvedntainer (adopts) | Drafted in architecture.md; file not yet written |
 | [plan.md](plan.md) | Implementation plan in waves, work packages, dependency chart, milestones (contracts first, as in architecture.md section 12) | Implementation planner | Draft |
 | [diagrams/src/](diagrams/src/) | PlantUML sources and SVG renders (light and dark) listed below | P1 and the owning spec of each diagram | Rendered by the maintainer; readability lint must pass |
 

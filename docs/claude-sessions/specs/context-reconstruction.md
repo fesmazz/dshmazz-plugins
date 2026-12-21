@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Draft |
+| Status | Approved |
 | Layer | L1 pipeline (C2) and L2 model (C5); the model contract is architecture section 6 and is not changed here |
 | Licence | Repository licence (`dshmazz-plugins`) |
 | Work package | Wave 1 (model, fence, fixture generator) and Wave 2 (C2, C5) of architecture 12 |

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Draft |
+| Status | Approved |
 | Layer | L4 DSH adapters (C6 import and seed, C7 marker and ids, C9 instruction delivery) |
 | Licence | MIT |
 | Work package | Unassigned until the wave plan exists (import wave, after the contract wave) |
