@@ -106,7 +106,7 @@ Hard limits honored: nothing under `instructions.userClaudeDir` is read except t
 
 ### 2. Working-directory mapping (import time only)
 
-Input: `recorded` (the latest `cwd` in the transcript, a Mac path such as `/Users/<name>/work/app`), `relocated` (the last `relocatedCwd` value, `identity.cwdRelocated`; key observed in one orchestrator session, whether it supersedes `cwd` is `Verify`), `pathMap`, `allowedRoots` (`roots.allowedCwd`), `userChoice` (a directory the user picked in the preview; for that one import it counts as an allowed root), `fallbackCwd`, `userDir` and `storeRoot` (for refusals).
+Input: `recorded` (the latest `cwd` in the transcript, a Mac path such as `/Users/example/work/app`), `relocated` (the last `relocatedCwd` value, `identity.cwdRelocated`; key observed in one orchestrator session, whether it supersedes `cwd` is `Verify`), `pathMap`, `allowedRoots` (`roots.allowedCwd`), `userChoice` (a directory the user picked in the preview; for that one import it counts as an allowed root), `fallbackCwd`, `userDir` and `storeRoot` (for refusals).
 
 Candidate order; the first that passes all checks wins:
 
@@ -116,7 +116,7 @@ Candidate order; the first that passes all checks wins:
 4. `recorded` unchanged (the same path exists on this machine: `how: "same"`).
 5. `fallbackCwd` (`how: "fallback"`).
 
-`pathMap` application: entries are `{from, to}` absolute POSIX prefixes; normalize both (collapse repeated `/`, remove trailing `/`, reject `..` or `.` segments and NUL); match `from` at a segment boundary (`/Users/a` matches `/Users/a/x`, not `/Users/ab`); the longest `from` wins; the rest of the path is appended to `to`. A recorded path that is not absolute POSIX (for example a Windows drive path) yields no candidate unless an explicit `userChoice` is given (`Verify`, not observed).
+`pathMap` application: entries are `{from, to}` absolute POSIX prefixes; normalize both (collapse repeated `/`, remove trailing `/`, reject `..` or `.` segments and NUL); match `from` at a segment boundary (`/Users/example` matches `/Users/example/x`, not `/Users/ab`); the longest `from` wins; the rest of the path is appended to `to`. A recorded path that is not absolute POSIX (for example a Windows drive path) yields no candidate unless an explicit `userChoice` is given (`Verify`, not observed).
 
 Checks for every candidate, in order, through the seam's `candidate` handle (`realpath`, `stat`; no read):
 
