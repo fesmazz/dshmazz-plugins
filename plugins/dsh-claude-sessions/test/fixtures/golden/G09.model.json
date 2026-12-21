@@ -1,0 +1,73 @@
+{
+  "schemaVersion": "1.1",
+  "source": {
+    "transcriptId": "3e774731-d33d-9224-ac36-af3d85ba1f81",
+    "storeKey": "-Users-example-work-demo-9",
+    "byteLength": 1845,
+    "mtimeMs": 0,
+    "stable": true,
+    "linesRead": 4,
+    "linesSkipped": {},
+    "clientVersions": [
+      "2.1.353"
+    ]
+  },
+  "identity": {
+    "title": null,
+    "titleSource": "none",
+    "agentName": null,
+    "mode": null,
+    "cwdRecorded": null,
+    "cwdRelocated": null,
+    "models": [
+      "neutral-model"
+    ],
+    "firstAtMs": 1767225600000,
+    "lastAtMs": 1767225600001
+  },
+  "context": {
+    "mode": "whole",
+    "summaryEntryId": null,
+    "compaction": null,
+    "spliceBasis": "inferred",
+    "preservedCount": 0,
+    "postCount": 2,
+    "interruptedTail": false,
+    "truncation": {
+      "entriesDropped": 0,
+      "bytesCut": 0,
+      "reasons": []
+    }
+  },
+  "entries": [
+    {
+      "kind": "user",
+      "id": "f9adeea0-88e0-d8fb-c899-86452daacd1f",
+      "tsMs": 1767225600000,
+      "authority": "user",
+      "blocks": [
+        {
+          "type": "text",
+          "text": "omicron-0 nu-98 omega-28 omicron-72 kappa-99 lambda-48 delta-40 zeta-15"
+        }
+      ]
+    },
+    {
+      "kind": "assistant",
+      "id": "2ce70a5f-f3cf-a300-e8b7-cfa56cbbbbf3",
+      "tsMs": 1767225600001,
+      "model": "neutral-model",
+      "blocks": [
+        {
+          "type": "text",
+          "text": "mu-6 kappa-76 eta-19 alpha-42 xi-79 eta-20 rho-54 tau-19"
+        }
+      ]
+    }
+  ],
+  "tools": [],
+  "links": [],
+  "diagnostics": {
+    "warnings": []
+  }
+}
