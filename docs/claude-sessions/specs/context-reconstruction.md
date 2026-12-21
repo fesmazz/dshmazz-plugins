@@ -332,9 +332,9 @@ Pure JavaScript; only `buildModel` touches I/O, and only through the reader's `r
 | 5 | Dropped item classes of section 3 are never entries and are counted | G09, G10, G15 | Passing |
 | 6 | Only `classifyUser` rule 5 yields `authority: "user"`; injected instructions in any other text are fenced notices | G11, G22, `test/model-contract.test.js` | Passing |
 | 7 | Tool calls and results are balanced across segment boundaries; a missing result is synthesized; an orphan result is dropped | G05, G08 | Passing |
-| 8 | The budget is respected unless the last turn alone exceeds it; whole turns are cut; truncation notes and counts are filled; the model stays valid (AC-14) | `test/budget.test.js`, G18 | Pending |
+| 8 | The budget is respected unless the last turn alone exceeds it; whole turns are cut; truncation notes and counts are filled; the model stays valid (AC-14) | `test/budget.test.js`, G18 | Passing |
 | 9 | Interrupted last turn handling matches section 7 and invents nothing | G05, G06 | Passing |
-| 10 | Title order, normalization to 80 bytes (no ESC, control or bidi), `agentName`, `identity.mode` and the `permission-mode:*` diagnostic (AC-16) | `test/title.test.js`, G19, G21 | Pending |
+| 10 | Title order, normalization to 80 bytes (no ESC, control or bidi), `agentName`, `identity.mode` and the `permission-mode:*` diagnostic (AC-16) | `test/title.test.js`, G19, G21 | Passing |
 | 11 | `fence` output cannot be closed by its content, including `</system-reminder>`, `</compacted-summary>` and fake role headers (AC-08, AC-09); assistant, tool-call and tool-result text are not fenced and never carry the user role | `test/hostile-fence.test.js` (forgery cases) | Pending |
 | 11a | Look-alike delimiters (case and spacing variants, fullwidth, zero-width and bidi characters, chat-template markers) are neutralized by NFKC folding and escaping (AC-56) | `test/fence-lookalike.test.js` | Pending |
 | 11b | The redaction pass is linear-time and size-bounded on adversarial 4 MiB inputs (AC-53) | `test/redact-limits.test.js` | Pending |
@@ -342,10 +342,10 @@ Pure JavaScript; only `buildModel` touches I/O, and only through the reader's `r
 | 13 | The generator is deterministic: the same seed gives byte-identical files | `test/fixtures-clean.test.js` (seed-equality case) | Pending |
 | 14 | Sibling tool results of parallel calls are all included and none is synthesized | G23 | Passing |
 | 15 | Lines without `turnOrigin` never become prompts and never vanish: they are kept as fenced quoted `user-unclassified` notices with the default `noticeKinds`; classes not in `import.noticeKinds` are dropped and counted | G11, G24 | Passing |
-| 16 | Secrets are masked per `redact.mode`, with counts only in diagnostics; ordinary text is untouched (AC-13) | `test/redact.test.js`, G25 | Pending |
-| 17 | Images are omitted by default; when on, type allowlist, magic bytes, dimensions and caps apply (AC-17) | `test/image.test.js`, G13 | Pending |
+| 16 | Secrets are masked per `redact.mode`, with counts only in diagnostics; ordinary text is untouched (AC-13) | `test/redact.test.js`, G25 | Passing |
+| 17 | Images are omitted by default; when on, type allowlist, magic bytes, dimensions and caps apply (AC-17) | `test/image.test.js`, G13 | Passing |
 | 18 | Decoded values are lossless and unpolluted: `-0`, `1e999`, lone surrogates, NUL, `__proto__` and `constructor` keys (AC-15) | `test/hostile-model.test.js`, G26 | Passing |
-| 19 | With `reader.readSidecars` off no sidecar is read and a pointer result keeps its in-line text with `sidecar-skipped` | G12 | Pending |
+| 19 | With `reader.readSidecars` off no sidecar is read and a pointer result keeps its in-line text with `sidecar-skipped` | G12 | Passing |
 | 20 | `hook-blocked` equals the count of `hook_blocking_error` attachments on the chain; a trailing meta notice is dropped and counted | G11, G27 | Passing |
 | 21 | The generator and the repository contain no real-looking or token-shaped data (AC-34) | `test/fixtures-clean.test.js` | Pending |
 | 22 | The observed facts (per-block assistant lines merged by `message.id`, parallel-call branching only, summary parent is an attachment, `origin`/`turnOrigin` discriminators, key names of identity lines) generalise across Claude Code versions 2.1.325 to 2.1.353, the CLI and the desktop app; no other fork type exists (`branching-seen`); the "last conversational line" leaf rule; V1 splice order; sidecar pointer format; title order sidecar versus line; the linked-status reminder prefix; budget defaults against the DSH model window | A sanitized probe on a second session of a different version and entrypoint; measurement on the chosen DSH model | Verify |

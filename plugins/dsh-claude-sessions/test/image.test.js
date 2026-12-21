@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { checkImage, ALLOWED_IMAGE_TYPES } from '../src/image-check.js'
+import { runLines } from './fixtures/golden-harness.js'
 
 // AC-17: the 5b rules — type allowlist, magic bytes, dimensions and caps. All
 // image fixtures are synthetic byte arrays built at run time.
@@ -127,4 +128,59 @@ test('the running state accumulates kept count and total bytes', () => {
   const res = checkImage({ mediaType: 'image/png', bytesBase64: png(1, 1) }, limits, { kept: 0, totalBytes: 0 })
   assert.equal(res.state.kept, 1)
   assert.equal(res.state.totalBytes, 24)
+})
+
+// ---- integration: buildModel wires the image rules (G13, 5b) ----
+
+const CWD = '/Users/example/work/demo-image'
+const VERSION = '2.1.353'
+
+let iseq = 0
+const iid = () => `n${iseq++}`
+
+const ibase = (type, uuid, parent) => ({
+  type, uuid, parentUuid: parent ?? null, isSidechain: false, isMeta: false,
+  isCompactSummary: false, timestamp: '2026-01-01T00:00:00.000Z', cwd: CWD, version: VERSION,
+})
+
+const imageBlock = (mediaType, data) => ({ type: 'image', source: { type: 'base64', media_type: mediaType, data } })
+
+async function promptWithImage(mediaType, data, opts = {}) {
+  const lines = [
+    { ...ibase('user', iid(), null), origin: { kind: 'human' }, turnOrigin: 'human', promptSource: 'sdk', message: { role: 'user', content: [{ type: 'text', text: 'see the image' }, imageBlock(mediaType, data)] } },
+  ]
+  const result = await runLines(lines, { opts })
+  assert.equal(result.ok, true, result.message)
+  return result.value.entries[0].blocks.find((b) => b.type === 'image')
+}
+
+test('images are omitted by default (keepImages false)', async () => {
+  const block = await promptWithImage('image/png', png(2, 3))
+  assert.equal(block.omitted, true)
+  assert.equal(block.bytesBase64, null)
+})
+
+test('with keepImages on, a valid PNG is kept with the sniffed type', async () => {
+  const block = await promptWithImage('image/png', png(2, 3), { keepImages: true })
+  assert.equal(block.omitted, false)
+  assert.equal(block.mediaType, 'image/png')
+  assert.ok(block.bytesBase64, 'bytes not stored')
+})
+
+test('with keepImages on, wrong magic bytes are refused and counted', async () => {
+  const block = await promptWithImage('image/png', Buffer.from('not an image').toString('base64'), { keepImages: true })
+  assert.equal(block.omitted, true)
+  const result = await runLines([
+    { ...ibase('user', iid(), null), origin: { kind: 'human' }, turnOrigin: 'human', promptSource: 'sdk', message: { role: 'user', content: [imageBlock('image/png', Buffer.from('not an image').toString('base64'))] } },
+  ], { opts: { keepImages: true } })
+  assert.ok(result.value.diagnostics.warnings.some((w) => w.code === 'image-type-mismatch'))
+})
+
+test('with keepImages on, a non-allowlisted SVG type is refused and counted', async () => {
+  const block = await promptWithImage('image/svg+xml', 'PHN2Zz4=', { keepImages: true })
+  assert.equal(block.omitted, true)
+  const result = await runLines([
+    { ...ibase('user', iid(), null), origin: { kind: 'human' }, turnOrigin: 'human', promptSource: 'sdk', message: { role: 'user', content: [imageBlock('image/svg+xml', 'PHN2Zz4=')] } },
+  ], { opts: { keepImages: true } })
+  assert.ok(result.value.diagnostics.warnings.some((w) => w.code === 'image-type-refused'))
 })

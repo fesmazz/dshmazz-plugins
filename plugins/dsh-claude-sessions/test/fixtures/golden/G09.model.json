@@ -17,7 +17,7 @@
     "titleSource": "none",
     "agentName": null,
     "mode": null,
-    "cwdRecorded": null,
+    "cwdRecorded": "/Users/example/work/demo-9",
     "cwdRelocated": null,
     "models": [
       "neutral-model"

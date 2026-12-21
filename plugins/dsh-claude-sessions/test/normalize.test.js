@@ -147,3 +147,57 @@ test('a plain line without origin and turnOrigin becomes a fenced user-unclassif
   assert.equal(result.value.entries[0].noticeKind, 'user-unclassified')
   assert.equal(result.value.entries[0].authority, 'none')
 })
+
+// ---- sidecar pointers (4 step 4; G12) ----
+
+test('with readSidecars off a pointer result keeps its in-line text and counts sidecar-skipped', async () => {
+  const u = id('1')
+  const callId = id('2')
+  const lines = [
+    userPrompt(u, null, 'run'),
+    assistantBlocks(id('3'), u, id('4'), [toolUse(callId)]),
+    toolResult(id('5'), id('3'), callId, 'see tool-results/out.txt'),
+  ]
+  const result = await runLines(lines)
+  assert.equal(result.ok, true)
+  const tr = result.value.entries.find((e) => e.kind === 'tool_result')
+  assert.equal(tr.sidecar, null)
+  assert.ok(tr.blocks.some((b) => b.type === 'text' && b.text.includes('tool-results/out.txt')), 'in-line text lost')
+  assert.equal(result.value.diagnostics.warnings.find((w) => w.code === 'sidecar-skipped')?.count, 1)
+})
+
+test('with readSidecars on the sidecar body replaces the pointer and names the sidecar', async () => {
+  const u = id('1')
+  const callId = id('2')
+  const lines = [
+    userPrompt(u, null, 'run'),
+    assistantBlocks(id('3'), u, id('4'), [toolUse(callId)]),
+    toolResult(id('5'), id('3'), callId, 'see tool-results/out.txt'),
+  ]
+  const result = await runLines(lines, {
+    sidecars: { 'tool-results/out.txt': 'SIDECAR BODY' },
+    config: { 'reader.readSidecars': true },
+    opts: { readSidecars: true },
+  })
+  assert.equal(result.ok, true)
+  const tr = result.value.entries.find((e) => e.kind === 'tool_result')
+  assert.equal(tr.sidecar, 'tool-results/out.txt')
+  assert.equal(tr.blocks[0].text, 'SIDECAR BODY')
+  assert.equal(result.value.diagnostics.warnings.find((w) => w.code === 'sidecar-skipped'), undefined)
+})
+
+test('with readSidecars on a missing sidecar keeps the pointer and counts sidecar-missing', async () => {
+  const u = id('1')
+  const callId = id('2')
+  const lines = [
+    userPrompt(u, null, 'run'),
+    assistantBlocks(id('3'), u, id('4'), [toolUse(callId)]),
+    toolResult(id('5'), id('3'), callId, 'see tool-results/missing.txt'),
+  ]
+  const result = await runLines(lines, { config: { 'reader.readSidecars': true }, opts: { readSidecars: true } })
+  assert.equal(result.ok, true)
+  const tr = result.value.entries.find((e) => e.kind === 'tool_result')
+  assert.equal(tr.sidecar, null)
+  assert.ok(tr.blocks.some((b) => b.type === 'text' && b.text.includes('tool-results/missing.txt')), 'pointer lost')
+  assert.equal(result.value.diagnostics.warnings.find((w) => w.code === 'sidecar-missing')?.count, 1)
+})

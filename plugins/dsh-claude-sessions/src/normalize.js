@@ -1,23 +1,39 @@
 /**
- * normalize.js — buildModel (C5; context-reconstruction.md sections 3, 4, 7).
+ * normalize.js — buildModel (C5; context-reconstruction.md sections 3, 4, 5, 6,
+ * 7).
  *
  * `buildModel(store, ref, tree, selection, opts)` turns the ordered picks of a
  * `selectChain` call into a validated `NormalizedSession`. It reads each picked
  * line once through the store, classifies it, drops and counts what the keep/
  * drop table excludes, merges the lines of one API assistant message by
  * `message.id`, pairs tool calls with results (synthesizing a result for a
- * missing one and dropping orphans), derives the identity/times from the picked
- * chain, and validates the result.
+ * missing one and dropping orphans), reads gated tool-result sidecars, applies
+ * the image rules through `image-check.js`, redacts every text path through
+ * `redact.js`, derives the identity from the transcript tail and the
+ * `custom-title.json` sidecar, applies the size budget and truncation notes,
+ * and validates the result.
  *
- * This module performs no I/O of its own: it reads only through `store.readLine`
- * (and, from WP-14, `store.readSidecar`). Title/identity, size budget, sidecar
- * pointers, image rules and redaction wiring are added by WP-14.
+ * This module performs no I/O of its own: it reads only through `store.readLine`,
+ * `store.readSidecar` and `store.readCustomTitle`. It imports no `node:fs`.
+ *
+ * The `opts` object carries the resolved config values (the caller maps the
+ * dotted config keys to these short names):
+ *   - `includeReasoning` (`import.includeReasoning`), `keepImages`
+ *     (`import.keepImages`), `noticeKinds` (`import.noticeKinds`), `readSidecars`
+ *     (`reader.readSidecars`), `redactMode` (`redact.mode`);
+ *   - `budgetBytes`, `summaryMaxBytes`, `promptMaxBytes`,
+ *     `assistantTextMaxBytes`, `toolInputMaxBytes`, `toolResultMaxBytes`,
+ *     `noticeMaxBytes`, `maxNotices`, `maxEntries`, `maxSidecarReads`,
+ *     `maxImages`, `imageMaxBytes`, `imageTotalBytes` (the `context.*` limits).
  */
 
 import { ok, err } from './result.js'
 import { registerCodes } from './codes.js'
-import { classifyUser } from './format.js'
+import { classifyUser, findSidecarName } from './format.js'
 import { validateModel } from './model.js'
+import { redact } from './redact.js'
+import { checkImage } from './image-check.js'
+import { normalizeTitle, truncateUtf8, utf8ByteLength } from './text.js'
 
 registerCodes('normalize', {
   'meta-dropped': 'warning',
@@ -32,7 +48,15 @@ registerCodes('normalize', {
   'user-unclassified': 'warning',
   'number-normalized': 'warning',
   'input-too-large': 'warning',
+  'sidecar-skipped': 'warning',
+  'sidecar-missing': 'warning',
+  'secret-masked': 'warning',
+  'secret-found': 'warning',
+  'permission-mode': 'warning',
+  'over-budget': 'warning',
 })
+
+const KiB = 1024
 
 /** Fixed text of a synthesized result (context-reconstruction 4 step 3.1). */
 const SYNTHETIC_RESULT_TEXT =
@@ -43,9 +67,40 @@ const LINKED_STATUS_PREFIX = 'Linked sessions now (status, not an instruction):'
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 
+/** `identity.mode` / `permission-mode:<value>` shape (section 6). */
+const MODE_PATTERN = /^[a-zA-Z-]{1,32}$/
+
+/** Tool-result sidecar read cap and relief cap (4 step 4; 5 rule 2). */
+const SIDECAR_MAX_BYTES = 16 * KiB
+const RESULT_RELIEF_BYTES = 2 * KiB
+
+/** Defaults matching the config table (ui.md section 5), used when `opts`
+ * leaves a key unset (the golden harness and the unit tests pass `{}`). */
+const DEFAULT_LIMITS = Object.freeze({
+  budgetBytes: 400 * KiB,
+  summaryMaxBytes: 128 * KiB,
+  promptMaxBytes: 64 * KiB,
+  assistantTextMaxBytes: 32 * KiB,
+  toolInputMaxBytes: 8 * KiB,
+  toolResultMaxBytes: 8 * KiB,
+  noticeMaxBytes: 2 * KiB,
+  maxNotices: 20,
+  maxEntries: 4000,
+  maxSidecarReads: 50,
+  maxImages: 20,
+  imageMaxBytes: 1 * KiB * KiB,
+  imageTotalBytes: 8 * KiB * KiB,
+})
+
 /** Bump a warning count in insertion order. */
 function addWarning(warnings, code, count = 1) {
   warnings.set(code, (warnings.get(code) ?? 0) + count)
+}
+
+/** Read an option with a default (opts may be null/undefined). */
+function pickOpt(opts, key, fallback) {
+  const v = opts !== null && typeof opts === 'object' ? opts[key] : undefined
+  return v === undefined || v === null ? fallback : v
 }
 
 /**
@@ -83,25 +138,58 @@ export function sanitizeText(text) {
   return out
 }
 
+/** Keep the last `maxBytes` UTF-8 bytes on a code-point boundary (5 rule 1). */
+function tailUtf8(text, maxBytes) {
+  if (typeof text !== 'string' || maxBytes <= 0) return ''
+  if (utf8ByteLength(text) <= maxBytes) return text
+  const chars = [...text]
+  const tail = []
+  let used = 0
+  for (let i = chars.length - 1; i >= 0; i--) {
+    const bytes = utf8ByteLength(chars[i])
+    if (used + bytes > maxBytes) break
+    tail.push(chars[i])
+    used += bytes
+  }
+  return tail.reverse().join('')
+}
+
+/**
+ * Redact one string and fold the counts into the warnings map as
+ * `secret-masked:<class>` (`mask`) or `secret-found:<class>` (`warn`). The
+ * matched text is never returned (5a, INV-7).
+ */
+function redactString(text, mode, keyName, warnings) {
+  const { text: out, counts } = redact(text, mode, { keyName })
+  const prefix = mode === 'warn' ? 'secret-found:' : 'secret-masked:'
+  for (const [cls, count] of counts) addWarning(warnings, prefix + cls, count)
+  return out
+}
+
 /**
  * Rebuild a `tool_use` input as fresh plain objects (4 step 5 / AC-15):
  * `-0` becomes `0`, a non-finite number becomes null and is counted
  * `number-normalized`, and the keys `__proto__`, `constructor` and `prototype`
  * are skipped (an escaped spelling in the raw JSON decodes to the same key and
  * is caught too). Depth is capped at 64 and the walk at 10,000 nodes; beyond
- * that the input becomes `{}` and `input-too-large` is counted.
+ * that the input becomes `{}` and `input-too-large` is counted. When
+ * `redactMode` is given, every string value is redacted with its object key as
+ * the `key-name` context (5a).
  */
-export function sanitizeInput(input, warnings) {
+export function sanitizeInput(input, warnings, redactMode) {
   let nodes = 0
   let tooLarge = false
-  const walk = (value, depth) => {
+  const walk = (value, depth, keyName) => {
     if (tooLarge) return undefined
     nodes++
     if (nodes > 10000 || depth > 64) {
       tooLarge = true
       return undefined
     }
-    if (typeof value === 'string') return sanitizeText(value)
+    if (typeof value === 'string') {
+      const clean = sanitizeText(value)
+      return redactMode === undefined ? clean : redactString(clean, redactMode, keyName, warnings)
+    }
     if (typeof value === 'number') {
       if (Object.is(value, -0)) return 0
       if (!Number.isFinite(value)) {
@@ -114,23 +202,23 @@ export function sanitizeInput(input, warnings) {
     if (Array.isArray(value)) {
       const out = []
       for (const item of value) {
-        const v = walk(item, depth + 1)
+        const v = walk(item, depth + 1, undefined)
         if (v !== undefined) out.push(v)
       }
       return out
     }
     if (typeof value === 'object') {
       const out = {}
-      for (const key of Object.keys(value)) {
-        if (FORBIDDEN_KEYS.has(key)) continue
-        const v = walk(value[key], depth + 1)
-        if (v !== undefined) out[key] = v
+      for (const k of Object.keys(value)) {
+        if (FORBIDDEN_KEYS.has(k)) continue
+        const v = walk(value[k], depth + 1, k)
+        if (v !== undefined) out[k] = v
       }
       return out
     }
     return value
   }
-  const result = walk(input, 0)
+  const result = walk(input, 0, undefined)
   if (tooLarge) {
     addWarning(warnings, 'input-too-large')
     return {}
@@ -166,43 +254,59 @@ function lineText(line) {
   return ''
 }
 
-/** An omitted image block (default `import.keepImages` false; WP-14 wires 5b). */
-function imageBlock(block) {
+/**
+ * One image block (5b): omitted by default (`import.keepImages` false). When
+ * kept, the block passes `checkImage` (type allowlist, magic bytes, dimensions
+ * and caps) and the running counters advance; a refusal is counted by its code
+ * and the image is omitted.
+ */
+function imageBlock(block, ctx) {
   const source = block !== null && typeof block === 'object' && block.source !== null && typeof block.source === 'object' ? block.source : {}
-  return { type: 'image', mediaType: typeof source.media_type === 'string' ? source.media_type : null, bytesBase64: null, omitted: true }
+  const mediaType = typeof source.media_type === 'string' ? source.media_type : null
+  const bytesBase64 = typeof source.data === 'string' ? source.data : ''
+  if (!ctx.keepImages) {
+    return { type: 'image', mediaType, bytesBase64: null, omitted: true }
+  }
+  const checked = checkImage({ mediaType, bytesBase64 }, ctx.imageLimits, ctx.imageState)
+  if (!checked.ok) {
+    addWarning(ctx.warnings, checked.code)
+    return { type: 'image', mediaType, bytesBase64: null, omitted: true }
+  }
+  ctx.imageState = checked.state
+  return { type: 'image', mediaType: checked.value.mediaType, bytesBase64: checked.value.bytesBase64, omitted: false }
 }
 
 /** Text and image blocks of a human prompt. */
-function promptBlocks(content) {
+function promptBlocks(content, ctx) {
   const blocks = []
   if (content.form === 'string') {
-    blocks.push({ type: 'text', text: sanitizeText(content.text) })
+    blocks.push({ type: 'text', text: redactString(sanitizeText(content.text), ctx.redactMode, undefined, ctx.warnings) })
   } else {
     for (const b of content.blocks) {
-      if (b.type === 'text') blocks.push({ type: 'text', text: sanitizeText(b.text) })
-      else if (b.type === 'image') blocks.push(imageBlock(b))
+      if (b.type === 'text') blocks.push({ type: 'text', text: redactString(sanitizeText(b.text), ctx.redactMode, undefined, ctx.warnings) })
+      else if (b.type === 'image') blocks.push(imageBlock(b, ctx))
     }
   }
   return blocks
 }
 
 /** Text, tool_use and (optionally) reasoning blocks of an assistant line. */
-function assistantBlocks(content, includeReasoning, warnings) {
+function assistantBlocks(content, ctx) {
   if (content.form === 'string') {
-    return [{ type: 'text', text: sanitizeText(content.text) }]
+    return [{ type: 'text', text: redactString(sanitizeText(content.text), ctx.redactMode, undefined, ctx.warnings) }]
   }
   const blocks = []
   for (const b of content.blocks) {
     if (b.type === 'text') {
-      blocks.push({ type: 'text', text: sanitizeText(b.text) })
+      blocks.push({ type: 'text', text: redactString(sanitizeText(b.text), ctx.redactMode, undefined, ctx.warnings) })
     } else if (b.type === 'tool_use') {
-      blocks.push({ type: 'tool_use', callId: b.id, name: b.name, input: sanitizeInput(b.input, warnings) })
+      blocks.push({ type: 'tool_use', callId: b.id, name: b.name, input: sanitizeInput(b.input, ctx.warnings, ctx.redactMode) })
     } else if (b.type === 'thinking') {
-      if (includeReasoning) {
+      if (ctx.includeReasoning) {
         const text = typeof b.thinking === 'string' ? b.thinking : typeof b.text === 'string' ? b.text : ''
-        blocks.push({ type: 'reasoning', text: sanitizeText(text) })
+        blocks.push({ type: 'reasoning', text: redactString(sanitizeText(text), ctx.redactMode, undefined, ctx.warnings) })
       } else {
-        addWarning(warnings, 'thinking-dropped')
+        addWarning(ctx.warnings, 'thinking-dropped')
       }
     }
   }
@@ -211,12 +315,12 @@ function assistantBlocks(content, includeReasoning, warnings) {
 
 /** Text and image parts of a tool-result (tool_reference/document wait for
  * `result-parts.js`, WP-21). */
-function toolResultParts(content) {
-  if (content.form === 'string') return [{ type: 'text', text: sanitizeText(content.text) }]
+function toolResultParts(content, ctx) {
+  if (content.form === 'string') return [{ type: 'text', text: redactString(sanitizeText(content.text), ctx.redactMode, undefined, ctx.warnings) }]
   const parts = []
   for (const b of content.blocks) {
-    if (b.type === 'text') parts.push({ type: 'text', text: sanitizeText(b.text) })
-    else if (b.type === 'image') parts.push(imageBlock(b))
+    if (b.type === 'text') parts.push({ type: 'text', text: redactString(sanitizeText(b.text), ctx.redactMode, undefined, ctx.warnings) })
+    else if (b.type === 'image') parts.push(imageBlock(b, ctx))
   }
   return parts
 }
@@ -233,6 +337,42 @@ function syntheticResult(callId, tsMs, segment) {
     isError: true, synthetic: true,
     blocks: [{ type: 'text', text: SYNTHETIC_RESULT_TEXT }],
     truncated: null, sidecar: null,
+  }
+}
+
+/**
+ * Build one tool-result entry, reading its sidecar when the text is a
+ * `tool-results/<name>.txt` pointer and `reader.readSidecars` is on (4 step 4;
+ * G12). Off (default): the in-line text is kept and `sidecar-skipped` counted.
+ */
+async function toolResultEntry(store, ref, node, segment, tsMs, callId, isError, content, ctx) {
+  let blocks = toolResultParts(content, ctx)
+  const text = blocks.filter((b) => b.type === 'text').map((b) => b.text).join('')
+  const name = findSidecarName(text.trim())
+  let truncated = null
+  let sidecar = null
+
+  if (name !== null) {
+    if (!ctx.readSidecars || ctx.sidecarReads >= ctx.maxSidecarReads) {
+      addWarning(ctx.warnings, 'sidecar-skipped')
+    } else {
+      ctx.sidecarReads++
+      const read = await store.readSidecar(ref, name, { maxBytes: SIDECAR_MAX_BYTES })
+      if (!read.ok) {
+        addWarning(ctx.warnings, 'sidecar-missing')
+      } else {
+        sidecar = `tool-results/${name}`
+        blocks = [{ type: 'text', text: redactString(sanitizeText(read.value.text), ctx.redactMode, undefined, ctx.warnings) }]
+        // The seam reports only that the sidecar exceeded the cap, not its
+        // byte size; originalBytes records the capped length as the bound.
+        truncated = read.value.truncated ? { originalBytes: utf8ByteLength(read.value.text) } : null
+      }
+    }
+  }
+
+  return {
+    kind: 'tool_result', segment, id: node.uuid, tsMs, callId,
+    isError, synthetic: false, blocks, truncated, sidecar,
   }
 }
 
@@ -291,23 +431,276 @@ function pairCalls(entries, state) {
   return out
 }
 
+// ---- size budget and truncation (section 5) ----
+
+/** Bytes of one entry's text, UTF-8 (the `context.budgetBytes` denominator). */
+function entryBytes(e) {
+  if (e.kind === 'summary' || e.kind === 'notice') return utf8ByteLength(typeof e.text === 'string' ? e.text : '')
+  let total = 0
+  for (const b of e.blocks ?? []) {
+    if (b.type === 'text' || b.type === 'reasoning') total += utf8ByteLength(typeof b.text === 'string' ? b.text : '')
+    else if (b.type === 'tool_use') total += utf8ByteLength(JSON.stringify(b.input ?? {}))
+  }
+  return total
+}
+
+function totalEntryBytes(entries) {
+  let total = 0
+  for (const e of entries) total += entryBytes(e)
+  return total
+}
+
+/** Cut one text to the first 75% + last 25% of `cap` with an omission note
+ * (5 rule 1); accumulates `bytesCut`. The caller records the reason. */
+function cutText(text, cap, truncation) {
+  if (utf8ByteLength(text) <= cap) return text
+  const first = Math.floor(cap * 0.75)
+  const last = cap - first
+  const head = truncateUtf8(text, first)
+  const tail = tailUtf8(text, last)
+  const omitted = utf8ByteLength(text) - utf8ByteLength(head) - utf8ByteLength(tail)
+  truncation.bytesCut += omitted
+  return `${head}\n[${omitted} bytes omitted by the import]\n${tail}`
+}
+
+/** Cut one text to a cap with a reason, or return it unchanged. */
+function capTextBlock(text, cap, truncation, reason) {
+  if (utf8ByteLength(text) <= cap) return text
+  truncation.reasons.add(reason)
+  return cutText(text, cap, truncation)
+}
+
+/** Shorten every string over `maxStrBytes` in a tool input (5 rule 1). */
+function shortenStrings(value, maxStrBytes, truncation, reason) {
+  if (typeof value === 'string') return capTextBlock(value, maxStrBytes, truncation, reason)
+  if (Array.isArray(value)) return value.map((v) => shortenStrings(v, maxStrBytes, truncation, reason))
+  if (value !== null && typeof value === 'object') {
+    const out = {}
+    for (const k of Object.keys(value)) out[k] = shortenStrings(value[k], maxStrBytes, truncation, reason)
+    return out
+  }
+  return value
+}
+
+/** Per-block caps for one entry (5 rule 1, always applied). */
+function capEntryBlocks(entry, limits, truncation) {
+  if (entry.kind === 'summary') {
+    entry.text = capTextBlock(typeof entry.text === 'string' ? entry.text : '', limits.summaryMaxBytes, truncation, 'block-cap')
+  } else if (entry.kind === 'notice') {
+    const cap = entry.noticeKind === 'user-unclassified' ? limits.promptMaxBytes : limits.noticeMaxBytes
+    entry.text = capTextBlock(typeof entry.text === 'string' ? entry.text : '', cap, truncation, 'block-cap')
+  } else {
+    for (const b of entry.blocks ?? []) {
+      if (b.type === 'text') {
+        const cap = entry.kind === 'assistant' ? limits.assistantTextMaxBytes
+          : entry.kind === 'user' ? limits.promptMaxBytes
+          : limits.toolResultMaxBytes
+        b.text = capTextBlock(typeof b.text === 'string' ? b.text : '', cap, truncation, 'block-cap')
+      } else if (b.type === 'reasoning') {
+        b.text = capTextBlock(typeof b.text === 'string' ? b.text : '', limits.assistantTextMaxBytes, truncation, 'block-cap')
+      } else if (b.type === 'tool_use' && utf8ByteLength(JSON.stringify(b.input ?? {})) > limits.toolInputMaxBytes) {
+        b.input = shortenStrings(b.input, 512, truncation, 'block-cap')
+      }
+    }
+  }
+}
+
+/** The index of the start of each turn (a `user` entry). */
+function turnStarts(entries) {
+  const starts = []
+  for (let i = 0; i < entries.length; i++) {
+    if (entries[i].kind === 'user') starts.push(i)
+  }
+  return starts
+}
+
+/**
+ * Drop whole turns from the oldest end while over budget or over the entry cap
+ * (5 rule 3): preserved turns first, then post (both are the oldest-first
+ * order of the list), never the summary and never the last turn. Fills
+ * `entriesDropped` and the `turn-drop` / `max-entries` reasons.
+ */
+function dropTurns(entries, limits, truncation) {
+  for (;;) {
+    const overBudget = totalEntryBytes(entries) > limits.budgetBytes
+    const overEntries = entries.length > limits.maxEntries
+    if (!overBudget && !overEntries) break
+    const starts = turnStarts(entries)
+    if (starts.length <= 1) break // only the last turn remains; never dropped
+    const dropped = entries.splice(starts[0], starts[1] - starts[0])
+    truncation.entriesDropped += dropped.length
+    if (overBudget) truncation.reasons.add('turn-drop')
+    if (overEntries) truncation.reasons.add('max-entries')
+  }
+}
+
+/** Byte total of the newest turn (the last `user` entry to the end). */
+function lastTurnBytes(entries) {
+  const starts = turnStarts(entries)
+  if (starts.length === 0) return 0
+  let total = 0
+  for (let i = starts[starts.length - 1]; i < entries.length; i++) total += entryBytes(entries[i])
+  return total
+}
+
+/** Last resort (5 rule 4): cut the last turn's blocks to half caps and flag
+ * `over-budget` if the last turn alone still exceeds the budget. */
+function cutLastTurn(entries, limits, truncation, warnings) {
+  const starts = turnStarts(entries)
+  if (starts.length === 0) return
+  const half = {
+    ...limits,
+    summaryMaxBytes: Math.floor(limits.summaryMaxBytes / 2),
+    promptMaxBytes: Math.floor(limits.promptMaxBytes / 2),
+    assistantTextMaxBytes: Math.floor(limits.assistantTextMaxBytes / 2),
+    toolResultMaxBytes: Math.floor(limits.toolResultMaxBytes / 2),
+    noticeMaxBytes: Math.floor(limits.noticeMaxBytes / 2),
+  }
+  for (let i = starts[starts.length - 1]; i < entries.length; i++) capEntryBlocks(entries[i], half, truncation)
+  if (lastTurnBytes(entries) > limits.budgetBytes) addWarning(warnings, 'over-budget')
+}
+
+/**
+ * Apply the size budget (section 5): per-block caps, the notice-count cap, tool
+ * results to 2 KiB, whole-turn drops, the `maxEntries` cap and the last resort.
+ * Mutates `entries` and fills `truncation`.
+ */
+function applyBudget(entries, limits, warnings, truncation) {
+  // 1. Per-block caps (always).
+  for (const e of entries) capEntryBlocks(e, limits, truncation)
+
+  // Notice-count cap (3): at most `maxNotices` non-user-unclassified notices.
+  let nonUnclassNotices = 0
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const e = entries[i]
+    if (e.kind === 'notice' && e.noticeKind !== 'user-unclassified') {
+      nonUnclassNotices++
+      if (nonUnclassNotices > limits.maxNotices) {
+        addWarning(warnings, `notice-dropped:${e.noticeKind}`)
+        entries.splice(i, 1)
+      }
+    }
+  }
+
+  // 2. Tool results to 2 KiB, oldest first, until within budget.
+  if (totalEntryBytes(entries) > limits.budgetBytes) {
+    for (const e of entries) {
+      if (totalEntryBytes(entries) <= limits.budgetBytes) break
+      if (e.kind !== 'tool_result') continue
+      for (const b of e.blocks ?? []) {
+        if (b.type !== 'text') continue
+        b.text = capTextBlock(b.text, RESULT_RELIEF_BYTES, truncation, 'result-cap')
+        if (totalEntryBytes(entries) <= limits.budgetBytes) break
+      }
+    }
+  }
+
+  // 3. Drop oldest whole turns (budget and entry-count relief).
+  dropTurns(entries, limits, truncation)
+
+  // A notice after the summary records the dropped entries.
+  if (truncation.entriesDropped > 0) {
+    const at = entries.length > 0 && entries[0].kind === 'summary' ? 1 : 0
+    entries.splice(at, 0, {
+      kind: 'notice', id: 'truncation-notice', tsMs: null, authority: 'none',
+      noticeKind: 'other',
+      text: `${truncation.entriesDropped} earlier entries from this conversation are not included; the full history exists in the source transcript`,
+    })
+  }
+
+  // 4. Last resort: the last turn alone still exceeds the budget.
+  if (lastTurnBytes(entries) > limits.budgetBytes) cutLastTurn(entries, limits, truncation, warnings)
+}
+
+/** Derive the identity (section 6): title order, agent name, mode, cwd. */
+async function deriveIdentity(store, ref, tree, warnings) {
+  const latest = tree.latest ?? {}
+  const sidecar = await store.readCustomTitle(ref)
+  const sidecarTitle = sidecar.ok ? sidecar.value : null
+
+  const titleCandidates = [
+    [sidecarTitle, 'custom-title'],
+    [latest.customTitle?.value, 'custom-title'],
+    [latest.agentName?.value, 'agent-name'],
+    [latest.lastPrompt?.value, 'last-prompt'],
+  ]
+  let title = null
+  let titleSource = 'none'
+  for (const [value, source] of titleCandidates) {
+    const normalized = normalizeTitle(value)
+    if (normalized !== null) {
+      title = normalized
+      titleSource = source
+      break
+    }
+  }
+
+  const agentName = normalizeTitle(latest.agentName?.value)
+
+  const modeRaw = latest.mode?.value
+  const mode = typeof modeRaw === 'string' && MODE_PATTERN.test(modeRaw) ? modeRaw : null
+
+  const permissionRaw = latest.permissionMode?.value
+  if (typeof permissionRaw === 'string' && MODE_PATTERN.test(permissionRaw)) {
+    addWarning(warnings, `permission-mode:${permissionRaw}`)
+  }
+
+  return {
+    title, titleSource, agentName, mode,
+    cwdRecorded: typeof latest.cwd?.value === 'string' ? latest.cwd.value : null,
+    cwdRelocated: typeof latest.relocatedCwd?.value === 'string' ? latest.relocatedCwd.value : null,
+  }
+}
+
 /**
  * Turn a `ChainSelection` into a validated `NormalizedSession`.
- * @param {object} store - a `Store` (readLine, readSidecar).
+ * @param {object} store - a `Store` (readLine, readSidecar, readCustomTitle).
  * @param {{folderKey: string, transcriptId: string}} ref
  * @param {object} tree - the scanned `TreeIndex`.
  * @param {{plan: object, picks: object[], warnings: object[]}} selection
- * @param {object} [opts] - `noticeKinds`, `includeReasoning`, `keepImages` (and,
- *   from WP-14, the `context.*` limits, `redact.mode`, `readSidecars`).
+ * @param {object} [opts] - resolved config values (see the module header).
  * @returns {Promise<{ok: true, value: object} | {ok: false, code: string, message: string}>}
  */
 export async function buildModel(store, ref, tree, selection, opts = {}) {
-  const noticeKinds = Array.isArray(opts.noticeKinds) ? opts.noticeKinds : ['peer-message', 'user-unclassified']
+  const noticeKinds = Array.isArray(pickOpt(opts, 'noticeKinds', ['peer-message', 'user-unclassified']))
+    ? pickOpt(opts, 'noticeKinds', ['peer-message', 'user-unclassified'])
+    : ['peer-message', 'user-unclassified']
   const noticeKindsSet = new Set(noticeKinds)
-  const includeReasoning = opts.includeReasoning === true
+  const includeReasoning = pickOpt(opts, 'includeReasoning', false) === true
+  const keepImages = pickOpt(opts, 'keepImages', false) === true
+  const readSidecars = pickOpt(opts, 'readSidecars', false) === true
+  const redactMode = pickOpt(opts, 'redactMode', 'mask') === 'warn' ? 'warn' : 'mask'
+
+  const limits = {
+    budgetBytes: pickOpt(opts, 'budgetBytes', DEFAULT_LIMITS.budgetBytes),
+    summaryMaxBytes: pickOpt(opts, 'summaryMaxBytes', DEFAULT_LIMITS.summaryMaxBytes),
+    promptMaxBytes: pickOpt(opts, 'promptMaxBytes', DEFAULT_LIMITS.promptMaxBytes),
+    assistantTextMaxBytes: pickOpt(opts, 'assistantTextMaxBytes', DEFAULT_LIMITS.assistantTextMaxBytes),
+    toolInputMaxBytes: pickOpt(opts, 'toolInputMaxBytes', DEFAULT_LIMITS.toolInputMaxBytes),
+    toolResultMaxBytes: pickOpt(opts, 'toolResultMaxBytes', DEFAULT_LIMITS.toolResultMaxBytes),
+    noticeMaxBytes: pickOpt(opts, 'noticeMaxBytes', DEFAULT_LIMITS.noticeMaxBytes),
+    maxNotices: pickOpt(opts, 'maxNotices', DEFAULT_LIMITS.maxNotices),
+    maxEntries: pickOpt(opts, 'maxEntries', DEFAULT_LIMITS.maxEntries),
+    maxSidecarReads: pickOpt(opts, 'maxSidecarReads', DEFAULT_LIMITS.maxSidecarReads),
+    maxImages: pickOpt(opts, 'maxImages', DEFAULT_LIMITS.maxImages),
+    imageMaxBytes: pickOpt(opts, 'imageMaxBytes', DEFAULT_LIMITS.imageMaxBytes),
+    imageTotalBytes: pickOpt(opts, 'imageTotalBytes', DEFAULT_LIMITS.imageTotalBytes),
+  }
 
   const warnings = new Map()
   for (const w of selection.warnings ?? []) addWarning(warnings, w.code, w.count)
+
+  const ctx = {
+    redactMode,
+    warnings,
+    includeReasoning,
+    keepImages,
+    imageLimits: { imageMaxBytes: limits.imageMaxBytes, maxImages: limits.maxImages, imageTotalBytes: limits.imageTotalBytes },
+    imageState: { kept: 0, totalBytes: 0 },
+    readSidecars,
+    maxSidecarReads: limits.maxSidecarReads,
+    sidecarReads: 0,
+  }
 
   const entries = []
   const models = new Set()
@@ -345,7 +738,7 @@ export async function buildModel(store, ref, tree, selection, opts = {}) {
       entries.push({
         kind: 'assistant', segment, id: messageId ?? node.uuid, tsMs,
         apiMessageId: messageId, apiBlockIndex, model: typeof message.model === 'string' ? message.model : null,
-        blocks: assistantBlocks(content, includeReasoning, warnings),
+        blocks: assistantBlocks(content, ctx),
       })
       continue
     }
@@ -368,18 +761,14 @@ export async function buildModel(store, ref, tree, selection, opts = {}) {
     const content = contentOf(line !== null && typeof line === 'object' && line.message !== null && typeof line.message === 'object' ? line.message.content : undefined)
 
     if (klass.class === 'summary') {
-      entries.push({ kind: 'summary', segment, id: node.uuid, tsMs, text: sanitizeText(lineText(line)) })
+      entries.push({ kind: 'summary', segment, id: node.uuid, tsMs, text: redactString(sanitizeText(lineText(line)), redactMode, undefined, warnings) })
     } else if (klass.class === 'tool_result') {
       const trBlock = content.blocks.find((b) => b.type === 'tool_result')
       const callId = trBlock !== undefined && typeof trBlock.tool_use_id === 'string' ? trBlock.tool_use_id : (klass.callId ?? null)
       const parts = trBlock !== undefined ? contentOf(trBlock.content) : contentOf(undefined)
-      entries.push({
-        kind: 'tool_result', segment, id: node.uuid, tsMs, callId,
-        isError: trBlock !== undefined && trBlock.is_error === true, synthetic: false,
-        blocks: toolResultParts(parts), truncated: null, sidecar: null,
-      })
+      entries.push(await toolResultEntry(store, ref, node, segment, tsMs, callId, trBlock !== undefined && trBlock.is_error === true, parts, ctx))
     } else if (klass.class === 'prompt') {
-      entries.push({ kind: 'user', segment, id: node.uuid, tsMs, authority: 'user', blocks: promptBlocks(content) })
+      entries.push({ kind: 'user', segment, id: node.uuid, tsMs, authority: 'user', blocks: promptBlocks(content, ctx) })
     } else if (klass.class === 'meta') {
       addWarning(warnings, 'meta-dropped')
     } else if (klass.class === 'sidechain') {
@@ -392,7 +781,7 @@ export async function buildModel(store, ref, tree, selection, opts = {}) {
         addWarning(warnings, `notice-dropped:${noticeKind}`)
         continue
       }
-      const text = sanitizeText(lineText(line))
+      const text = redactString(sanitizeText(lineText(line)), redactMode, undefined, warnings)
       if (noticeKind === 'user-unclassified') addWarning(warnings, 'user-unclassified')
       entries.push({
         kind: 'notice', segment, id: node.uuid, tsMs, authority: 'none', noticeKind, text,
@@ -456,6 +845,14 @@ export async function buildModel(store, ref, tree, selection, opts = {}) {
   // An interrupted last turn: (b) the last entry is a human prompt.
   if (paired.length > 0 && paired[paired.length - 1].kind === 'user') state.interruptedTail = true
 
+  // Size budget and truncation notes (section 5).
+  const truncation = { entriesDropped: 0, bytesCut: 0, reasons: new Set() }
+  applyBudget(paired, limits, warnings, truncation)
+  truncation.reasons = [...truncation.reasons]
+
+  // Identity from the transcript tail and the title sidecar (section 6).
+  const identity = await deriveIdentity(store, ref, tree, warnings)
+
   // Tool census over the active context.
   const toolCounts = new Map()
   for (const e of paired) {
@@ -487,12 +884,12 @@ export async function buildModel(store, ref, tree, selection, opts = {}) {
       clientVersions: [...versions].sort(),
     },
     identity: {
-      title: null,
-      titleSource: 'none',
-      agentName: null,
-      mode: null,
-      cwdRecorded: null,
-      cwdRelocated: null,
+      title: identity.title,
+      titleSource: identity.titleSource,
+      agentName: identity.agentName,
+      mode: identity.mode,
+      cwdRecorded: identity.cwdRecorded,
+      cwdRelocated: identity.cwdRelocated,
       models: [...models].sort(),
       firstAtMs,
       lastAtMs,
@@ -505,7 +902,7 @@ export async function buildModel(store, ref, tree, selection, opts = {}) {
       preservedCount,
       postCount,
       interruptedTail: state.interruptedTail,
-      truncation: { entriesDropped: 0, bytesCut: 0, reasons: [] },
+      truncation,
     },
     entries: paired,
     tools,

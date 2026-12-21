@@ -23,10 +23,12 @@ import { normalizeConfig } from '../../src/config.js'
 import { selectChain } from '../../src/context.js'
 import { buildModel } from '../../src/normalize.js'
 
-/** The scenarios WP-13 owns golden models for (WP-14 extends this list). */
+/** The scenarios WP-13 owns golden models for; WP-14 adds the budget, title,
+ * sidecar, image and redaction scenarios. */
 export const GOLDEN_SCENARIOS = [
   'G01', 'G02', 'G03', 'G04', 'G05', 'G06', 'G07', 'G08', 'G09', 'G10', 'G11',
-  'G15', 'G16', 'G17', 'G22', 'G23', 'G24', 'G26', 'G27',
+  'G12', 'G13', 'G14', 'G15', 'G16', 'G17', 'G18', 'G19', 'G20', 'G21', 'G22',
+  'G23', 'G24', 'G25', 'G26', 'G27',
 ]
 
 export const GOLDEN_DIR = join(dirname(fileURLToPath(import.meta.url)), 'golden')
@@ -36,13 +38,13 @@ export const GOLDEN_DIR = join(dirname(fileURLToPath(import.meta.url)), 'golden'
  * default `import.noticeKinds`. `mtimeMs` is normalized to 0 for determinism.
  * @returns {Promise<object>}
  */
-export async function buildModelForScenario(scenario, { seed = 1, opts = {} } = {}) {
+export async function buildModelForScenario(scenario, { seed = 1, opts = {}, config = {} } = {}) {
   const out = mkdtempSync(join(tmpdir(), 'claude-golden-'))
   try {
     const g = generate({ scenario, seed, outDir: out })
-    const seam = createSeam({ store: out, userClaude: join(out, '..', 'uc') })
-    const { config } = normalizeConfig({})
-    const store = createStore({ seam, config })
+    const seam = createSeam({ store: out, userClaude: join(out, '..', 'uc'), toolResults: normalizeConfig(config).config['reader.readSidecars'] === true })
+    const normalized = normalizeConfig(config).config
+    const store = createStore({ seam, config: normalized })
     const ref = { folderKey: g.folderKey, transcriptId: g.transcriptId }
     const scan = await store.scan(ref, {})
     if (!scan.ok) throw new Error(`${scenario}: scan failed: ${scan.code}`)
@@ -80,18 +82,26 @@ export async function updateGoldens() {
  * Run the pipeline over hand-written transcript lines (for unit tests). Writes
  * the lines to a temp store, scans, selects and normalizes, then cleans up.
  * @param {object[]} lines - transcript line objects (JSONL rows).
- * @param {{transcriptId?: string, opts?: object}} [opts]
+ * @param {{transcriptId?: string, opts?: object, config?: object, sidecars?: object}} [opts]
+ *   `sidecars` maps a store-relative name (e.g. `tool-results/out.txt`) to file
+ *   content; `config` overrides the normalized plugin config (e.g. the
+ *   `reader.readSidecars` flag).
  * @returns {Promise<object>} a `Result<NormalizedSession>`.
  */
-export async function runLines(lines, { transcriptId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', opts = {} } = {}) {
+export async function runLines(lines, { transcriptId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', opts = {}, config = {}, sidecars = {} } = {}) {
   const out = mkdtempSync(join(tmpdir(), 'claude-lines-'))
   try {
     const folderKey = 'demo'
     mkdirSync(join(out, folderKey), { recursive: true })
     writeFileSync(join(out, folderKey, `${transcriptId}.jsonl`), `${lines.map((l) => JSON.stringify(l)).join('\n')}\n`, 'utf8')
-    const seam = createSeam({ store: out, userClaude: join(out, '..', 'uc') })
-    const { config } = normalizeConfig({})
-    const store = createStore({ seam, config })
+    for (const [sub, content] of Object.entries(sidecars)) {
+      const abs = join(out, folderKey, transcriptId, sub)
+      mkdirSync(dirname(abs), { recursive: true })
+      writeFileSync(abs, content, 'utf8')
+    }
+    const seam = createSeam({ store: out, userClaude: join(out, '..', 'uc'), toolResults: normalizeConfig(config).config['reader.readSidecars'] === true })
+    const normalized = normalizeConfig(config).config
+    const store = createStore({ seam, config: normalized })
     const ref = { folderKey, transcriptId }
     const scan = await store.scan(ref, {})
     if (!scan.ok) return scan
