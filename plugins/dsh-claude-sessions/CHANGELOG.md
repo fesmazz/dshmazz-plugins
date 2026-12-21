@@ -16,3 +16,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Configuration normalization (`config.js`): `normalizeConfig` and `CONFIG_KEYS` for the union table of `ui.md` section 5, with defaults, validation, removed-key and ledger-path confinement warnings, and the `check-config-table.js` gate that keeps code, fixture and table in step.
 - Secret-shape redaction (`redact.js`) and image checks (`image-check.js`).
 - Wave W1 traceability: a requirement-to-test gate that checks every test file named in the threat model's AC/INV rows sits in exactly one spec acceptance table, with a `--files` mode for later waves.
+- Rooted read seam (`store-fs.js`): the single `node:fs` import under `src/`, read-only and rooted with `store`, `userClaude`, project and `candidate` handles, symlink/FIFO/device/hard-link and world-writable refusal.
+- Active chain selection (`context.js`): `selectChain` over a scanned node table, with the V1 inferred splice order, cycle and step guards.
+- Store listing and streaming reader (`store.js`, `reader.js`): head/tail-probe listing, `resolve` (`ambiguous-id`), `stat`, gated sidecar reads, a bounded streaming scan into a node table with resume, `readLine`, `probeHeads` (LS-V8 head fingerprint) and the bounded `relatedIndex` reverse index.
