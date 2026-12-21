@@ -76,3 +76,10 @@ test('every pattern forward bound is finite and at most 16 KiB (no unbounded qua
     assert.ok(bound <= 16 * 1024, `unbounded forward scan for ${cls}: ${bound}`)
   }
 })
+
+test('an exhausted time budget fails closed before scanning (L4)', () => {
+  let t = 0
+  const r = redact('Bearer ' + 'a'.repeat(2000), 'mask', { timeBudgetMs: 0, now: () => ++t })
+  assert.ok(r.counts.has('time-budget'))
+  assert.ok(r.text.includes('[redacted:time-budget]'))
+})

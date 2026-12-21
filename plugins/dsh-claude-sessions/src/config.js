@@ -181,6 +181,17 @@ function isAbsolutePosix(value) {
   return typeof value === 'string' && value.startsWith('/') && !value.includes('\0')
 }
 
+/** Collapse `//`, `/./` and `/../` in an absolute POSIX path (pure, no fs). */
+function normalizeAbsolutePosix(value) {
+  const out = []
+  for (const seg of value.split('/')) {
+    if (seg === '' || seg === '.') continue
+    if (seg === '..') { if (out.length) out.pop(); continue }
+    out.push(seg)
+  }
+  return '/' + out.join('/')
+}
+
 /** Replace a leading `<home>` with the resolved home directory. */
 function resolveHome(value, home) {
   return value.startsWith('<home>') ? home + value.slice('<home>'.length) : value
@@ -258,11 +269,12 @@ function validateEntry(entry, value, home) {
       return { ok: true, value: value.map((e) => ({ from: e.from, to: e.to })) }
     }
     case 'path': {
-      const resolved = typeof value === 'string' ? resolveHome(value, home) : value
+      const raw = typeof value === 'string' ? resolveHome(value, home) : value
+      const resolved = typeof raw === 'string' && raw.startsWith('/') ? normalizeAbsolutePosix(raw) : raw
       if (!isAbsolutePosix(resolved)) {
         return { ok: false, warning: `invalid value for "${key}": expected an absolute path; using default ${JSON.stringify(def)}` }
       }
-      if (entry.forbidRootAndHome && (resolved === '/' || resolved === home || resolved === home + '/')) {
+      if (entry.forbidRootAndHome && (resolved === '/' || resolved === home)) {
         return { ok: false, warning: `invalid value for "${key}": "/" and the home directory are not allowed; using default ${JSON.stringify(def)}` }
       }
       return { ok: true, value: resolved }

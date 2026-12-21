@@ -14,9 +14,11 @@ test('src/ imports no network module and uses no network global', () => {
 })
 
 test('scanSource has a negative control that flags network access', () => {
-  const bad = "import https from 'node:https'\nconst r = await fetch('https://example.invalid')\nnew WebSocket('ws://x')\n"
+  const bad = "import https from 'node:https'\nimport http2 from 'node:http2'\nconst r = await fetch('https://example.invalid')\nnew WebSocket('ws://x')\ngetBuiltinModule('http')\n"
   const result = scanSource(bad)
   assert.ok(result.network.includes('node:https'))
+  assert.ok(result.network.includes('node:http2'))
   assert.ok(result.network.includes('fetch'))
   assert.ok(result.network.includes('WebSocket'))
+  assert.ok(result.network.includes('getBuiltinModule'))
 })

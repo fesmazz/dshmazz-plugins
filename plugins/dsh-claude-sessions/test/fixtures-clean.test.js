@@ -75,5 +75,6 @@ test('the scanner has a negative control that flags planted ids and shapes', () 
 })
 
 test('the repository tree scan finds no personal path, foreign uuid or token shape (AC-34)', () => {
-  assert.deepEqual(scan(PLUGIN_ROOT), [])
+  const DOCS_ROOT = fileURLToPath(new URL('../../../docs/claude-sessions', import.meta.url))
+  assert.deepEqual([...scan(PLUGIN_ROOT), ...scan(DOCS_ROOT)], [])
 })

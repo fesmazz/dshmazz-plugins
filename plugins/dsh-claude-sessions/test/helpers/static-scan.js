@@ -10,11 +10,12 @@
 const SPAWN_SPECIFIERS = new Set([
   'child_process', 'node:child_process',
   'worker_threads', 'node:worker_threads',
+  'cluster', 'node:cluster',
 ])
 
 /** Import specifiers that reach the network. */
 const NETWORK_SPECIFIERS = new Set([
-  'http', 'node:http', 'https', 'node:https',
+  'http', 'node:http', 'https', 'node:https', 'http2', 'node:http2',
   'net', 'node:net', 'tls', 'node:tls',
   'dgram', 'node:dgram', 'dns', 'node:dns', 'node:dns/promises',
   'undici', 'node-fetch',
@@ -22,6 +23,15 @@ const NETWORK_SPECIFIERS = new Set([
 
 /** Globals that reach the network. */
 const NETWORK_GLOBALS = ['fetch', 'WebSocket', 'XMLHttpRequest', 'EventSource']
+
+/**
+ * Dynamic code execution and module-loading primitives that can reach
+ * `child_process` or the network without a static import, so the plugin can
+ * never smuggle the `claude` binary or an HTTP client past the static scan
+ * (threat model INV-1/INV-6). Each marker is reported under both lists
+ * because it can reach either boundary.
+ */
+const DYNAMIC_RE = /import\s*\(|require\s*\(|eval\s*\(|new\s+Function\s*\(|Function\s*\(|process\.binding\s*\(|getBuiltinModule\s*\(|process\.dlopen\s*\(|createRequire\s*\(/g
 
 /**
  * Scan one source text for forbidden imports and globals.
@@ -37,6 +47,11 @@ export function scanSource(text) {
     const bare = spec.split('/')[0]
     if (SPAWN_SPECIFIERS.has(spec) || SPAWN_SPECIFIERS.has(bare)) spawn.push(spec)
     if (NETWORK_SPECIFIERS.has(spec) || NETWORK_SPECIFIERS.has(bare)) network.push(spec)
+  }
+  for (const m of text.matchAll(DYNAMIC_RE)) {
+    const marker = m[0].trim().replace(/\s*\($/, '')
+    spawn.push(marker)
+    network.push(marker)
   }
   for (const g of NETWORK_GLOBALS) {
     if (new RegExp(`\\b${g}\\s*\\(`).test(text)) network.push(g)

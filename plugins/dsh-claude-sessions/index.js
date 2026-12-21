@@ -16,7 +16,7 @@ export const inject = []
 /**
  * Register plugin resources here. Empty in W1: later packages add tools, a
  * slash command and the marker-gated context provider inside this function.
- * @param {import('@deepseek-ai/cordis').Context} ctx - Cordis context.
+ * @param {object} ctx - the Cordis context the plugin activates on.
  */
 export function apply(ctx) {
   ctx.effect(() => () => {}, 'claude-sessions: placeholder')

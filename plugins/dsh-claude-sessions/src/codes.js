@@ -14,6 +14,13 @@
  *
  * A duplicate code, a code that is not lowercase-hyphen, or an unknown kind
  * throws at load time, so a mistake is caught by `node --test` immediately.
+ *
+ * Derived diagnostic keys: a component may report a per-instance key by
+ * appending `:<value>` to a registered base code (for example
+ * `secret-masked:api-key` derives from the `secret-masked` base, and
+ * `notice-dropped:peer-message` from `notice-dropped`). Such keys are not
+ * registered individually; `hasCode` matches a base only, and `baseOf(code)`
+ * strips the suffix so tests can check the base is registered.
  */
 
 const CODE_RE = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/
@@ -63,4 +70,14 @@ export function getCode(code) {
 /** True when the code is registered. */
 export function hasCode(code) {
   return registry.has(code)
+}
+
+/** The base of a possibly colon-suffixed derived key. */
+export function baseOf(code) {
+  return typeof code === 'string' ? code.split(':')[0] : code
+}
+
+/** True when the code is registered, or derives from a registered base. */
+export function hasCodeOrDerived(code) {
+  return registry.has(baseOf(code))
 }

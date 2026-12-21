@@ -55,8 +55,10 @@ function escapeTags(text) {
   out = out.replace(/\[INST\]/g, '[\\INST]')
   out = out.replace(/\[\/INST\]/g, '[\\/INST]')
   out = out.replace(/<<SYS>>/g, '<\\<SYS>>')
-  // Fake role headers at the start of a line, in any case: break "word:".
-  out = out.replace(/(^|\n)(system|assistant|user):/gi, '$1$2\\:')
+  // Fake role headers at the start of a line, in any case and with or without
+  // a space before the colon: break "word:" and "word :" so a later reader
+  // cannot parse a fake role from inside quoted text.
+  out = out.replace(/(^|\n)(system|assistant|user|human|developer|tool)\s*:/gi, (m, nl, word) => `${nl}${word}\\:`)
   return out
 }
 
@@ -69,10 +71,21 @@ function escapeTags(text) {
  *   fence output does not carry it today.
  * @returns {string} the fenced block.
  */
+/**
+ * The closing-tag id for a text, recomputable so the reader (a later work
+ * package) can verify that the fence was not forged from inside the content.
+ * @param {string} text - the unescaped text the fence wraps.
+ * @returns {string} the first 12 hex characters of SHA-256 of the text.
+ */
+export function fenceHash(text) {
+  const raw = typeof text === 'string' ? text : ''
+  return createHash('sha256').update(raw).digest('hex').slice(0, 12)
+}
+
 export function fence(kind, text, meta) {
   void meta
   const raw = typeof text === 'string' ? text : ''
-  const hash = createHash('sha256').update(raw).digest('hex').slice(0, 12)
+  const hash = fenceHash(raw)
   const kindName = typeof kind === 'string' && KIND_RE.test(kind) ? kind : 'other'
   const neutralized = raw.normalize('NFKC').replace(CONTROL_RE, '')
   const escaped = escapeTags(neutralized)

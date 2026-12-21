@@ -45,3 +45,8 @@ test('registerCodes appends a new code for a later component', () => {
   assert.equal(entry?.kind, 'warning')
   assert.equal(entry?.owner, 'test-component')
 })
+
+test('derived colon-suffixed keys map to their registered base (C4)', () => {
+  assert.equal(hasCode('model-version:reopen'), false)
+  assert.equal(hasCode('model-version'), true)
+})

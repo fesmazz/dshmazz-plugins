@@ -110,10 +110,13 @@ function loadDenylist() {
 }
 
 function main() {
-  const root = new URL('..', import.meta.url).pathname
+  // Scope: this plugin's subtree and its docs. The sibling plugins keep their
+  // own hygiene; scanning the whole repository would flag their fixtures.
+  const pluginRoot = new URL('..', import.meta.url).pathname
+  const docsRoot = new URL('../../../docs/claude-sessions', import.meta.url).pathname
   const from = process.argv.includes('--from') ? process.argv[process.argv.indexOf('--from') + 1] : null
   const denylist = loadDenylist()
-  const findings = scan(root, { denylist })
+  const findings = [...scan(pluginRoot, { denylist }), ...scan(docsRoot, { denylist })]
   // Commit messages of the branch range (or the last 50 commits).
   let messages = ''
   try {

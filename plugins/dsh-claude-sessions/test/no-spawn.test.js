@@ -16,8 +16,12 @@ test('src/ imports no subprocess or worker module', () => {
 })
 
 test('scanSource has a negative control that flags a forbidden import', () => {
-  const bad = "import { spawn } from 'node:child_process'\nimport { Worker } from 'node:worker_threads'\n"
+  const bad = "import { spawn } from 'node:child_process'\nimport { Worker } from 'node:worker_threads'\nimport cluster from 'node:cluster'\neval('x')\nnew Function('x')\nprocess.binding('natives')\nawait import('node:child_process')\n"
   const result = scanSource(bad)
   assert.ok(result.spawn.includes('node:child_process'))
   assert.ok(result.spawn.includes('node:worker_threads'))
+  assert.ok(result.spawn.includes('node:cluster'))
+  assert.ok(result.spawn.includes('eval'))
+  assert.ok(result.spawn.includes('process.binding'))
+  assert.ok(result.spawn.includes('import'))
 })

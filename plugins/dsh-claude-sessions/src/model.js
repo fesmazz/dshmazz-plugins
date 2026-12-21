@@ -44,7 +44,9 @@ function hasLoneSurrogate(text) {
 /** A store-relative name: non-empty, not an absolute POSIX or Windows path. */
 function isStoreRelative(name) {
   if (!isStr(name) || name.length === 0) return false
-  return !name.startsWith('/') && !/^[A-Za-z]:[\\/]/.test(name) && !name.startsWith('\\\\')
+  if (name.startsWith('/') || /^[A-Za-z]:[\\/]/.test(name) || name.startsWith('\\\\')) return false
+  // No `.` or `..` segment and no empty segment, so the name cannot escape the store.
+  return name.split('/').every((s) => s.length > 0 && s !== '.' && s !== '..')
 }
 
 /**

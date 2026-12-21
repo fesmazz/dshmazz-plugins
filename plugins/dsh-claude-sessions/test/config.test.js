@@ -168,3 +168,16 @@ test('a ledger path outside the store and user Claude folder is kept', () => {
   assert.equal(config['ledger.enabled'], true)
   assert.equal(config['ledger.path'], `${HOME}/.local/share/claude-sessions/ledger.json`)
 })
+
+test('the path keys refuse root and home in every lexical form, but allow a subdir (M2)', () => {
+  for (const key of ['store.dir', 'instructions.userClaudeDir']) {
+    for (const value of ['/', '//', '/./', '/../', `${HOME}`, `${HOME}/`, `${HOME}/.`, `${HOME}/x/..`]) {
+      const { config, warnings } = normalizeConfig({ [key]: value }, { home: HOME })
+      assert.notEqual(config[key], value, `${key}=${value} was kept`)
+      assert.ok(warnings.some((w) => w.includes(key)), `${key}=${value} produced no warning`)
+    }
+    const kept = normalizeConfig({ [key]: `${HOME}/a-project` }, { home: HOME })
+    assert.equal(kept.config[key], `${HOME}/a-project`)
+    assert.equal(kept.warnings.length, 0)
+  }
+})

@@ -184,3 +184,17 @@ test('invariant 7: a LinkRef with neither localId nor claudeId is rejected', () 
   model.links.push({ localId: null, claudeId: null, via: 'reminder', asserter: 'parent-reminder', ambiguous: false, nameHint: null })
   reject(model, 7)
 })
+
+test('a storeKey or sidecar with a dot or dot-dot segment is model-invalid (C3)', () => {
+  const toolEntry = frozen.entries.findIndex((e) => e.kind === 'tool_result')
+  for (const bad of ['.', '..', '../x', 'a/../b', 'a//b', '/abs']) {
+    const m = clone(frozen)
+    m.source.storeKey = bad
+    assert.equal(validateModel(m).code, 'model-invalid', `storeKey ${bad}`)
+    if (toolEntry !== -1) {
+      const n = clone(frozen)
+      n.entries[toolEntry].sidecar = bad
+      assert.equal(validateModel(n).code, 'model-invalid', `sidecar ${bad}`)
+    }
+  }
+})
