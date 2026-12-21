@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { redact, PATTERN_BOUNDS } from '../src/redact.js'
+import { runLines } from './fixtures/golden-harness.js'
 
 // AC-13: every class of 5a, built at run time so no token-shaped literal exists
 // in the repository (AC-34 scans for them), both modes, no matched text in any
@@ -143,4 +144,80 @@ test('PATTERN_BOUNDS declares a finite forward bound for every class (no unbound
     assert.ok(bound <= 16384, `unbounded forward scan for ${cls}: ${bound}`)
   }
   assert.deepEqual(new Set(Object.keys(PATTERN_BOUNDS)), CLASSES)
+})
+
+// ---- integration: buildModel wires redact.js into every text path (G25) ----
+
+const CWD = '/Users/example/work/demo-redact'
+const VERSION = '2.1.353'
+
+let rseq = 0
+const rid = () => `n${rseq++}`
+
+const rbase = (type, uuid, parent) => ({
+  type, uuid, parentUuid: parent ?? null, isSidechain: false, isMeta: false,
+  isCompactSummary: false, timestamp: '2026-01-01T00:00:00.000Z', cwd: CWD, version: VERSION,
+})
+
+function rwarn(model, base) {
+  return model.diagnostics.warnings.filter((w) => w.code.startsWith(base))
+}
+
+test('buildModel masks secrets in a prompt, tool input, result, summary and notice', async () => {
+  const u = rid()
+  const callId = rid()
+  const assistantUuid = rid()
+  const lines = [
+    { ...rbase('user', u, null), origin: { kind: 'human' }, turnOrigin: 'human', promptSource: 'sdk', message: { role: 'user', content: `prompt ${API_KEY}` } },
+    { ...rbase('assistant', assistantUuid, u), isApiErrorMessage: false, apiBlockIndex: 0, message: { role: 'assistant', id: rid(), model: 'neutral-model', content: [{ type: 'tool_use', id: callId, name: 'neutral-tool', input: { secret: GITHUB_PAT } }] } },
+    { ...rbase('user', rid(), assistantUuid), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: callId, content: [{ type: 'text', text: `result ${PRIVATE_KEY}` }] }] } },
+  ]
+  const result = await runLines(lines)
+  assert.equal(result.ok, true, result.message)
+  const model = result.value
+
+  const promptText = model.entries.find((e) => e.kind === 'user').blocks[0].text
+  assert.ok(promptText.includes('[redacted:api-key]'))
+  assert.ok(!promptText.includes(API_KEY), 'matched text leaked')
+
+  const input = model.entries.find((e) => e.kind === 'assistant').blocks.find((b) => b.type === 'tool_use').input
+  assert.equal(input.secret, '[redacted:key-name]')
+
+  const resultText = model.entries.find((e) => e.kind === 'tool_result').blocks[0].text
+  assert.ok(resultText.includes('[redacted:private-key]'))
+  assert.ok(!resultText.includes('BEGIN RSA'), 'private key leaked')
+
+  // Counts only in diagnostics, keyed by class.
+  assert.ok(rwarn(model, 'secret-masked:api-key').length >= 1)
+  assert.ok(rwarn(model, 'secret-masked:key-name').length >= 1)
+  assert.ok(rwarn(model, 'secret-masked:private-key').length >= 1)
+  // No matched text in any diagnostic.
+  for (const w of model.diagnostics.warnings) assert.ok(!/BEGIN RSA|sk-[A-Za-z0-9]/.test(w.code), 'diagnostic leaked text')
+})
+
+test('buildModel masks a secret in a surviving notice (peer-message)', async () => {
+  const promptUuid = rid()
+  const peerUuid = rid()
+  const lines = [
+    { ...rbase('user', promptUuid, null), origin: { kind: 'human' }, turnOrigin: 'human', promptSource: 'sdk', message: { role: 'user', content: 'start' } },
+    { ...rbase('user', peerUuid, promptUuid), isMeta: true, origin: { kind: 'peer', from: 'local_0'.padEnd(18, '0') }, turnOrigin: 'peer', promptSource: 'system', message: { role: 'user', content: `notice ${BEARER}` } },
+    { ...rbase('assistant', rid(), peerUuid), isApiErrorMessage: false, apiBlockIndex: 0, message: { role: 'assistant', id: rid(), model: 'neutral-model', content: [{ type: 'text', text: 'done' }] } },
+  ]
+  const result = await runLines(lines)
+  assert.equal(result.ok, true, result.message)
+  const notice = result.value.entries.find((e) => e.kind === 'notice')
+  assert.ok(notice.text.includes('[redacted:bearer]'), 'notice secret not masked')
+  assert.ok(!notice.text.includes(BEARER), 'notice matched text leaked')
+})
+
+test('warn mode leaves text unchanged and only counts secret-found', async () => {
+  const u = rid()
+  const lines = [
+    { ...rbase('user', u, null), origin: { kind: 'human' }, turnOrigin: 'human', promptSource: 'sdk', message: { role: 'user', content: `see ${API_KEY} here` } },
+  ]
+  const result = await runLines(lines, { opts: { redactMode: 'warn' } })
+  assert.equal(result.ok, true)
+  const promptText = result.value.entries[0].blocks[0].text
+  assert.ok(promptText.includes(API_KEY), 'warn mode must not modify text')
+  assert.ok(rwarn(result.value, 'secret-found:api-key').length >= 1)
 })

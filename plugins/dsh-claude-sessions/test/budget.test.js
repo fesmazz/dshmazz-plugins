@@ -1,0 +1,136 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { runLines } from './fixtures/golden-harness.js'
+
+// AC-14 (context-reconstruction.md section 5): the size budget. Per-block caps
+// cut with an omission note, tool results shrink to 2 KiB, whole turns are
+// dropped oldest-first (never the summary, never the last turn), the entry cap
+// holds, the truncation notes are recorded, and the model stays valid — with a
+// fake clock supplied by the harness (all timestamps are synthetic).
+
+const CWD = '/Users/example/work/demo-budget'
+const VERSION = '2.1.353'
+
+let seq = 0
+const uid = () => `n${seq++}`
+
+const base = (type, uuid, parent) => ({
+  type, uuid, parentUuid: parent ?? null, isSidechain: false, isMeta: false,
+  isCompactSummary: false, timestamp: '2026-01-01T00:00:00.000Z', cwd: CWD, version: VERSION,
+})
+
+const userPrompt = (uuid, parent, text) => ({
+  ...base('user', uuid, parent), origin: { kind: 'human' }, turnOrigin: 'human',
+  promptSource: 'sdk', message: { role: 'user', content: text },
+})
+
+const assistantText = (uuid, parent, text) => ({
+  ...base('assistant', uuid, parent), isApiErrorMessage: false, apiBlockIndex: 0,
+  message: { role: 'assistant', id: uid(), model: 'neutral-model', content: [{ type: 'text', text }] },
+})
+
+const toolResult = (uuid, parent, callId, text) => ({
+  ...base('user', uuid, parent), message: {
+    role: 'user', content: [{ type: 'tool_result', tool_use_id: callId, content: [{ type: 'text', text }] }],
+  },
+})
+
+const toolUse = (uuid, parent, callId, name = 'neutral-tool', input = {}) => ({
+  ...base('assistant', uuid, parent), isApiErrorMessage: false, apiBlockIndex: 0,
+  message: { role: 'assistant', id: uid(), model: 'neutral-model', content: [{ type: 'tool_use', id: callId, name, input }] },
+})
+
+/** Deterministic neutral text of `words` tokens. */
+function bigText(words) {
+  return Array.from({ length: words }, (_, i) => `word-${i}`).join(' ')
+}
+
+/** `turns` plain prompt/answer turns, each of `words` tokens. */
+function transcript(turns, words) {
+  const lines = []
+  let parent = null
+  for (let i = 0; i < turns; i++) {
+    const u = userPrompt(uid(), parent, bigText(words))
+    const a = assistantText(uid(), u.uuid, bigText(words))
+    lines.push(u, a)
+    parent = a.uuid
+  }
+  return lines
+}
+
+function warning(model, code) {
+  return model.diagnostics.warnings.find((w) => w.code === code)
+}
+
+test('a text block over its cap is cut to 75%/25% with an omission note', async () => {
+  const u = userPrompt(uid(), null, 'start')
+  const lines = [u, assistantText(uid(), u.uuid, bigText(6000))] // ~40 KB
+  const result = await runLines(lines, { opts: { assistantTextMaxBytes: 2000 } })
+  assert.equal(result.ok, true, result.message)
+  const model = result.value
+  const assistant = model.entries.find((e) => e.kind === 'assistant')
+  const text = assistant.blocks.find((b) => b.type === 'text').text
+  assert.ok(/\[[0-9]+ bytes omitted by the import\]/.test(text), 'omission note missing')
+  assert.ok(model.context.truncation.bytesCut > 0, 'bytesCut not recorded')
+  assert.ok(model.context.truncation.reasons.includes('block-cap'), 'block-cap reason missing')
+})
+
+test('whole turns are dropped oldest-first, never the summary and never the last turn', async () => {
+  // A small budget forces the oldest turns out; the last turn survives.
+  const lines = transcript(8, 40) // 8 turns, ~250 bytes each
+  const result = await runLines(lines, { opts: { budgetBytes: 700 } })
+  assert.equal(result.ok, true, result.message)
+  const model = result.value
+  assert.ok(model.context.truncation.entriesDropped > 0, 'no turns dropped')
+  assert.ok(model.context.truncation.reasons.includes('turn-drop'), 'turn-drop reason missing')
+  const lastPrompt = [...model.entries].reverse().find((e) => e.kind === 'user')
+  assert.ok(lastPrompt, 'last turn was dropped')
+  // The dropped-entries notice sits right after the (absent) summary, i.e. first.
+  assert.equal(model.entries[0].kind, 'notice')
+  assert.equal(model.entries[0].noticeKind, 'other')
+  assert.match(model.entries[0].text, /earlier entries from this conversation are not included/)
+})
+
+test('over-budget: a single turn larger than the budget is kept and flagged', async () => {
+  const u = userPrompt(uid(), null, bigText(800))
+  const lines = [u, assistantText(uid(), u.uuid, bigText(800))]
+  const result = await runLines(lines, { opts: { budgetBytes: 100 } })
+  assert.equal(result.ok, true, result.message)
+  const model = result.value
+  assert.equal(model.context.truncation.entriesDropped, 0, 'the only turn was dropped')
+  assert.equal(model.entries.filter((e) => e.kind === 'user').length, 1, 'last turn must be kept')
+  assert.equal(warning(model, 'over-budget')?.count, 1, 'over-budget not flagged')
+})
+
+test('tool results are shrunk to 2 KiB while over budget (result-cap)', async () => {
+  const callId = uid()
+  const u = userPrompt(uid(), null, 'run')
+  const call = toolUse(uid(), u.uuid, callId)
+  const res = toolResult(uid(), call.uuid, callId, bigText(1200)) // ~6 KB
+  const lines = [u, call, res]
+  const result = await runLines(lines, { opts: { budgetBytes: 4000 } })
+  assert.equal(result.ok, true, result.message)
+  const model = result.value
+  const tr = model.entries.find((e) => e.kind === 'tool_result')
+  assert.ok(tr.blocks[0].text.length <= 2048 + 64, 'tool result not shrunk to 2 KiB')
+  assert.ok(model.context.truncation.reasons.includes('result-cap'), 'result-cap reason missing')
+})
+
+test('the entry cap drops oldest turns and records max-entries', async () => {
+  const lines = transcript(10, 10)
+  const result = await runLines(lines, { opts: { maxEntries: 6 } })
+  assert.equal(result.ok, true, result.message)
+  const model = result.value
+  assert.ok(model.context.truncation.entriesDropped > 0)
+  assert.ok(model.context.truncation.reasons.includes('max-entries'), 'max-entries reason missing')
+  assert.ok(model.entries.length <= 6 + 1, 'entry cap not honoured (plus the drop notice)')
+})
+
+test('a budgeted model stays valid', async () => {
+  const lines = transcript(12, 60)
+  const result = await runLines(lines, { opts: { budgetBytes: 1000, maxEntries: 20 } })
+  assert.equal(result.ok, true, result.message)
+  // The result is a validated NormalizedSession (buildModel validates last).
+  assert.equal(result.value.schemaVersion, '1.1')
+  assert.equal(result.value.context.truncation.entriesDropped >= 0, true)
+})

@@ -1,0 +1,102 @@
+{
+  "schemaVersion": "1.1",
+  "source": {
+    "transcriptId": "3e774731-d33d-9224-ac36-af3d85ba1f81",
+    "storeKey": "-Users-example-work-demo-19",
+    "byteLength": 3767,
+    "mtimeMs": 0,
+    "stable": true,
+    "linesRead": 10,
+    "linesSkipped": {},
+    "clientVersions": [
+      "2.1.353"
+    ]
+  },
+  "identity": {
+    "title": "neutral sidecar title",
+    "titleSource": "custom-title",
+    "agentName": "neutral agent",
+    "mode": "normal",
+    "cwdRecorded": "/Users/example/work/demo-19",
+    "cwdRelocated": "/Users/example/work/demo-relocated",
+    "models": [
+      "neutral-model"
+    ],
+    "firstAtMs": 1767225600000,
+    "lastAtMs": 1767225600003
+  },
+  "context": {
+    "mode": "whole",
+    "summaryEntryId": null,
+    "compaction": null,
+    "spliceBasis": "inferred",
+    "preservedCount": 0,
+    "postCount": 4,
+    "interruptedTail": false,
+    "truncation": {
+      "entriesDropped": 0,
+      "bytesCut": 0,
+      "reasons": []
+    }
+  },
+  "entries": [
+    {
+      "kind": "user",
+      "id": "f9adeea0-88e0-d8fb-c899-86452daacd1f",
+      "tsMs": 1767225600000,
+      "authority": "user",
+      "blocks": [
+        {
+          "type": "text",
+          "text": "omicron-0 nu-98 omega-28 omicron-72 kappa-99 lambda-48 delta-40 zeta-15"
+        }
+      ]
+    },
+    {
+      "kind": "assistant",
+      "id": "2ce70a5f-f3cf-a300-e8b7-cfa56cbbbbf3",
+      "tsMs": 1767225600001,
+      "model": "neutral-model",
+      "blocks": [
+        {
+          "type": "text",
+          "text": "mu-6 kappa-76 eta-19 alpha-42 xi-79 eta-20 rho-54 tau-19"
+        }
+      ]
+    },
+    {
+      "kind": "user",
+      "id": "ae206386-9406-9073-f2b0-a4f6594cc649",
+      "tsMs": 1767225600002,
+      "authority": "user",
+      "blocks": [
+        {
+          "type": "text",
+          "text": "sigma-45 tau-99 zeta-75 delta-32 kappa-24 delta-72 xi-12 eta-4"
+        }
+      ]
+    },
+    {
+      "kind": "assistant",
+      "id": "3497f7de-f3d6-081e-6f65-ac6e577296bc",
+      "tsMs": 1767225600003,
+      "model": "neutral-model",
+      "blocks": [
+        {
+          "type": "text",
+          "text": "omicron-86 zeta-98 sigma-40 eta-67 psi-92 rho-91 phi-93 gamma-3"
+        }
+      ]
+    }
+  ],
+  "tools": [],
+  "links": [],
+  "diagnostics": {
+    "warnings": [
+      {
+        "code": "permission-mode:auto",
+        "count": 1
+      }
+    ]
+  }
+}
