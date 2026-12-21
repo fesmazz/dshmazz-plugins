@@ -364,6 +364,9 @@ export async function scan(seam, ref, { signal, limits, resume, now = Date.now }
         const uuid = readNodeId(obj, 'uuid', skipped)
         const parentUuid = readNodeId(obj, 'parentUuid', skipped)
         let flags = 0
+        const message = obj.message !== null && typeof obj.message === 'object' ? obj.message : null
+        const messageId = type === 'assistant' && message !== null && typeof message.id === 'string' ? message.id : null
+        const apiBlockIndex = type === 'assistant' && typeof obj.apiBlockIndex === 'number' ? obj.apiBlockIndex : null
         if (obj.isSidechain === true) flags |= FLAGS.SIDECHAIN
         if (type === 'user') {
           if (obj.isMeta === true) flags |= FLAGS.META
@@ -374,7 +377,7 @@ export async function scan(seam, ref, { signal, limits, resume, now = Date.now }
         } else if (hasToolUse(obj)) {
           flags |= FLAGS.HAS_TOOL_USE
         }
-        pushNode({ type, subtype: null, uuid, parentUuid, logicalParentUuid: null, offset, length, flags, obj })
+        pushNode({ type, subtype: null, uuid, parentUuid, logicalParentUuid: null, offset, length, flags, obj, messageId, apiBlockIndex })
       } else if (type === 'system') {
         if (obj.subtype !== 'compact_boundary') {
           countType(skipped, 'system')
@@ -394,6 +397,12 @@ export async function scan(seam, ref, { signal, limits, resume, now = Date.now }
         let flags = 0
         if (obj.isSidechain === true) flags |= FLAGS.SIDECHAIN
         pushNode({ type: 'attachment', subtype: null, uuid, parentUuid, logicalParentUuid: null, offset, length, flags, obj })
+      } else if (entry.treatment === 'drop') {
+        // The remaining drop types (queue-operation, api-request*, the
+        // file-history/cost/tool bookkeeping lines and so on) produce no node:
+        // they are counted by name (context-reconstruction 3 "the rest are
+        // counted by name"; the count lands in source.linesSkipped).
+        countType(skipped, type)
       }
       // metadata and link types are handled by collectSide and produce no node.
     }
@@ -404,6 +413,7 @@ export async function scan(seam, ref, { signal, limits, resume, now = Date.now }
         i: index, offset: node.offset, length: node.length, type: node.type, subtype: node.subtype,
         uuid: node.uuid, parentUuid: node.parentUuid, logicalParentUuid: node.logicalParentUuid,
         tsMs: parseTs(node.obj?.timestamp), flags: node.flags,
+        messageId: node.messageId ?? null, apiBlockIndex: node.apiBlockIndex ?? null,
       })
       if (node.uuid !== null) {
         if (byUuid.has(node.uuid)) countType(skipped, 'dup-uuid')

@@ -176,36 +176,46 @@ function buildChildrenIndex(tree) {
 }
 
 /**
- * Sibling tool results of `node`: its children that are `user` lines with
- * HAS_TOOL_RESULT, no SIDECHAIN flag, and not already on the chain. Every
- * other extra child (not the chain-child) is `branching-seen` and ignored.
+ * Sibling lines of `node` to include: its children that are `user` lines with
+ * HAS_TOOL_RESULT (parallel calls), and its children that are assistant lines
+ * sharing the chain child's `message.id` (one real assistant message written
+ * one line per content block, ordered by `apiBlockIndex` then file order).
+ * Every other extra child (not the chain-child) is `branching-seen` and ignored.
  */
-function siblingResultsOf(node, tree, childrenIndex, chainUuids, warnings) {
+function siblingResultsOf(node, chainChild, tree, childrenIndex, chainUuids, warnings) {
   const siblings = []
+  const chainMessageId = chainChild !== null && chainChild !== undefined && chainChild.type === 'assistant' ? chainChild.messageId : null
   for (const childIndex of childrenIndex.get(node.uuid) ?? []) {
     const child = tree.nodes[childIndex]
     if (chainUuids.has(child.uuid)) continue
     if (child.type === 'user' && hasFlag(child, FLAGS.HAS_TOOL_RESULT) && !hasFlag(child, FLAGS.SIDECHAIN)) {
       siblings.push(child)
+    } else if (
+      chainMessageId !== null && chainMessageId !== undefined &&
+      child.type === 'assistant' && !hasFlag(child, FLAGS.SIDECHAIN) &&
+      child.messageId === chainMessageId
+    ) {
+      siblings.push(child)
     } else {
       addWarning(warnings, 'branching-seen')
     }
   }
-  siblings.sort((a, b) => a.i - b.i)
+  siblings.sort((a, b) => (a.apiBlockIndex ?? a.i) - (b.apiBlockIndex ?? b.i) || a.i - b.i)
   return siblings
 }
 
 /**
  * Take an oldest-to-leaf chain of the main walk and place each node's sibling
- * tool results right after its chain-child result (2a), in file order. When
- * `conversationalOnly` is set, keep only conversational nodes and drop any
- * COMPACT_SUMMARY or BOUNDARY node (the preserved segment, 4.3 and 4.4).
+ * tool results and same-`message.id` assistant parts right after its chain-child
+ * result (2a), in file order. When `conversationalOnly` is set, keep only
+ * conversational nodes and drop any COMPACT_SUMMARY or BOUNDARY node (the
+ * preserved segment, 4.3 and 4.4).
  */
 function assembleChain(chainNodes, tree, childrenIndex, warnings, conversationalOnly) {
   const chainUuids = new Set(chainNodes.map((node) => node.uuid))
   const result = [...chainNodes]
   for (let p = chainNodes.length - 2; p >= 0; p--) {
-    const siblings = siblingResultsOf(chainNodes[p], tree, childrenIndex, chainUuids, warnings)
+    const siblings = siblingResultsOf(chainNodes[p], chainNodes[p + 1], tree, childrenIndex, chainUuids, warnings)
     if (siblings.length > 0) result.splice(p + 2, 0, ...siblings)
   }
   if (!conversationalOnly) return result

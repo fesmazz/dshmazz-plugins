@@ -1,0 +1,131 @@
+{
+  "schemaVersion": "1.1",
+  "source": {
+    "transcriptId": "3e774731-d33d-9224-ac36-af3d85ba1f81",
+    "storeKey": "-Users-example-work-demo-3",
+    "byteLength": 8993,
+    "mtimeMs": 0,
+    "stable": true,
+    "linesRead": 16,
+    "linesSkipped": {},
+    "clientVersions": [
+      "2.1.353"
+    ]
+  },
+  "identity": {
+    "title": null,
+    "titleSource": "none",
+    "agentName": null,
+    "mode": null,
+    "cwdRecorded": null,
+    "cwdRelocated": null,
+    "models": [
+      "neutral-model"
+    ],
+    "firstAtMs": 1767225600008,
+    "lastAtMs": 1767225600015
+  },
+  "context": {
+    "mode": "compacted",
+    "summaryEntryId": "f30ab531-b8a2-537e-8dcc-aeb38a096cf9",
+    "compaction": {
+      "trigger": "auto",
+      "preTokens": 1200,
+      "postTokens": 600
+    },
+    "spliceBasis": "inferred",
+    "preservedCount": 2,
+    "postCount": 4,
+    "interruptedTail": false,
+    "truncation": {
+      "entriesDropped": 0,
+      "bytesCut": 0,
+      "reasons": []
+    }
+  },
+  "entries": [
+    {
+      "kind": "summary",
+      "id": "f30ab531-b8a2-537e-8dcc-aeb38a096cf9",
+      "tsMs": 1767225600011,
+      "text": "This session continues from a previous conversation. omicron-12 beta-81 delta-71 eta-64 eta-54 psi-7 gamma-17 rho-4 nu-37 tau-26 beta-99 omega-1 phi-11 kappa-60 nu-38 sigma-13 eta-96 omicron-54 alpha-16 omicron-23"
+    },
+    {
+      "kind": "user",
+      "id": "03a66220-ec29-9405-bac1-383ebe283dd8",
+      "tsMs": 1767225600008,
+      "authority": "user",
+      "blocks": [
+        {
+          "type": "text",
+          "text": "alpha-78 iota-24 delta-82 theta-89 nu-42 rho-34 zeta-53 tau-79"
+        }
+      ]
+    },
+    {
+      "kind": "assistant",
+      "id": "5e9c4e64-1aa4-a9f4-994f-eb21b10a454d",
+      "tsMs": 1767225600009,
+      "model": "neutral-model",
+      "blocks": [
+        {
+          "type": "text",
+          "text": "beta-20 omicron-64 alpha-32 kappa-87 omicron-35 iota-60 alpha-92 nu-56"
+        }
+      ]
+    },
+    {
+      "kind": "user",
+      "id": "da6770f9-7858-119a-b59c-80a3c230fbeb",
+      "tsMs": 1767225600012,
+      "authority": "user",
+      "blocks": [
+        {
+          "type": "text",
+          "text": "delta-64 omicron-1 beta-3 kappa-67 rho-79 omicron-67 omega-2 phi-91"
+        }
+      ]
+    },
+    {
+      "kind": "assistant",
+      "id": "764e9d0f-2419-4353-9395-a315592835b5",
+      "tsMs": 1767225600013,
+      "model": "neutral-model",
+      "blocks": [
+        {
+          "type": "text",
+          "text": "alpha-82 nu-56 iota-10 beta-68 iota-1 mu-55 rho-86 mu-76"
+        }
+      ]
+    },
+    {
+      "kind": "user",
+      "id": "df3e9945-63d1-c7f6-5f83-0bb489c15cb4",
+      "tsMs": 1767225600014,
+      "authority": "user",
+      "blocks": [
+        {
+          "type": "text",
+          "text": "beta-39 sigma-20 chi-78 gamma-18 sigma-3 upsilon-95 theta-91 phi-62"
+        }
+      ]
+    },
+    {
+      "kind": "assistant",
+      "id": "94cd9ced-d9a2-46dc-bfc7-c28eb33bfcca",
+      "tsMs": 1767225600015,
+      "model": "neutral-model",
+      "blocks": [
+        {
+          "type": "text",
+          "text": "lambda-59 lambda-20 delta-93 omicron-4 xi-59 delta-15 psi-27 alpha-49"
+        }
+      ]
+    }
+  ],
+  "tools": [],
+  "links": [],
+  "diagnostics": {
+    "warnings": []
+  }
+}
