@@ -1,0 +1,155 @@
+{
+  "schemaVersion": "1.1",
+  "source": {
+    "transcriptId": "transcript-unsupported-tools",
+    "storeKey": "frozen-store",
+    "byteLength": 4096,
+    "mtimeMs": 1700000000000,
+    "stable": true,
+    "linesRead": 8,
+    "linesSkipped": {},
+    "clientVersions": [
+      "2.1.353"
+    ]
+  },
+  "identity": {
+    "title": "frozen unsupported-tools",
+    "titleSource": "custom-title",
+    "agentName": "demo-agent",
+    "mode": "normal",
+    "cwdRecorded": "/Users/example/work/demo-unsupported-tools",
+    "cwdRelocated": null,
+    "models": [
+      "synthetic-model"
+    ],
+    "firstAtMs": 1700000000000,
+    "lastAtMs": 1700000001000
+  },
+  "context": {
+    "mode": "whole",
+    "spliceBasis": "inferred",
+    "preservedCount": 0,
+    "postCount": 2,
+    "interruptedTail": false,
+    "truncation": {
+      "entriesDropped": 0,
+      "bytesCut": 0,
+      "reasons": []
+    }
+  },
+  "entries": [
+    {
+      "kind": "user",
+      "id": "entry-user-1",
+      "tsMs": 1700000000001,
+      "authority": "user",
+      "blocks": [
+        {
+          "type": "text",
+          "text": "Use several tools."
+        }
+      ]
+    },
+    {
+      "kind": "assistant",
+      "id": "entry-assistant-1",
+      "tsMs": 1700000000002,
+      "model": "synthetic-model",
+      "blocks": [
+        {
+          "type": "tool_use",
+          "callId": "call-known-1",
+          "name": "Read",
+          "input": {
+            "path": "demo.txt"
+          }
+        },
+        {
+          "type": "tool_use",
+          "callId": "call-unknown-1",
+          "name": "ccd_session_view",
+          "input": {
+            "id": "neutral"
+          }
+        },
+        {
+          "type": "tool_use",
+          "callId": "call-note-1",
+          "name": "mcp__unknown__tool",
+          "input": {
+            "x": 1
+          }
+        }
+      ]
+    },
+    {
+      "kind": "tool_result",
+      "id": "entry-result-1",
+      "tsMs": 1700000000003,
+      "callId": "call-known-1",
+      "isError": false,
+      "synthetic": false,
+      "blocks": [
+        {
+          "type": "text",
+          "text": "file contents"
+        }
+      ],
+      "truncated": null,
+      "sidecar": null
+    },
+    {
+      "kind": "tool_result",
+      "id": "entry-result-2",
+      "tsMs": 1700000000004,
+      "callId": "call-unknown-1",
+      "isError": false,
+      "synthetic": false,
+      "blocks": [
+        {
+          "type": "text",
+          "text": "desktop tool result"
+        }
+      ],
+      "truncated": null,
+      "sidecar": null
+    },
+    {
+      "kind": "tool_result",
+      "id": "entry-result-3",
+      "tsMs": 1700000000005,
+      "callId": "call-note-1",
+      "isError": false,
+      "synthetic": false,
+      "blocks": [
+        {
+          "type": "text",
+          "text": "unmapped tool result"
+        }
+      ],
+      "truncated": null,
+      "sidecar": null
+    }
+  ],
+  "tools": [
+    {
+      "name": "Read",
+      "calls": 1,
+      "mapped": "unknown"
+    },
+    {
+      "name": "ccd_session_view",
+      "calls": 1,
+      "mapped": "note"
+    },
+    {
+      "name": "mcp__unknown__tool",
+      "calls": 1,
+      "mapped": "note"
+    }
+  ],
+  "links": [],
+  "diagnostics": {
+    "warnings": []
+  }
+}
