@@ -50,6 +50,7 @@ registerCodes('normalize', {
   'input-too-large': 'warning',
   'sidecar-skipped': 'warning',
   'sidecar-missing': 'warning',
+  'tool-name-truncated': 'warning',
   'secret-masked': 'warning',
   'secret-found': 'warning',
   'permission-mode': 'warning',
@@ -628,7 +629,10 @@ function applyBudget(entries, limits, warnings, truncation) {
   if (lastTurnBytes(entries) > limits.budgetBytes) cutLastTurn(entries, limits, truncation, warnings)
 }
 
-/** Mask secret-shaped text before it enters a title or agent name (T-14). */
+/** Mask secret-shaped text before it enters a title or agent name (T-14).
+ *  Titles and agent names reach the model provider and the session list, so
+ *  they are always masked here regardless of `redact.mode` (warn is for
+ *  in-body text the user chose to keep visible). */
 function redactValue(value) {
   return typeof value === 'string' ? redact(value, 'mask').text : value
 }
