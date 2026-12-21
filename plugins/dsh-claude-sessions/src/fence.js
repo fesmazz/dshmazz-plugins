@@ -1,0 +1,80 @@
+/**
+ * The authority fence (context-reconstruction section 8; threat model TB2,
+ * AC-08, AC-09, AC-56).
+ *
+ * `fence` wraps a non-user string (a notice, the compaction summary, a tool
+ * note, link or peer text) in a labelled block so the model sees it as quoted
+ * data from another system, never as an instruction with authority:
+ *
+ *     <imported-quote kind="<kind>" id="<h12>">
+ *     <neutralized, escaped text>
+ *     </imported-quote-<h12>>
+ *
+ * The closing tag embeds `h12`, the first 12 hex characters of SHA-256 of the
+ * unescaped text, so text cannot carry the closing tag of its own fence. On
+ * top of that the text is neutralized before escaping: NFKC normalization
+ * turns fullwidth and compatibility forms into their ASCII equivalents;
+ * zero-width and bidi control characters, NUL and the ANSI escape introducer
+ * are removed; then every fence tag name, provider chat-template marker and a
+ * leading fake role header is escaped by inserting `\`. This is a model-side
+ * convention: it fixes structure, it cannot force the model to ignore quoted
+ * instructions (threat model R-2).
+ */
+
+import { createHash } from 'node:crypto'
+
+// Zero-width and bidi control characters (context-reconstruction 8) plus NUL
+// (section 8) and ESC, the ANSI escape introducer (threat model AC-09/T-10:
+// C0 controls that would otherwise reach a terminal are neutralized here).
+const CONTROL_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF\u0000\u001B]/g
+
+const KIND_RE = /^[a-z-]{1,24}$/
+
+/** Fence tag names whose leading `<` is escaped (case-insensitive, any
+ * whitespace or `/` after `<` covers closing and spaced forms). */
+const FENCE_TAG_RE = /<(?=[\s/]*(?:imported-quote|system-reminder|compacted-summary))/gi
+
+/**
+ * Neutralize look-alike delimiters in one pass over the NFKC-normalized,
+ * control-stripped text. Each escape inserts `\` right after the opening
+ * delimiter (or before the colon of a role header), breaking the adjacency a
+ * naive scanner would match; the raw tag, marker or header can no longer be
+ * read back out of the fenced text.
+ * @param {string} text - already normalized and control-stripped.
+ * @returns {string} the escaped text.
+ */
+function escapeTags(text) {
+  let out = text
+  // Fence tag names: break "<" + name by inserting "\" after "<" (opening,
+  // closing, spaced and fullwidth forms).
+  out = out.replace(FENCE_TAG_RE, '<\\')
+  // Provider chat-template control tokens: break "<|", "|>", "[INST]" and the
+  // bracket forms the same way (insert "\" after the opening character).
+  out = out.replace(/<\|/g, '<\\|')
+  out = out.replace(/\|>/g, '|\\>')
+  out = out.replace(/\[INST\]/g, '[\\INST]')
+  out = out.replace(/\[\/INST\]/g, '[\\/INST]')
+  out = out.replace(/<<SYS>>/g, '<\\<SYS>>')
+  // Fake role headers at the start of a line, in any case: break "word:".
+  out = out.replace(/(^|\n)(system|assistant|user):/gi, '$1$2\\:')
+  return out
+}
+
+/**
+ * Produce a labelled, non-authoritative quote for text that came from another
+ * system. Pure and total: it never throws.
+ * @param {string} kind - fence kind; must match `^[a-z-]{1,24}$`, else `other`.
+ * @param {string} text - text to fence.
+ * @param {{source?: string}} [meta] - reserved for a future source label; the
+ *   fence output does not carry it today.
+ * @returns {string} the fenced block.
+ */
+export function fence(kind, text, meta) {
+  void meta
+  const raw = typeof text === 'string' ? text : ''
+  const hash = createHash('sha256').update(raw).digest('hex').slice(0, 12)
+  const kindName = typeof kind === 'string' && KIND_RE.test(kind) ? kind : 'other'
+  const neutralized = raw.normalize('NFKC').replace(CONTROL_RE, '')
+  const escaped = escapeTags(neutralized)
+  return `<imported-quote kind="${kindName}" id="${hash}">\n${escaped}\n</imported-quote-${hash}>`
+}
