@@ -100,6 +100,15 @@ test('imported: the named skills are registered in the context of the agent', as
   assert.equal(agent.registered[1].source, 'claude-user')
 })
 
+test('imported: the limit of 128 is not used up by files or entries outside the preview', async (t) => {
+  const files = { 'owner/.claude/skills/mine/SKILL.md': skill('mine') }
+  for (let i = 0; i < 128; i++) files[`work/app/.claude/skills/a${i}/SKILL.md`] = skill(`a${i}`)
+  const tree = makeProject(t, { files })
+  const entries = [...Array(128).fill({ name: 'no file' }), entry('mine', 'user')]
+  const { value } = await exposureOf(tree).exposeSkills(fakeAgent(), entries, tree.project)
+  assert.deepEqual(value, { exposed: ['mine'], warnings: [] })
+})
+
 test('imported: a name that DSH ranks higher is left alone, a weaker one is not', async (t) => {
   const tree = makeProject(t, { files: SKILLS })
   const agent = fakeAgent([{ name: 'one', source: 'project-dsh' }, { name: 'two', source: 'user-dsh' }])

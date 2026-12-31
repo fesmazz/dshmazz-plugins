@@ -76,7 +76,10 @@ test('a command that cannot be read or followed matches', () => {
   for (const command of [undefined, null, 7, ['ls']]) assert.equal(matches('Bash(rm:*)', bash(command)), true)
   assert.equal(matches('Bash(rm:*)', { name: 'bash', arguments: null }), true)
   assert.equal(matches('Bash(rm:*)', bash(`${'env '.repeat(256)}ls`)), false)
-  assert.equal(matches('Bash(rm:*)', bash(`${'env '.repeat(257)}ls`)), true)
+  // Past the limit the command is not followed, and the word decides.
+  assert.equal(matches('Bash(rm:*)', bash(`${'env '.repeat(257)}rm x`)), true)
+  assert.equal(matches('Bash(rm:*)', bash(`${'env '.repeat(257)}ls`)), false)
+  assert.equal(matches('Bash(rm:*)', bash(`sudo -u me tar c ${'file '.repeat(400)}`)), false)
 })
 
 test('path patterns start at the root, the home, the project or the working directory', () => {
@@ -207,10 +210,9 @@ test('a wrapper, a shell option and eval lead to the command they run', () => {
     'bash -c "rm x"', "sh -c 'ls; rm x'", 'bash -lc "A=\'b c\' rm x"', 'bash -o pipefail -c "ls\nrm x"', 'sudo -u me bash -c "rm x"', 'xargs sh -c \'A="b c" rm\'',
     'eval "rm x"', 'eval rm x', "eval 'A=\"b c\"' rm x", 'bash -c "bash -c \\"A=\'b c\' rm x\\""',
   ]
-  check('Bash(rm:*)', bash, { yes, no: ['timeout 5 ls', 'nice rmdir x', 'bash -c "rmdir x"', 'eval "echo rm"', 'bash rm.sh', 'xargs ls'] })
-  // Scripts nested deeper than 16 are not followed.
-  assert.equal(matches('Bash(rm:*)', bash(`${'eval '.repeat(16)}ls`)), false)
-  assert.equal(matches('Bash(rm:*)', bash(`${'eval '.repeat(17)}ls`)), true)
+  check('Bash(rm:*)', bash, { yes, no: ['timeout 5 ls', 'nice rmdir x', 'bash -c "rmdir x"', 'eval "echo rmdir"', 'bash rm.sh', 'xargs ls'] })
+  assert.equal(matches('Bash(rm:*)', bash(`${'eval '.repeat(100)}rm x`)), true)
+  assert.equal(matches('Bash(rm:*)', bash(`${'eval '.repeat(100)}ls`)), false)
 })
 
 test('a space before the star of a prefix rule changes nothing', () => {
@@ -284,4 +286,58 @@ test('one work budget covers a decision; when it is spent the rule matches', () 
   assert.equal(matchPermissions(lists, { ...call, resolvedPaths: Array(2).fill(`/w/app/pkg/${'some/dir/'.repeat(10)}file.txt`) }, CTX), null)
   const commands = { deny: Array.from({ length: 1000 }, (_, i) => rulesOf(`Bash(tool${i} * --force *)`)[0]), ask: Array.from({ length: 1000 }, (_, i) => rulesOf(`Bash(tool${i}:*)`)[0]) }
   assert.equal(matchPermissions(commands, bash(`cat > notes.md <<'EOF'\n${'some words of a longer note.\n'.repeat(400)}EOF\nls`), CTX), null)
+})
+
+test('text that is not a simple command matches when it holds the command word', () => {
+  const tail = '\nA="x\ny" rm z\n2'
+  const yes = [
+    'eval -- "rm x"', 'eval -- rm x', 'coproc rm x', 'trap "rm x" EXIT', 'su -c "rm x"', '/bin/bash -lc "rm x"', 'for f do rm x; done', '$SUDO rm x', 'exec$X rm x',
+    `((1<<2))${tail}`, `x=$((1<<2))${tail}`, `x=$[1<<2]${tail}`, `a[1<<2]=1${tail}`, 'a[1 + 2]=3 rm x', 'a=(1 2) rm x',
+    'echo `echo \\`A="b c" rm x\\``', 'echo "${x:-$(rm y)}"', 'echo "unbalanced\nrm x', "bash -c $'ls\\nrm x'", "bash -c $'ls\\x0arm\\x20x'", 'bash -c "r\\$\'m\' x"', '$(echo a\\\\\nrm x)', '$(r\\\nm x)',
+    // Accepted: the word stands only in the text.
+    'cat <<EOF\nuse rm with care\nEOF', 'eval "echo rm"', 'git commit -m "$(date) rm"',
+  ]
+  const no = ['git status', 'npm test', 'echo "$(date)"', 'cat <<EOF\nrmdir, farm and rm_x\nEOF', 'for f in a; do rmdir $f; done', 'echo "${x}"', 'a=(1 2)']
+  check('Bash(rm:*)', bash, { yes, no })
+  check('Bash(*--force*)', bash, { yes: ['echo $(date)'], no: ['echo a'] })
+  check('Bash(npm run test*)', bash, { yes: ['$(npm run test:unit)', '$(npm run tests)'], no: ['$(npm run build)', '$(npm run retest)'] })
+})
+
+test('the words of a longer rule must stand in order and close together', () => {
+  const words = (n) => 'x '.repeat(n)
+  check('Bash(git push:*)', bash, {
+    yes: ['$(git push)', '$("git"  pu\\\nsh o)', `$(git ${words(127)}push)`, `$(git >${'x'.repeat(999)} push)`],
+    no: ['$(git status)', '$(push git)', '$(git pushy)', `$(git status; echo ${words(128)}push)`, `git commit -F - <<EOF\n${words(128)}push\nEOF`],
+  })
+})
+
+test('words and signs are split as the shell splits them', () => {
+  const yes = [
+    'A=\u00a0b rm x', 'A=x\u037e#y rm z', 'A=\u0338b rm x', "A=$$'\\' rm x'", '# a\\\nrm x', 'echo a\\\\\nrm x', '>&-rm x', 'env a-b=1 rm x', 'echo a#b; rm x',
+  ]
+  check('Bash(rm:*)', bash, { yes, no: ['echo a \\\nrm x', '# x'] })
+  check('Bash(echo 2)', bash, { yes: ['echo "2">x'], no: ['echo 2>x'] })
+})
+
+test('a rule that starts with a star matches a command that is too long to search', () => {
+  assert.equal(matches('Bash(*--force*)', bash(`echo ${'a'.repeat(16 * 1024)}`)), true)
+  assert.equal(matches('Bash(git * main)', bash(`echo ${'a'.repeat(16 * 1024)}`)), false)
+})
+
+test('a megabyte of syntax that is not followed is read in one pass', () => {
+  const MiB = 1024 * 1024
+  const fastest = (command) => Math.min(...[1, 2, 3].map(() => {
+    const started = process.hrtime.bigint()
+    assert.equal(matches('Bash(zz:*)', bash(command)), false)
+    return Number(process.hrtime.bigint() - started) / 1e6
+  }))
+  for (const share of [0.1, 0.5, 0.9]) {
+    const command = `${'<<A '.repeat((MiB * share) / 4)}\n${'\n'.repeat(MiB * (1 - share))}`
+    const ms = fastest(command)
+    assert.ok(ms < 200, `here-documents ${share}: ${Math.round(ms)} ms`)
+  }
+  for (const unit of ['\\', '$\\', '`', '(', 'eval ', 'a[', '\\n', 'git ']) {
+    const ms = fastest(`$(${unit.repeat(MiB / unit.length)}`)
+    assert.ok(ms < 1000, `${unit}: ${Math.round(ms)} ms`)
+  }
 })
