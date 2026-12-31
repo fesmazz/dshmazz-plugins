@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { compileRule, matchPermissions, matchRule } from '../src/settings.js'
+import { compileRule, matchPermissions, matchRule, pathArguments } from '../src/settings.js'
 
 // instructions-and-settings.md section 5, rules: a rule that matches too often
 // is safe, one that misses a call is not.
@@ -188,4 +188,100 @@ test('hostile rules and commands stay within a fixed time', () => {
   }
   const paths = Array.from({ length: 10000 }, (_, i) => rule('read', `/**/a${i}*/**/*b*c`))
   timed('10,000 path rules', () => matchPermissions({ deny: paths, ask: [] }, read(`/w/app/${'a1/'.repeat(50)}x`), CTX))
+})
+
+test('redirections, assignments, line joins and comments do not hide the command word', () => {
+  const yes = [
+    'rm>/dev/null -rf x', '2>/dev/null rm x', '>/dev/null rm x', '2>&1 rm x', '&>/dev/null rm x', '>&- rm x', '<in rm x', '<<<"a b" rm x', '{fd}>x rm y', '> "a b" rm x',
+    'r\\\nm x', 'rm \\\n x', 'A=b\\ c rm x', 'A="x y" "rm" x', 'env "A=b c" rm x', 'A="$(echo "a b")" rm x', 'A=$(date) rm x', "A=$'it\\'s a' rm x", 'A="x\ny" rm z',
+    '# don\'t\nA="x y" rm z', 'ls # it\'s\nA="x y" rm z', 'cat <<EOF\ndon\'t\nEOF\nA="x\ny" rm z', 'cat <<-\'E F\'\n\tdon\'t\n\tE F\nA="x\ny" rm z',
+    'x=$((1<<2))\nA="x\ny" rm z', 'diff <(rm x) y', 'case a in a) rm x;; esac',
+  ]
+  check('Bash(rm:*)', bash, { yes, no: ['rmdir>/dev/null x', '2>rm ls', 'ls >rm', 'ls 2>&1', 'echo "a b" rm', "A='rm x' ls", 'ls <<< rm'] })
+  check('Bash(git push:*)', bash, { yes: ['git push>/tmp/x', 'git 2>/dev/null push'], no: ['git pushy>/tmp/x'] })
+})
+
+test('a wrapper, a shell option and eval lead to the command they run', () => {
+  const yes = [
+    'timeout 5 rm x', 'timeout -s KILL 5 rm x', 'timeout "$T" rm x', 'nice rm x', 'nice -n 5 rm x', 'stdbuf -oL rm x', 'setsid rm x', 'builtin rm x', 'ls | xargs rm', 'xargs -n 1 rm',
+    'bash -c "rm x"', "sh -c 'ls; rm x'", 'bash -lc "A=\'b c\' rm x"', 'bash -o pipefail -c "ls\nrm x"', 'sudo -u me bash -c "rm x"', 'xargs sh -c \'A="b c" rm\'',
+    'eval "rm x"', 'eval rm x', "eval 'A=\"b c\"' rm x", 'bash -c "bash -c \\"A=\'b c\' rm x\\""',
+  ]
+  check('Bash(rm:*)', bash, { yes, no: ['timeout 5 ls', 'nice rmdir x', 'bash -c "rmdir x"', 'eval "echo rm"', 'bash rm.sh', 'xargs ls'] })
+  // Scripts nested deeper than 16 are not followed.
+  assert.equal(matches('Bash(rm:*)', bash(`${'eval '.repeat(16)}ls`)), false)
+  assert.equal(matches('Bash(rm:*)', bash(`${'eval '.repeat(17)}ls`)), true)
+})
+
+test('a space before the star of a prefix rule changes nothing', () => {
+  check('Bash(git push :*)', bash, { yes: ['git push', 'git push origin'], no: ['git pushy', 'git pull'] })
+})
+
+test('a rule covers the other DSH tools that do the same work', () => {
+  const send = { name: 'terminal_send', arguments: { sessionId: 't', text: 'r' } }
+  assert.deepEqual([matches('Bash', send), matches('Bash(rm:*)', send), matches('Read', send)], [true, true, false])
+  const image = (path) => ({ name: 'read_image', arguments: { file_path: 'x' }, resolvedPaths: [path] })
+  check('Read(/secrets/**)', image, { yes: ['/w/app/secrets/a.png'], no: ['/w/app/a.png'] })
+  const flow = { name: 'workflow', arguments: { script: '', meta: { name: 'x', description: 'y' } } }
+  assert.deepEqual([matches('Agent', flow), matches('Task(reviewer)', flow), matches('Bash', flow)], [true, true, false])
+  for (const tool of ['Edit', 'Write']) {
+    const editor = (path) => ({ name: 'str_replace_editor', arguments: { command: 'create', path }, resolvedPaths: [path] })
+    check(`${tool}(/a/**)`, editor, { yes: ['/w/app/a/b'], no: ['/w/app/b'] })
+    assert.equal(matches(`${tool}(/a/**)`, { name: 'str_replace_editor', arguments: {} }), true)
+  }
+})
+
+test('a patch is matched by every path it names, and always when it cannot be read', () => {
+  const patch = (...lines) => ({ name: 'apply_patch', arguments: { input: ['*** Begin Patch', ...lines, '*** End Patch'].join('\n') } })
+  for (const raw of ['Edit(./secrets/**)', 'Write(./secrets/**)']) {
+    for (const lines of [
+      ['*** Add File: secrets/a', '+x'], ['*** Update File: b', '@@', '-x', '+y', '*** Delete File: ./secrets/a'], ['*** Update File: b', '*** Move to: x/../secrets/a'],
+      ['*** Add File: /w/app/pkg/secrets/a'], ['*** Add File: ~/x'], ['***Add File: b'], ['*** Add File:'], ['*** Rename File: b'], ['+*** Add File: b'],
+    ]) assert.equal(matches(raw, patch(...lines)), true, `${raw} ${lines}`)
+    assert.equal(matches(raw, patch('*** Add File: b', '+*** Add File: secrets/a', '*** End of File')), false)
+    assert.equal(matches(raw, { ...patch('*** Add File: b'), resolvedPaths: ['/w/app/pkg/b', '/w/app/pkg/secrets/a'] }), true)
+    assert.equal(matches(raw, { name: 'apply_patch', arguments: {} }), true)
+  }
+  assert.equal(matches('Read(./secrets/**)', patch('*** Add File: secrets/a')), false)
+  assert.deepEqual(pathArguments(patch('*** Add File: a b', '+x', '*** Update File: c', '*** Move to: d')), ['a b', 'c', 'd'])
+  assert.deepEqual([pathArguments(patch()), pathArguments(read('/x')), pathArguments({ name: 'read', arguments: { path: 7 } })], [null, ['given'], null])
+})
+
+test('a rule on a link matches by the lexical path and a rule on its target by the real path', () => {
+  const linked = read('/w/app/current/key', '/data/v1/key')
+  for (const [raw, expected] of [['Read(/current/**)', true], ['Read(//data/**)', true], ['Read(/other/**)', false]]) assert.equal(matches(raw, linked), expected, raw)
+})
+
+test('composed and decomposed names are the same name', () => {
+  const [composed, decomposed] = ['caf\u00e9', 'cafe\u0301']
+  for (const [rule, given] of [[composed, decomposed], [decomposed, composed]]) {
+    assert.equal(matches(`Read(/${rule}/**)`, read(`/w/app/${given}/a`)), true)
+    assert.equal(matches(`Bash(${rule}:*)`, bash(`${given} x`)), true)
+    assert.equal(matches(`Agent(${rule})`, { name: 'subagent', arguments: { name: given } }), true)
+  }
+})
+
+test('a skill rule is read in the spelling under which the skill is exposed', () => {
+  const skill = (name) => ({ name: 'skill', arguments: { name } })
+  for (const raw of ['Skill(my_deploy)', 'Skill(My deploy)', 'Skill(my-deploy:*)']) check(raw, skill, { yes: ['my-deploy', 'my_deploy'], no: ['mydeploy', 'my-deploy-2'] })
+})
+
+test('one work budget covers a decision; when it is spent the rule matches', () => {
+  const path = `/w/app/pkg/${'a/'.repeat(1895)}c`
+  const hostile = Array.from({ length: 500 }, () => rulesOf(`Edit(**/${'?/'.repeat(240)}b)`)).flat()
+  const call = { name: 'edit', arguments: { file_path: 'x' }, resolvedPaths: [path] }
+  const started = process.hrtime.bigint()
+  const found = matchPermissions({ deny: hostile, ask: [] }, call, CTX)
+  const ms = Number(process.hrtime.bigint() - started) / 1e6
+  assert.equal(found?.decision, 'deny')
+  // About 30 ms on the build machine; the unbounded search took 27 s.
+  assert.ok(ms < 1000, `${Math.round(ms)} ms`)
+
+  // Full lists of ordinary rules stay inside the budget.
+  const lists = {
+    deny: Array.from({ length: 1000 }, (_, i) => rulesOf(`Edit(**/dir${i}/**/*.k*y)`)).flat(), ask: Array.from({ length: 1000 }, (_, i) => rulesOf(`Edit(name${i}.txt)`)).flat(),
+  }
+  assert.equal(matchPermissions(lists, { ...call, resolvedPaths: Array(2).fill(`/w/app/pkg/${'some/dir/'.repeat(10)}file.txt`) }, CTX), null)
+  const commands = { deny: Array.from({ length: 1000 }, (_, i) => rulesOf(`Bash(tool${i} * --force *)`)[0]), ask: Array.from({ length: 1000 }, (_, i) => rulesOf(`Bash(tool${i}:*)`)[0]) }
+  assert.equal(matchPermissions(commands, bash(`cat > notes.md <<'EOF'\n${'some words of a longer note.\n'.repeat(400)}EOF\nls`), CTX), null)
 })

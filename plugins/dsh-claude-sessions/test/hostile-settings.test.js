@@ -83,9 +83,27 @@ test('.mcp.json and every other file stay unopened (instrumented fs)', async (t)
 test('a settings file that links elsewhere, is world-writable or is binary is skipped and counted', async (t) => {
   const deny = JSON.stringify({ permissions: { deny: ['Bash'] } })
   const outside = makeProject(t, { files: { 'work/other/s.json': deny }, links: { 'work/app/.claude/settings.json': '../../other/s.json' } })
-  assert.deepEqual([(await load(outside)).permissions.deny, (await load(outside)).warnings], [[], [{ code: 'import-escape', count: 1 }]])
+  assert.deepEqual([(await load(outside)).permissions.deny, (await load(outside)).warnings], [[], [{ code: 'settings-refused:project', count: 1 }]])
 
   const open = makeProject(t, { files: { 'work/app/.claude/settings.json': deny, 'work/app/.claude/settings.local.json': Buffer.from([0xff, 0, 0xff]) } })
   fs.chmodSync(`${open.project}/.claude/settings.json`, 0o666)
-  assert.deepEqual((await load(open)).warnings, [{ code: 'denied', count: 1 }, { code: 'binary', count: 1 }])
+  assert.deepEqual((await load(open)).warnings, [{ code: 'settings-refused:project', count: 1 }, { code: 'settings-refused:local', count: 1 }])
+})
+
+test('refused user settings are told apart from absent ones, whatever the reason', async (t) => {
+  const deny = JSON.stringify({ permissions: { deny: ['Bash'] } })
+  const file = 'owner/.claude/settings.json'
+  const refused = [{ code: 'settings-refused:user', count: 1 }]
+  const run = async (options, prepare = () => {}) => {
+    const tree = makeProject(t, options)
+    prepare(`${tree.userClaude}/settings.json`)
+    return (await load(tree)).warnings
+  }
+  assert.deepEqual(await run({}), [])
+  assert.deepEqual(await run({ files: { [file]: deny } }), [])
+  assert.deepEqual(await run({ files: { 'x/s.json': deny }, links: { [file]: '../../x/s.json' } }), refused)
+  assert.deepEqual(await run({ files: { [file]: deny } }, (path) => fs.linkSync(path, `${path}.other`)), refused)
+  assert.deepEqual(await run({ files: { [file]: deny } }, (path) => fs.chmodSync(path, 0o666)), refused)
+  assert.deepEqual(await run({ files: { [file]: `${deny}${' '.repeat(256 * 1024)}` } }), refused)
+  for (const text of ['{ // no', '[]', '{"permissions":[]}']) assert.deepEqual(await run({ files: { [file]: text } }), refused, text)
 })
