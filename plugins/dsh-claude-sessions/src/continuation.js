@@ -16,11 +16,20 @@
  * plugin's own notice out of the events, and the readers accept only the
  * unbroken block of lines above. The same words anywhere else are plain text.
  *
- * The module is pure and total: no function throws and none performs I/O.
+ * `createLedger` keeps the list of continued Sessions outside the Claude store
+ * (session-import.md 4.6). It reaches the file through the functions of
+ * `ledger-fs.js` and the Sessions through DSH, both handed in.
+ *
+ * Everything else here is pure and total: no function throws and none performs
+ * I/O.
  */
 
 import { LOCAL_ID_PATTERN } from './format.js'
+import {
+  cleanEntry, ledgerEntryOf, ledgerPathFor, ledgerRegions, parseLedger, serializeLedger, verifyEntry,
+} from './ledger.js'
 import { isValidFolderKey, isValidId } from './paths.js'
+import { err, isErr, ok } from './result.js'
 
 /** `source.kind` of every message this plugin writes into a Session. */
 export const SOURCE_KIND = 'claude-sessions'
@@ -266,4 +275,261 @@ export function noticeTextOf(events) {
   const content = notice?.data.content
   if (!Array.isArray(content) || content.length !== 1) return undefined
   return content[0]?.type === 'text' && typeof content[0].text === 'string' ? content[0].text : undefined
+}
+
+// ---- ledger ----
+
+/** Stored Sessions that a rebuild looks at. */
+export const MAX_REBUILD_HEADERS = 20000
+/** Continuations shown per transcript, the newest first. */
+export const MAX_SHOWN = 10
+/** The longest delay a timer takes. */
+const MAX_TIMER_MS = 2 ** 31 - 1
+
+/** The answer of a promise, or a throw as soon as the signal aborts. */
+async function until(promise, signal) {
+  if (signal === undefined) return promise
+  let stop
+  const aborted = new Promise((_, reject) => {
+    stop = () => reject(new Error('aborted'))
+    signal.addEventListener('abort', stop, { once: true })
+    if (signal.aborted) stop()
+  })
+  try {
+    return await Promise.race([promise, aborted])
+  } finally {
+    signal.removeEventListener('abort', stop)
+  }
+}
+
+/** The marker of a stored Session, or undefined. Only its first events are read. */
+async function storedMarker(persistence, sessionId, signal) {
+  const handle = await persistence.open(sessionId, 'read', { signal })
+  try {
+    const { events } = await handle.read(0, NOTICE_WINDOW, { signal })
+    return readMarker(noticeTextOf(events))
+  } finally {
+    await handle.close().catch(() => {})
+  }
+}
+
+/**
+ * True when a Session can be the one its marker speaks of. A subagent forked from
+ * a continued Session starts with a copy of its events, marker included, and is
+ * no import: a root must have the id of its transcript, a child must be a
+ * subagent.
+ */
+function isOwnMarker(marker, header) {
+  if (marker.role === 'child') return header.origin === 'subagent'
+  return Array.from({ length: MAX_IMPORTS }, (_, i) => sessionIdFor(marker.transcript, i + 1)).includes(header.id)
+}
+
+/** Drop the forks of restored children: the same child marker as the parent. */
+function withoutForks(found) {
+  const transcripts = new Map(found.map(({ entry }) => [entry.session, entry.transcript]))
+  return found.filter(({ entry, parent }) => entry.role === 'root' || transcripts.get(parent) !== entry.transcript)
+}
+
+/**
+ * The ledger of one plugin instance. Make one per process: all writes go through
+ * its queue. An import and its gate only ever call `recordContinuation`.
+ *
+ * @param {object} deps
+ * @param {object} deps.config - a normalized configuration (`ledger.*`,
+ *   `store.dir`, `instructions.userClaudeDir`).
+ * @param {Record<string, string|undefined>} deps.env - for `DSH_HOME`.
+ * @param {{readLedger: Function, writeLedgerAtomic: Function, setAside: Function}} deps.files -
+ *   the module `ledger-fs.js`.
+ * @param {() => number} deps.now - the clock, in milliseconds.
+ * @param {(ms: number) => AbortSignal} [deps.deadline]
+ */
+export function createLedger({ config, env, files, now, deadline = (ms) => AbortSignal.timeout(ms) }) {
+  const maxEntries = config['ledger.maxEntries']
+  const maxBytes = config['ledger.maxBytes']
+  const regions = ledgerRegions(config)
+  const place = ledgerPathFor(config, env)
+  /** Set once the path is refused: the ledger then stays off for this run. */
+  let refused = isErr(place) ? place : undefined
+  /** Sessions seen to be missing; the next write leaves them out. */
+  const gone = new Set()
+  /** Entries recorded while a rebuild scans, which it may not have seen. */
+  let recent
+  let queue = Promise.resolve()
+
+  const isOff = () => !config['ledger.enabled'] || refused !== undefined
+
+  /** Run one file call and remember a refused path. */
+  async function onFile(call) {
+    const result = await call({ regions, maxBytes })
+    if (isErr(result) && result.code === 'ledger-path-refused') refused = result
+    return result
+  }
+
+  /** Run after all earlier writes. */
+  function enqueue(work) {
+    const turn = queue.then(work)
+    queue = turn.catch(() => {})
+    return turn
+  }
+
+  /** Read the file and say in what state it is; `isBad` files may be set aside. */
+  async function load() {
+    const empty = { entries: [], discarded: 0, warnings: [], isBad: false }
+    const read = await onFile((access) => files.readLedger(place.value, access))
+    if (isErr(read)) {
+      if (refused !== undefined) return { ...empty, state: 'off', warnings: [read.code] }
+      const warnings = read.code === 'ledger-untrusted' ? [read.code, 'ledger-corrupt'] : ['ledger-corrupt']
+      return { ...empty, state: 'corrupt', warnings, isBad: read.code !== 'io-error', isUnreadable: read.code === 'io-error' }
+    }
+    if (read.value === null) return { ...empty, state: 'missing' }
+    const { entries, discarded, corrupt } = parseLedger(read.value, { maxEntries })
+    if (corrupt) return { ...empty, state: 'corrupt', warnings: ['ledger-corrupt'], isBad: true }
+    return { ...empty, state: 'ok', entries, discarded, warnings: discarded > 0 ? ['ledger-discarded'] : [] }
+  }
+
+  /** Replace the file with `change(current entries)`. Runs inside the queue. */
+  async function rewrite(change) {
+    const current = await load()
+    if (refused !== undefined) return refused
+    // A read that failed for another reason says nothing about the content.
+    if (current.isUnreadable) return err('ledger-write-failed', 'the ledger could not be read')
+    if (current.isBad && isErr(await onFile((access) => files.setAside(place.value, access)))) {
+      return refused ?? err('ledger-write-failed', 'the damaged ledger could not be set aside')
+    }
+    const { text, entries, dropped } = serializeLedger(change(current.entries), { maxEntries, maxBytes, nowMs: now() })
+    if (isErr(await onFile((access) => files.writeLedgerAtomic(place.value, text, access)))) {
+      return refused ?? err('ledger-write-failed', 'the ledger could not be written')
+    }
+    gone.clear()
+    return ok({ entries, dropped, discarded: current.discarded, warnings: current.warnings })
+  }
+
+  const failed = () => err('ledger-write-failed', 'the ledger could not be updated')
+
+  /**
+   * Add one continuation, after its Session was written. Fail-soft: it never
+   * throws, and a failure is a warning of the import, not an error.
+   *
+   * @param {object} entry - a `LedgerEntry` of `ledger.js`: exactly
+   *   `ledgerEntryOf(marker, sessionId)` with the marker of the seed notice:
+   *   `{ transcript, session, importedAtMs, role: 'root'|'child', root: uuid|null,
+   *   counts: { entries, dropped, bytes }, rules: 'on'|'off' }`. Any other or
+   *   missing field makes it invalid.
+   * @returns {Promise<object>} Result of `{ recorded, entries, dropped, discarded,
+   *   warnings }`, with `recorded: false` when the ledger is switched off; or
+   *   `ledger-write-failed` or `ledger-path-refused`, to be shown as a warning.
+   */
+  async function recordContinuation(entry) {
+    if (!config['ledger.enabled']) return ok({ recorded: false, entries: 0, dropped: 0, discarded: 0, warnings: [] })
+    if (refused !== undefined) return refused
+    const clean = cleanEntry(entry)
+    if (clean === undefined) return err('ledger-write-failed', 'the ledger entry is not valid')
+    recent?.push(clean)
+    try {
+      const written = await enqueue(() => rewrite((entries) => [...entries.filter(({ session }) => !gone.has(session)), clean]))
+      return isErr(written) ? written : ok({ recorded: true, ...written.value })
+    } catch {
+      return failed()
+    }
+  }
+
+  /** The entries that the stored Sessions prove. A Session is read one at a time. */
+  async function scanSessions(persistence, signal) {
+    const all = await until(persistence.list({ signal }), signal)
+    const candidates = all.map(({ header }) => header)
+      .filter(({ id, origin }) => typeof id === 'string' && (id.startsWith('claude-') || origin === 'subagent'))
+      // Newest first, so that a bound costs the oldest.
+      .sort((a, b) => b.createdAt - a.createdAt)
+    const found = []
+    let skipped = 0
+    let isTruncated = candidates.length > MAX_REBUILD_HEADERS
+    for (const header of candidates.slice(0, MAX_REBUILD_HEADERS)) {
+      const marker = await until(storedMarker(persistence, header.id, signal), signal).catch(() => undefined)
+      if (signal.aborted) {
+        isTruncated = true
+        break
+      }
+      const entry = marker !== undefined && isOwnMarker(marker, header) ? cleanEntry(ledgerEntryOf(marker, header.id)) : undefined
+      if (entry === undefined) skipped++
+      else found.push({ entry, parent: header.parentSession })
+    }
+    const entries = withoutForks(found).map(({ entry }) => entry)
+    return { entries, skipped: skipped + found.length - entries.length, isTruncated }
+  }
+
+  /**
+   * Write the ledger anew from the markers of the stored Sessions. For the typed
+   * command only: no tool may reach it.
+   * @param {{persistence: object}} services - DSH's `sessionPersistence`.
+   * @param {{signal?: AbortSignal}} [options] - an abort writes nothing.
+   * @returns {Promise<object>} Result of `{ entries, skipped, dropped, discarded,
+   *   truncated, warnings }`; `truncated` when a bound cut the scan and the ledger
+   *   holds the newest Sessions only; or `busy`, `aborted`, `ledger-path-refused`
+   *   or `ledger-write-failed`.
+   */
+  async function rebuildLedger({ persistence }, { signal } = {}) {
+    if (refused !== undefined) return refused
+    if (isOff()) return err('ledger-write-failed', 'the ledger is switched off')
+    if (recent !== undefined) return err('busy', 'a rebuild is running')
+    recent = []
+    try {
+      const limit = deadline(Math.min(config['ledger.rebuildTimeMs'], MAX_TIMER_MS))
+      const scan = await scanSessions(persistence, signal === undefined ? limit : AbortSignal.any([signal, limit]))
+      if (signal?.aborted) return err('aborted', 'the rebuild was cancelled')
+      const written = await enqueue(() => rewrite(() => [...scan.entries, ...recent]))
+      return isErr(written) ? written : ok({ ...written.value, skipped: scan.skipped, truncated: scan.isTruncated })
+    } catch {
+      return signal?.aborted ? err('aborted', 'the rebuild was cancelled') : failed()
+    } finally {
+      recent = undefined
+    }
+  }
+
+  /** Check the entries of one transcript; the values shown come from the marker when there is one. */
+  async function verified(entries, persistence, signal) {
+    const rows = []
+    let mismatched = 0
+    for (const entry of entries) {
+      let marker
+      const state = await verifyEntry(entry, {
+        stat: (session) => until(persistence.stat(session, { signal }), signal),
+        readMarker: async (session) => (marker = await until(storedMarker(persistence, session, signal), signal)),
+      })
+      if (state === 'gone' && gone.size < maxEntries) gone.add(entry.session)
+      if (state === 'mismatch') mismatched++
+      if (state === 'ok' || state === 'unverified') {
+        const { session, importedAtMs, role } = marker === undefined ? entry : ledgerEntryOf(marker, entry.session)
+        rows.push({ session, importedAtMs, role, state })
+      }
+    }
+    return { rows, mismatched }
+  }
+
+  /**
+   * Which Sessions continue these transcripts, for the list and the preview. A
+   * hint for the reader, checked against each Session; it decides nothing. It
+   * writes nothing: a damaged file stays until the next record or rebuild.
+   * @param {{persistence: object}} services
+   * @param {string[]} transcripts - the ids of one page.
+   * @param {{signal?: AbortSignal}} [options]
+   * @returns {Promise<{state: 'ok'|'missing'|'corrupt'|'off', discarded: number,
+   *   mismatched: number, warnings: string[], continued: Record<string,
+   *   {session: string, importedAtMs: number, role: string, state: 'ok'|'unverified'}[]>}>}
+   */
+  async function continuedIn({ persistence }, transcripts, { signal } = {}) {
+    const off = { state: 'off', discarded: 0, mismatched: 0, warnings: refused === undefined ? [] : [refused.code], continued: {} }
+    if (isOff()) return off
+    const { state, entries, discarded, warnings } = await load()
+    const continued = {}
+    let mismatched = 0
+    for (const transcript of new Set(transcripts)) {
+      const own = entries.filter((entry) => entry.transcript === transcript).slice(-MAX_SHOWN).reverse()
+      const checked = await verified(own, persistence, signal)
+      mismatched += checked.mismatched
+      if (checked.rows.length > 0) continued[transcript] = checked.rows
+    }
+    return { state, discarded, mismatched, warnings: mismatched > 0 ? [...warnings, 'ledger-mismatch'] : warnings, continued }
+  }
+
+  return Object.freeze({ recordContinuation, rebuildLedger, continuedIn })
 }

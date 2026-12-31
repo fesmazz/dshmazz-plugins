@@ -381,9 +381,9 @@ Test file names that carry a threat-model acceptance criterion are fixed by the 
 | 12 | Token estimate within 25% of the provider's count | live check | Verify: SI-V12 |
 | 13 | No-assistant first step and trailing notices are accepted by the loop | live check | Verify: SI-V3 |
 | 14 | Only the previewed skill names are exposed, per agent, only in Sessions with the marker (AC-21, seed and delivery side) | `seed-notice.test.js`, `delivery.test.js` | Pending; Verify: `agent.ctx.skills.register` from plain JS (instructions-and-settings 6) |
-| 15 | The continuation ledger is the only file the plugin writes, it lives outside the Claude store, the user Claude folder and every repository, mode 600, atomic, bounded, closed schema (AC-44) | `ledger-file.test.js`, `ledger-path.test.js` | Pending; Verify: SI-V16 |
-| 16 | The ledger is only a hint verified against the Session marker and never redirects an import (AC-45) | `ledger-hint.test.js` | Pending |
-| 17 | The ledger holds no transcript content and is rebuilt from the markers (AC-46) | `ledger-rebuild.test.js` | Pending |
+| 15 | The continuation ledger is the only file the plugin writes, it lives outside the Claude store, the user Claude folder and every repository, mode 600, atomic, bounded, closed schema (AC-44) | `ledger-file.test.js`, `ledger-path.test.js` | Passing; Verify: SI-V16 |
+| 16 | The ledger is only a hint verified against the Session marker and never redirects an import (AC-45) | `ledger-hint.test.js` | Passing (ledger side; the import side follows with its package) |
+| 17 | The ledger holds no transcript content and is rebuilt from the markers (AC-46) | `ledger-rebuild.test.js` | Passing |
 | 18 | A tree import is one confirmation over a named list with a total cap; the root import records the list and writes no child; child admission is sequential under the global budget | `import-tree.test.js`, `import-lock.test.js` | Pending |
 | 19 | The marker is accepted only from the plugin's notice at its position, carries no paths and no cwd (AC-22) | `marker.test.js` | Passing |
 | 20 | The charge, lock and abort listener are held until `close` returns and released on every path; concurrent imports of one id are refused (AC-31) | `import-lock.test.js` | Pending |

@@ -7,10 +7,10 @@ import { join } from 'node:path'
 import { createSeam } from '../src/store-fs.js'
 
 // INV-2 / INV-3 / AC-07 (threat model) and transcript-reader.md criterion 1:
-// `store-fs.js` is the only `src/` module importing `node:fs` for reading
-// (until `ledger-fs.js` lands in WP-34), it exposes only the listed read
-// functions, passes no write flag, and nothing under `src/` creates a
-// directory. The runtime part (write-path spy) is extended to a full import
+// `store-fs.js` is the only `src/` module importing `node:fs` for reading, it
+// exposes only the listed read functions and passes no write flag. The second
+// importer, `ledger-fs.js`, writes the ledger and creates its directory, and
+// nothing else under `src/` creates one. The runtime part (write-path spy) is extended to a full import
 // in WP-46; here it covers the seam's own operations with a negative control.
 
 const SRC = new URL('../src', import.meta.url).pathname
@@ -50,12 +50,12 @@ const SEAM_KEYS = ['open', 'read', 'close', 'stat', 'lstat', 'fstat', 'readdir',
 // Static checks
 // ---------------------------------------------------------------------------
 
-test('exactly store-fs.js (and later ledger-fs.js) import node:fs in src/', () => {
+test('exactly store-fs.js and ledger-fs.js import node:fs in src/', () => {
   const importers = srcFiles().filter((file) => {
     const specifiers = importSpecifiers(readFileSync(join(SRC, file), 'utf8'))
-    return specifiers.some((spec) => spec === 'node:fs' || spec === 'node:fs/promises')
+    return specifiers.some((spec) => /^(node:)?fs(\/promises)?$/.test(spec))
   })
-  assert.deepEqual(importers, ['store-fs.js'])
+  assert.deepEqual(importers.sort(), ['ledger-fs.js', 'store-fs.js'])
 })
 
 test('store-fs.js references no write-capable identifier or write flag', () => {
@@ -64,12 +64,24 @@ test('store-fs.js references no write-capable identifier or write flag', () => {
   assert.deepEqual(found, [], `forbidden write identifiers found: ${JSON.stringify(found)}`)
 })
 
-test('no module under src/ creates a directory (the only future mkdir is ledger-fs.js)', () => {
+test('the only directory creation under src/ is the ledger directory', () => {
   const creators = srcFiles().filter((file) => {
     const code = stripComments(readFileSync(join(SRC, file), 'utf8'))
-    return /\bmkdir\b/.test(code)
+    return /\bmkdir(Sync)?\b/.test(code)
   })
-  assert.deepEqual(creators, [], `unexpected directory creation in: ${JSON.stringify(creators)}`)
+  assert.deepEqual(creators, ['ledger-fs.js'], `unexpected directory creation in: ${JSON.stringify(creators)}`)
+})
+
+test('ledger-fs.js writes only to names built from the ledger directory', () => {
+  const code = stripComments(readFileSync(join(SRC, 'ledger-fs.js'), 'utf8'))
+  const calls = FORBIDDEN_WRITE.filter((word) => !word.startsWith('O_')).flatMap((word) => [...code.matchAll(new RegExp(`\\w+\\.${word}\\(.*`, 'g'))].map(([line]) => line))
+  assert.deepEqual(calls.map((line) => line.slice(0, line.indexOf('(') + 1)).sort(), [
+    'api.mkdir(', 'api.rename(', 'api.rename(', 'api.unlink(', 'handle.writeFile(',
+  ])
+  for (const line of calls) {
+    assert.match(line, /^(api\.mkdir\(dir, \{ mode: 0o700 \}\)|api\.rename\((temp|join\(place\.dir, LEDGER_FILE\)), join\(place\.dir, |api\.unlink\(temp\)|handle\.writeFile\(text, 'utf8'\))/)
+  }
+  assert.ok(!/recursive|\bfs\.\w+\(/.test(code), 'a recursive or a direct call')
 })
 
 test('createSeam exposes exactly the listed read functions', () => {
