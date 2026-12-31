@@ -81,6 +81,11 @@ export function dshToolFor(claudeTool) {
   return typeof claudeTool === 'string' ? findRow(claudeTool).row.dsh : null
 }
 
+/** The hint of a row, unless it names a DSH tool that the agent cannot see. */
+function usableHint(row, available) {
+  return available instanceof Set && !row.hintTools.every((tool) => available.has(tool)) ? null : row.hint
+}
+
 /** Convert the harmless type drifts of 3.3 rule 1. */
 function coerce(value, spec) {
   if (typeof value === 'string') {
@@ -203,11 +208,32 @@ function todoArguments(row, reader) {
   return todos === null ? null : { todos }
 }
 
+/** The ids of a question list. Each is unique, because an answer refers to its
+ * question by id: a recorded id is kept the first time, and `q<n>` with the next
+ * free number stands for a missing or repeated one. */
+class QuestionIds {
+  constructor(questions) {
+    this.recorded = new Set(Array.isArray(questions) ? questions.slice(0, MAX_LIST_ITEMS).map((item) => item?.id) : [])
+    this.used = new Set()
+  }
+
+  next(own, index) {
+    let id = own
+    for (let n = index + 1; id === undefined || this.used.has(id); n++) id = this.recorded.has(`q${n}`) ? undefined : `q${n}`
+    this.used.add(id)
+    return id
+  }
+}
+
 function questionArguments(row, reader) {
   const spec = DSH_SCHEMAS[row.dsh].properties.questions.items.properties
-  const questions = rebuildList(reader.take(['questions']), reader, (item, index) => {
-    const id = item.take(['id'], (value) => typeof value === 'string' && value !== '')
-    const question = { id: id ?? `q${index + 1}`, question: item.take(['question']) }
+  const recorded = reader.take(['questions'])
+  const ids = new QuestionIds(recorded)
+  const questions = rebuildList(recorded, reader, (item, index) => {
+    const own = item.take(['id'], (value) => typeof value === 'string' && value !== '')
+    const id = ids.next(own, index)
+    if (own !== undefined && id !== own) item.coerced.add('id')
+    const question = { id, question: item.take(['question']) }
     assign(question, 'header', item.fit('header', item.take(['header']), spec.header, false))
     assign(question, 'options', optionList(item))
     assign(question, 'multi_select', item.fit('multi_select', item.take(['multiSelect', 'multi_select']), spec.multi_select, false))
@@ -279,20 +305,17 @@ const note = (disposition, family, text, hint = null) => ({ kind: 'note', dispos
 
 /** The note for a tool that the table does not map. */
 function rowNote(call, row) {
-  const { shown, input, config } = call
+  const { input, config } = call
+  const hint = usableHint(row, call.available)
   const message = MESSAGE_NOTES[row.family]
   if (message !== undefined) {
     const say = (text) => (text === null ? inputQuote(call) : quote('tool-input', text, limitOf(config, 'noteResultBytes')))
-    return note(row.disposition, row.family, message(input, say), row.hint)
+    return note(row.disposition, row.family, message(input, say), hint)
   }
-  return alternativeNote(call, row.disposition, row.family, row.hint)
-}
-
-function alternativeNote(call, disposition, family, hint) {
-  const text = disposition === 'note' && hint !== null
-    ? NOTE_TEXT.alternative(call.shown, family, hint.replace(/\.$/, ''), inputQuote(call))
-    : NOTE_TEXT.missing(call.shown, family, inputQuote(call))
-  return note(disposition, family, text, hint)
+  const text = row.disposition === 'note' && hint !== null
+    ? NOTE_TEXT.alternative(call.shown, row.family, hint.replace(/\.$/, ''), inputQuote(call))
+    : NOTE_TEXT.missing(call.shown, row.family, inputQuote(call))
+  return note(row.disposition, row.family, text, hint)
 }
 
 function inputQuote({ input, config }) {
@@ -306,7 +329,7 @@ function inputQuote({ input, config }) {
  * @param {{tsMs?: number|null, config?: object, linked?: Map<string, string>|null,
  *   available?: Set<string>|null, unknownIndex?: number}} ctx - `linked` maps the
  *   linked-session ids confirmed at import to teammate names; `available` holds
- *   the DSH tools the continued agent can see (null: trust the table);
+ *   the DSH tools of `NAMED_TOOLS` the agent can see (null: trust the table);
  *   `unknownIndex` is the `n` of `displayName` for a name that cannot be shown.
  * @returns {object} a `CallMapping` (tool-mapping 2).
  */
@@ -314,13 +337,13 @@ export function mapCall(use, ctx) {
   const { config, linked = null, available = null, unknownIndex } = ctx ?? {}
   const name = typeof use?.name === 'string' ? use.name : ''
   const { row, drift } = findRow(name)
-  const call = { shown: displayName(name, unknownIndex), input: use?.input, config }
+  const call = { shown: displayName(name, unknownIndex), input: use?.input, config, available }
   if (row.disposition !== 'map') return rowNote(call, row)
 
   const input = isRecord(call.input) ? call.input : null
   const teammate = row.build === 'message' ? teammateOf(input ?? {}, linked) : null
   if (row.build === 'message' && teammate === null) {
-    return alternativeNote(call, 'note', row.family, 'no restored teammate for that id')
+    return note('note', row.family, NOTE_TEXT.noTeammate(call.shown, row.family, inputQuote(call)), 'no restored teammate for that id')
   }
   if (available instanceof Set && !available.has(row.dsh)) {
     return note('note', 'tool-disabled', NOTE_TEXT.disabled(call.shown, 'tool-disabled', row.dsh, inputQuote(call)))
@@ -418,7 +441,7 @@ export function unavailable(stats, opts) {
     } else if (mapped) {
       renamed.push(LIST_TEXT.renamed(shown, row.dsh, row.detail))
     } else {
-      missing.push(LIST_TEXT.missing(shown, calls, FAMILY_REASONS[row.family], row.hint))
+      missing.push(LIST_TEXT.missing(shown, calls, FAMILY_REASONS[row.family], usableHint(row, available)))
     }
   }
   return [
@@ -429,9 +452,13 @@ export function unavailable(stats, opts) {
 
 /**
  * One line per mapped tool in the history whose result has another shape here.
+ * A tool that is not available gets no line: `unavailable` already lists it.
  * @param {{name: string, calls: number}[]} stats - `ToolStat[]` of the model.
+ * @param {{available?: Set<string>|null}} [opts]
  * @returns {string[]} distinct lines in first-seen order.
  */
-export function toolNotes(stats) {
-  return [...new Set(readStats(stats).map(({ row }) => row.note).filter((line) => typeof line === 'string'))]
+export function toolNotes(stats, opts) {
+  const { available = null } = opts ?? {}
+  const visible = ({ row }) => typeof row.note === 'string' && !(available instanceof Set && !available.has(row.dsh))
+  return [...new Set(readStats(stats).filter(visible).map(({ row }) => row.note))]
 }

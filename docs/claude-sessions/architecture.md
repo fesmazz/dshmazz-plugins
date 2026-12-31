@@ -180,6 +180,8 @@ Layers (may depend on lower only):
                     C7  (ledger-fs.js: the only other node:fs module; writes only the ledger)
 ```
 
+One recorded exception: `result-parts.js` (C5, L2) imports the pure function `displayName` from `toolmap.js` (C4, L3), so that the name check of T-20 has one definition. There is no cycle, because `toolmap.js` imports only `fence.js` and its table.
+
 ![Layers and components](diagrams/svg/claude-sessions-components.svg)
 Source: [claude-sessions-components.puml](diagrams/src/claude-sessions-components.puml).
 

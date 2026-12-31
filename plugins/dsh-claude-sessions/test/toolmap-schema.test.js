@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { mapCall } from '../src/toolmap.js'
 import { DSH_SCHEMAS, PLUGIN_TOOLS, listRows } from '../src/toolmap-table.js'
-import { census, formatCensus, publicName } from '../scripts/tool-key-census.js'
+import { census, formatCensus, publicName, publicToolName, MAX_OPEN_CALLS } from '../scripts/tool-key-census.js'
 
 // Tool-mapping 3.8 (criteria 2 and 4): the table's schema copy and every golden
 // call against the DSH schema fixture. The fixture header says where the schemas
@@ -126,7 +126,7 @@ test('the census prints key names and part types with counts, and nothing else',
       'Bash: calls 3',
       '  input keys: <id> 1, <unsafe name> 1, command 3, timeout 2',
       '  result parts: image 1, string 1, text 1',
-      'mcp__<id>__search: calls 1',
+      'mcp__<server>__<tool>: calls 1',
       '  input keys: <not an object> 1',
       '  result parts: (none)',
     ].join('\n'))
@@ -150,6 +150,51 @@ test('the census fails without printing the path', async () => {
 
 test('the census keeps words that only look a little like hex', () => {
   assert.equal(publicName('feedbacked'), 'feedbacked')
-  assert.equal(publicName(`local_${'0a1b2c3d'}`), 'local_<id>')
+  assert.equal(publicName(`local_${'0a1b2c3d'}`), '<id>')
   assert.equal(publicName('a/b'), '<unsafe name>')
+})
+
+test('the census keeps ordinary parameter names', () => {
+  const names = ['file_path', 'run_in_background', 'todos', 'multiSelect', 'dangerouslyDisableSandbox', 'output_mode', 'activeForm', 'session_id', 'msg_type', 'message',
+    '-i', '-A', 'id', 'q', 'isURL', 'before_uuid', 'timeout_ms', 'base64', 'line2', 'text', 'tool_reference', 'local_path', 'TodoWrite', 'something_placeholder', '_meta']
+  for (const name of names) assert.equal(publicName(name), name)
+})
+
+test('the census hides keys that look like ids or values', () => {
+  const values = [
+    `toolu_${'01A09q90'.repeat(3)}`, 'toolu_abcdefghij', `msg_${'01XFDUDY'.repeat(3)}`, 'local_abc123', 'local_abcdef', ['sk', 'ant', 'api03', 'AbCdEfGh'.repeat(4)].join('-'),
+    ['sk', 'ant', 'abcdefgh'].join('-'), ['ghp', 'abcdefgh'].join('_'), '192.168.1.10', 'joao.silva', 'example.com', 'host:name', '20260101', 'v1234', 'user42', 'aBcDeFgH', 'AKIAABCDEFGHIJKLMNOP',
+    ['0'.repeat(8), '0000', '4000', '8000', 'a'.repeat(12)].join('-'), 'x'.repeat(60), 'one-two-three-four-five-six-seven', '__', '-',
+  ]
+  for (const value of values) assert.equal(publicName(value), '<id>', value)
+})
+
+test('the census names no MCP server, except the tools of our own table', () => {
+  for (const name of ['mcp__acme-billing__refund', 'mcp__acme__a__b', 'mcp__', 'MCP__acme__x']) assert.equal(publicToolName(name), 'mcp__<server>__<tool>')
+  for (const name of ['Bash', 'mcp__ccd_turn__update_plan', 'NewTool']) assert.equal(publicToolName(name), name)
+  assert.equal(publicToolName('toolu_01A09q90'), '<id>')
+  assert.equal(publicToolName(undefined), '<unsafe name>')
+})
+
+test('MCP tools are counted together', async () => {
+  const lines = [callLine('c1', 'mcp__acme__refund', { amount: 1 }), callLine('c2', 'mcp__other__list', { amount: 1, limit: 2 }), resultLine('c2', 'x')]
+  await withStore([`${lines.join('\n')}\n`], async (store) => {
+    assert.equal(formatCensus(await census(store)).split('\n').slice(1).join('|'), 'mcp__<server>__<tool>: calls 2|  input keys: amount 2, limit 1|  result parts: string 1')
+  })
+})
+
+test('the census remembers MAX_OPEN_CALLS open calls and counts the results of the rest apart', async () => {
+  const perLine = 10_000
+  const lines = []
+  for (let from = 0; from <= MAX_OPEN_CALLS; from += perLine) {
+    const content = Array.from({ length: Math.min(perLine, MAX_OPEN_CALLS + 1 - from) }, (_, i) => ({ type: 'tool_use', id: `c${from + i}`, name: 'Bash', input: {} }))
+    lines.push(JSON.stringify({ type: 'assistant', message: { content } }))
+  }
+  // The last call inside the bound keeps its tool; the one after it does not.
+  lines.push(resultLine(`c${MAX_OPEN_CALLS - 1}`, 'x'), resultLine(`c${MAX_OPEN_CALLS}`, 'x'))
+  await withStore([`${lines.join('\n')}\n`], async (store) => {
+    const { tools } = await census(store)
+    assert.equal(tools.get('Bash').calls, MAX_OPEN_CALLS + 1)
+    assert.deepEqual([tools.get('Bash').results.get('string'), tools.get('<no call>').results.get('string')], [1, 1])
+  })
 })

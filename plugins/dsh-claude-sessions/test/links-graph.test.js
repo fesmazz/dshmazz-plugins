@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { buildGraph, graphLines, linkReport, rootKey, MAX_ASSERTED, MAX_HEAD_PROBES } from '../src/links.js'
 import { getCode } from '../src/codes.js'
-import { fakeReader, localOf, related, reminderLink, rootModel, uuidOf } from './fixtures/make-links.js'
+import { child, fakeReader, localOf, openSet, related, reminderFor, reminderLink, rootModel, transcript, uuidOf } from './fixtures/make-links.js'
 
 // Linked-sessions criterion 2: chains, ambiguity, unresolved links, relations,
 // limits and order, over a fake reader.
@@ -244,4 +244,42 @@ test('the report lists every link with its status, reason and losses', async () 
 test('the report of an empty or cut graph says so', async () => {
   assert.equal(linkReport(await build({}, [])), 'Linked sessions: 0 found, 0 resolved, 0 ambiguous, 0 unresolved.')
   assert.match(linkReport(await build({ links: [reminderLink(A), reminderLink(B)] }, [], { maxNodes: 1 })), /This list is incomplete: the limit of linked sessions was reached\./)
+})
+
+test('an incomplete index never resolves an id on its own', async () => {
+  const cut = { reader: { truncated: true, notes: ['probe-limit'] } }
+  const claimed = [{ uuid: U1, claims: [A], first: 1, last: 2 }]
+  const alone = await build({ links: [reminderLink(A)] }, claimed, cut)
+  assert.deepEqual([outcome(alone.nodes[0]), alone.nodes[0].claudeIds], [['unresolved', null, 'probe-limit'], [U1]])
+  assert.deepEqual(alone.stats, { linkedIds: 1, resolved: 0, ambiguous: 0, unresolved: 1 })
+  // The parent's own assertion still stands, and a known conflict stays ambiguous.
+  assert.deepEqual(outcome((await build({ links: [reminderLink(A, U1)] }, claimed, cut)).nodes[0]), ['resolved', U1, null])
+  const conflict = [...claimed, { uuid: U2, claims: [A], first: 1, last: 3 }]
+  assert.deepEqual(outcome((await build({ links: [reminderLink(A)] }, conflict, cut)).nodes[0]), AMBIGUOUS)
+})
+
+test('the probe cap of the real reader cannot hide the newest transcript of an id', async () => {
+  const root = transcript(uuidOf(0), { mtimeS: 1000 }).prompt('go').call('SendMessage', { to: A, message: 'x' })
+  // The older activity has the newer file time, so a cap of one probe sees only that file.
+  const files = [root, child(U1, A, { mtimeS: 3000 }), child(U2, A, { startMs: 60_000, mtimeS: 2000 })]
+  const graphWith = (config) => openSet(files, ({ store, model }) => buildGraph(model, store), config)
+  const cut = await graphWith({ 'limits.maxLinkProbes': 1 })
+  assert.deepEqual([outcome(cut.nodes[0]), cut.limits], [['unresolved', null, 'probe-limit'], { truncated: true, reason: 'probe-limit' }])
+  assert.match(linkReport(cut), /unresolved: the search stopped at its limit/)
+  const whole = await graphWith({})
+  assert.deepEqual([outcome(whole.nodes[0]), whole.nodes[0].claudeIds], [['resolved', U2, null], [U1, U2]])
+})
+
+test('the real reader gives no links of a linked session, and the report says so', async () => {
+  const inner = child(U1, A).reminder(reminderFor(B, U2)).call('SendMessage', { to: B, message: 'x' })
+  const files = [transcript(uuidOf(0)).prompt('go').reminder(reminderFor(A, U1)), inner, child(U2, B)]
+  const graph = await openSet(files, ({ store, model }) => buildGraph(model, store))
+  assert.deepEqual(graph.nodes.map((node) => [node.key, node.status]), [[A, 'resolved']])
+  assert.deepEqual(graph.limits, { truncated: false, reason: null })
+  assert.ok(linkReport(graph).includes('- Links inside a linked session are not followed: only the sessions that this transcript names are listed.'))
+})
+
+test('a reminder adds no edge and a started session without an id adds no node', async () => {
+  const graph = await build({ links: [reminderLink(A)], calls: [['mcp__ccd_session__start_session', { title: 't', prompt: 'p' }]] }, [])
+  assert.deepEqual([graph.nodes.map((node) => node.key), graph.edges], [[A], []])
 })

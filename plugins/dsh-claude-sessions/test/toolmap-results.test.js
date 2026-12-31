@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { convertResultContent, truncationBlock, MAX_RESULT_PARTS } from '../src/result-parts.js'
+import { convertResultContent, sidecarCapBlock, truncationBlock, MAX_RESULT_PARTS } from '../src/result-parts.js'
 import { mapResult } from '../src/toolmap.js'
 import { getCode } from '../src/codes.js'
 
@@ -109,11 +109,14 @@ test('the number of parts is capped', () => {
   const over = convert(parts(MAX_RESULT_PARTS + 5))
   assert.equal(over.blocks.length, MAX_RESULT_PARTS + 1)
   assert.equal(over.texts.at(-1), '[5 more result parts omitted]')
+  assert.deepEqual([convert(parts(MAX_RESULT_PARTS)).warnings, over.warnings], [[], ['result-parts-omitted']])
+  assert.equal(getCode('result-parts-omitted')?.kind, 'warning')
 })
 
 test('a cut result ends with a line that never holds a path', () => {
-  assert.equal(truncationBlock(9000, false).text, '[truncated: 9000 bytes in the original; the first part is shown]')
-  assert.equal(truncationBlock(9000, true).text, '[truncated: 9000 bytes in the original; the first part is shown] The full output was kept in a file that is not available here.')
+  assert.equal(truncationBlock(9000, false).text, '[truncated: 9000 bytes in the original; the start and the end of each cut text are shown]')
+  assert.equal(truncationBlock(9000, true).text, '[truncated: 9000 bytes in the original; the start and the end of each cut text are shown] The full output was kept in a file that is not available here.')
+  assert.equal(sidecarCapBlock(9000).text, '[truncated: more than 9000 bytes in the original; only its beginning was read]')
 })
 
 test('the result of a mapped call keeps its blocks and its error flag', () => {
