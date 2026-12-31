@@ -16,6 +16,7 @@
  */
 
 import { createHash } from 'node:crypto'
+import { fakeAgent } from '../helpers/skill-registry.js'
 
 // ---------------------------------------------------------------------------
 // Shared primitives
@@ -570,28 +571,41 @@ export function createApproval({ policy = 'ask' } = {}) {
 // ---------------------------------------------------------------------------
 
 /**
- * In-memory `systemPrompt` facade. `section`/`context` record entries; `render`
- * joins the non-empty section texts with blank lines, interpolating strict
- * `{{variable}}` references unless `interpolate: false`.
+ * In-memory `systemPrompt` facade. `section`/`context` record entries and return
+ * their disposer; `render` joins the non-empty section texts with blank lines,
+ * interpolating strict `{{variable}}` references unless `interpolate: false`.
+ * `renderContexts` does the same for the contexts in their order; `assemble` is
+ * DSH's `AssembleContext`, with the agent of the prompt.
  */
 export function createSystemPrompt() {
   const sections = []
   const contexts = []
-  const record = (list, entry) => { list.push({ interpolate: true, ...entry }) }
+  const record = (list, entry) => {
+    const recorded = { interpolate: true, ...entry }
+    list.push(recorded)
+    return () => { list.splice(list.indexOf(recorded), 1) }
+  }
 
-  const renderText = (entry, variables) => {
-    if (typeof entry.text === 'function') entry.text = entry.text({})
-    if (entry.interpolate === false) return entry.text ?? ''
-    return interpolatePrompt(entry.text ?? '', variables, 'section', entry.name ?? 'test')
+  const renderText = (entry, variables, kind = 'section', assemble = {}) => {
+    const text = (typeof entry.text === 'function' ? entry.text(assemble) : entry.text) ?? ''
+    return entry.interpolate === false ? text : interpolatePrompt(text, variables, kind, entry.name ?? 'test')
   }
 
   return {
     sections,
     contexts,
-    section(entry) { record(sections, entry) },
-    context(entry) { record(contexts, entry) },
+    section(entry) { return record(sections, entry) },
+    context(entry) {
+      if (!Number.isFinite(entry.order)) throw new TypeError(`prompt context "${entry.name}" order must be a finite number`)
+      if (contexts.some(({ name }) => name === entry.name)) throw new Error(`prompt context "${entry.name}" is already registered`)
+      return record(contexts, entry)
+    },
     render({ variables = {} } = {}) {
       return sections.map((entry) => renderText(entry, variables)).filter((text) => text.length > 0).join('\n\n')
+    },
+    renderContexts({ variables = {}, ...assemble } = {}) {
+      return contexts.toSorted((a, b) => a.order - b.order)
+        .map((entry) => renderText(entry, variables, 'context', assemble)).filter((text) => text.length > 0).join('\n\n')
     },
   }
 }
@@ -602,23 +616,24 @@ export function createSystemPrompt() {
 
 /**
  * A fake agent. `marker` is settable (plain property); `steer` records every
- * steering message; `ctx.tools.restrict` and `ctx.skills.register` record
- * per-agent effect calls.
+ * steering message; `ctx.tools.restrict` records per-agent effect calls and
+ * `ctx.skills` is the registry of `helpers/skill-registry.js`, whose registered
+ * skills are in `skills`.
  */
 export function createAgent({ session, marker = null } = {}) {
   const restrictions = []
-  const skills = []
+  const { ctx: { skills: registry }, registered } = fakeAgent()
   const agent = {
     session: session ?? createSession('agent-session', { version: SESSION_FORMAT_VERSION, id: 'agent-session', createdAt: 0, isSeeded: false }, []),
     marker,
     steerLog: [],
     ctx: {
       tools: { restrict(spec) { restrictions.push(spec) } },
-      skills: { register(name, provider) { skills.push({ name, provider }) } },
+      skills: registry,
     },
     steer(message) { agent.steerLog.push(message) },
     restrictions,
-    skills,
+    skills: registered,
   }
   return agent
 }
@@ -750,6 +765,15 @@ export function createFakeCtx(options = {}) {
       const list = listeners.get(event) ?? []
       list.push(handler)
       listeners.set(event, list)
+      return () => { list.splice(list.indexOf(handler), 1) }
+    },
+    /** DSH's serial mode: in order, awaited; a throw or a value ends the event. */
+    async serial(event, payload) {
+      for (const handler of [...(listeners.get(event) ?? [])]) {
+        const value = await handler(payload)
+        if (value !== undefined && value !== null) return value
+      }
+      return undefined
     },
     emit(event, ...args) {
       for (const handler of listeners.get(event) ?? []) handler(...args)

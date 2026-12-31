@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { existsSync, readdirSync, rmSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { baseOf, hasCode } from '../src/codes.js'
-import { readMarker, noticeTextOf } from '../src/continuation.js'
+import { readMarker, readSkillEntries, noticeTextOf } from '../src/continuation.js'
 import { continuationText, importSession } from '../src/import.js'
 import '../src/reader.js'
 import { err, ok } from '../src/result.js'
@@ -116,6 +116,13 @@ test('a confirmed child that the notice cannot carry stops the import', async (t
   assert.deepEqual(writesOf(journal), [])
   assert.equal((await run({}, { confirmed: { linked: child() } })).ok, true)
   assert.match(noticeTextOf(stored.get(SESSION).events), /^claude-sessions-linked: /m)
+})
+
+test('the confirmed skills reach the notice with name, source and path', async (t) => {
+  const skills = [{ name: 'deploy', source: 'user', relPath: '~/.claude/skills/deploy/SKILL.md' }, { name: 'lint', source: 'project', relPath: '.claude/skills/lint/SKILL.md' }]
+  const { run, stored } = makeImport(t)
+  assert.equal((await run({}, { confirmed: { skills } })).ok, true)
+  assert.deepEqual(readSkillEntries(noticeTextOf(stored.get(SESSION).events)), skills)
 })
 
 test('a seed without a readable marker is not written', async (t) => {
