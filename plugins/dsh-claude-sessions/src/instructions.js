@@ -379,7 +379,7 @@ export async function createGate({ config, projectRoot, floor }, seam) {
   }
 
   /** Rules 3 to 5: read a path that `resolveFile` returned for the same scope. */
-  async function readResolved(real, scope) {
+  async function readResolved(real, scope, cap = maxBytes) {
     const before = await seam.candidate.lstat(real)
     if (isErr(before)) return before
     const target = await address(real, scope)
@@ -391,7 +391,7 @@ export async function createGate({ config, projectRoot, floor }, seam) {
     const { fd, stat, warnings } = opened.value
     try {
       if (!await isSameFile(real, before.value, stat)) return err('changed-during-read', 'file changed during read')
-      const bytes = await readBounded(fd, stat.size, maxBytes, seam)
+      const bytes = await readBounded(fd, stat.size, cap, seam)
       if (isErr(bytes)) return bytes
       const text = decodeText(bytes.value)
       return text === null ? err('binary', 'not a text file') : ok({ text, warnings })
@@ -404,11 +404,11 @@ export async function createGate({ config, projectRoot, floor }, seam) {
     ? { base: userReal, scope: { dirs: [], user: 'named' } }
     : { base: projectRoot, scope: { dirs: [projectRoot], user: 'none' } })
 
-  /** Read one exactly named file of the `'project'` or `'user'` area. */
-  async function readNamed(area, segments) {
+  /** Read one exactly named file of the `'project'` or `'user'` area; `maxBytes` replaces the configured cap. */
+  async function readNamed(area, segments, { maxBytes: cap } = {}) {
     const { base, scope } = areaOf(area)
     const real = await resolveFile(join(base, ...segments), scope)
-    return isErr(real) ? real : readResolved(real.value, scope)
+    return isErr(real) ? real : readResolved(real.value, scope, cap)
   }
 
   /** Sorted entry names of a fixed directory; an absent directory is an empty list. */
