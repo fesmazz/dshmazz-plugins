@@ -385,7 +385,7 @@ Test file names that carry a threat-model acceptance criterion are fixed by the 
 | 16 | The ledger is only a hint verified against the Session marker and never redirects an import (AC-45) | `ledger-hint.test.js` | Pending |
 | 17 | The ledger holds no transcript content and is rebuilt from the markers (AC-46) | `ledger-rebuild.test.js` | Pending |
 | 18 | A tree import is one confirmation over a named list with a total cap; the root import records the list and writes no child; child admission is sequential under the global budget | `import-tree.test.js`, `import-lock.test.js` | Pending |
-| 19 | The marker is accepted only from the plugin's notice at its position, carries no paths and no cwd (AC-22) | `marker.test.js` | Pending |
+| 19 | The marker is accepted only from the plugin's notice at its position, carries no paths and no cwd (AC-22) | `marker.test.js` | Passing |
 | 20 | The charge, lock and abort listener are held until `close` returns and released on every path; concurrent imports of one id are refused (AC-31) | `import-lock.test.js` | Pending |
 | 21 | The seed uses only allowlisted event types and the standard header fields (AC-11) | `seed.test.js`, `no-new-events.test.js` | Pending |
 | 22 | The `prepare` canary at `apply` detects event-shape drift; a header-version failure at `create` maps to `unsupported-dsh` | `import-failure.test.js` (fake `prepare` and `create` failing) | Verify: SI-V1 (a plain-JS plugin cannot read DSH's format-version constant, so the canary plus the declared DSH range is the probe; whether it detects a header-only version change is unconfirmed) |
