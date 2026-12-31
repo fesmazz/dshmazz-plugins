@@ -100,7 +100,7 @@ const unsupported = () => err('unsupported-dsh', 'This DSH version lacks a servi
 // ---- an earlier import ----
 
 /** The marker of a stored Session, or undefined when it cannot be read back. */
-async function storedMarker(persistence, sessionId, signal) {
+export async function storedMarker(persistence, sessionId, signal) {
   try {
     const handle = await persistence.open(sessionId, 'read', { signal })
     try {
@@ -247,8 +247,19 @@ function checkWithDsh({ sessions }, { header, events }) {
   return session?.header?.version === SESSION_FORMAT_VERSION ? ok(true) : unsupported()
 }
 
-/** Everything that can fail without a trace. The model is released on return. */
-async function buildSeed(services, request, sessionId, { signal, confirmed }) {
+/**
+ * Everything that can fail without a trace: read, map, convert and check. The
+ * model is released on return.
+ *
+ * The restore of a linked session uses it too. It then passes `role: 'child'` and
+ * the transcript id of the `root` in the request.
+ * @param {object} services - as for `importSession`.
+ * @param {{ref: object, cwd?: string, rules?: 'on'|'off', role?: 'root'|'child', root?: string}} request
+ * @param {string} sessionId
+ * @param {{signal?: AbortSignal, confirmed: object}} options - as for `importSession`.
+ * @returns {Promise<object>} Result of `{seed, lastAtMs, warnings}`.
+ */
+export async function buildSeed(services, request, sessionId, { signal, confirmed }) {
   const { config, seam, home, toolInfo, gates, loadPack = loadProjectPack, now = Date.now } = services
   const read = await readValidModel(services, request.ref, signal)
   if (isErr(read)) return read
@@ -263,7 +274,7 @@ async function buildSeed(services, request, sessionId, { signal, confirmed }) {
   const linked = confirmed.linked ?? {}
   const seed = toSeed(model, {
     sessionId, cwdLocal: cwd.value, pack: pack.value, toolInfo, images, nowMs: now(), config,
-    rules: request.rules, gates, linked, skills: confirmed.skills,
+    rules: request.rules, gates, linked, skills: confirmed.skills, role: request.role, root: request.root,
   })
   for (const check of [() => checkSize(seed, config), () => checkSeed(seed, linked), () => checkWithDsh(services, seed)]) {
     const checked = check()

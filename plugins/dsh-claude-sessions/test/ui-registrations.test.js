@@ -9,7 +9,7 @@ import { makeCtx } from './helpers/service.js'
 
 // ui.md criterion 1, for this build: the plugin makes these registrations and no other.
 
-const TOOLS = ['claude_sessions_list', 'claude_sessions_preview', 'claude_sessions_import', 'claude_sessions_links']
+const TOOLS = ['claude_sessions_list', 'claude_sessions_preview', 'claude_sessions_import', 'claude_sessions_links', 'claude_sessions_restore_links']
 
 /** Run `apply` against a store that does not exist. */
 function applied(t, { config = {}, ctx = makeCtx() } = {}) {
@@ -26,10 +26,10 @@ function applied(t, { config = {}, ctx = makeCtx() } = {}) {
 test('the inventory of registrations is complete', (t) => {
   const { ctx, logged } = applied(t)
   assert.deepEqual(ctx.tools.registrations.map(({ name }) => name), TOOLS)
-  assert.deepEqual([...ctx.listeners].filter(([, handlers]) => handlers.length > 0).map(([event, handlers]) => [event, handlers.length]), [['agent/created', 1], ['tools/pre-execute', 1]])
+  assert.deepEqual([...ctx.listeners].filter(([, handlers]) => handlers.length > 0).map(([event, handlers]) => [event, handlers.length]), [['agent/created', 2], ['tools/pre-execute', 1], ['agent/pre-step', 1]])
   assert.deepEqual(ctx.systemPrompt.contexts.map(({ name, interpolate }) => [name, interpolate]), [['claude-sessions:continuation', false]])
-  assert.deepEqual([ctx.systemPrompt.sections, ctx.commands.registrations, ctx.tools.restrictions, [...ctx.subagents.providers]], [[], [], [], []])
-  assert.equal(ctx.tools.guards.length, 1, 'the guard of the project rules; every gate is off by default')
+  assert.deepEqual([ctx.systemPrompt.sections, ctx.commands.registrations, ctx.tools.restrictions, [...ctx.subagents.providers.keys()]], [[], [], [], ['claude-import']])
+  assert.equal(ctx.tools.guards.length, 2, 'those of the project rules and of the restored children; every gate is off by default')
   assert.deepEqual(ctx.effects.map(({ label }) => label), ['claude-sessions: stop running work'])
   assert.deepEqual(logged, [])
 })

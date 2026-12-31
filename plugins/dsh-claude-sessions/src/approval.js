@@ -13,7 +13,7 @@ import { registerCodes } from './codes.js'
 import { quotedPath, quotedTitle, showSize } from './display.js'
 import { serviceOf } from './host.js'
 import { err, ok } from './result.js'
-import { attentionToRules, kindsText, routeText } from './surface-text.js'
+import { attentionToChild, attentionToRules, kindsText, routeText } from './surface-text.js'
 
 registerCodes('ui-approval', { 'approval-denied': 'error' })
 
@@ -48,6 +48,22 @@ export function approvalText(preview, route) {
       ...chosen.map((child) => `- ${child.name}: ${subject(child)} in ${quotedPath(child.cwd.local)}`),
       `Total: ${totals.transcripts} transcripts, ${showSize(totals.selectedBytes)} of at most ${showSize(totals.maxTreeBytes)}. All of their text will be sent to ${target}.`,
     ]),
+  ].join('\n')
+}
+
+/**
+ * The question before a linked session is restored that was not confirmed at the
+ * import. It names that one session only.
+ * @param {object} child - its row in the preview.
+ * @param {{provider: string, model: string}|null} route - of the Session that asks.
+ * @param {boolean} isEnforced - whether project rules apply in it.
+ */
+export function restoreApprovalText(child, route, isEnforced) {
+  return [
+    `The text will be sent to ${route === null ? 'the model of this Session' : routeText(route)}.`,
+    ...attentionToChild(child, isEnforced),
+    'This linked session was not in the list that was confirmed at the import.',
+    `Restore it as the teammate ${child.name}: ${subject(child)} in ${quotedPath(child.cwd.local)}, ${showSize(child.selectedBytes)}.`,
   ].join('\n')
 }
 

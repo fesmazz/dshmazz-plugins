@@ -89,6 +89,27 @@ const degradedFields = (state, rules) => ({
   state, rules, text: degradedText({ state, hasRules: hasRules({ rules }) }), warnings: [{ code: 'marker-degraded', count: 1 }],
 })
 
+const isCount = (value) => Number.isSafeInteger(value) && value >= 0
+
+/** Events of its own that a restored child gets before its first turn. */
+const OWN_WINDOW = 16
+
+/**
+ * The directory that was confirmed for a Session. DSH gives a subagent the header
+ * directory of its parent. That of a restored child is the change that DSH writes
+ * to its log at the start, after the seed and before any turn; a change that the
+ * child makes later is none.
+ */
+function confirmedCwd({ session, entry: { marker }, own }) {
+  const { header } = session
+  if (marker?.role !== 'child' || header.origin !== 'subagent') return header.cwd
+  const from = session.inheritedEventCount
+  const events = own ?? (isCount(from) ? session.snapshotEvents(from, from + OWN_WINDOW) : [])
+  const firstTurn = events.findIndex(({ type }) => type === 'turn/start')
+  const change = events.slice(0, firstTurn < 0 ? undefined : firstTurn).find(({ type }) => type === 'working-directory/change')
+  return change?.data.cwd ?? header.cwd
+}
+
 /** The state of a Session from its first events; throws when they cannot be read. */
 function readNotice(session) {
   const events = session.snapshotEvents(0, NOTICE_WINDOW)
@@ -305,6 +326,16 @@ export function rootIdOf(agent) {
 }
 
 /**
+ * The Session of an agent and those it comes from, the nearest first, up to the
+ * one that leads the tree or the last one that is known.
+ * @param {object} agent - a live DSH agent.
+ * @returns {{session: object, marker: object|undefined}[]}
+ */
+export function ancestryOf(agent) {
+  return lineageOf(agent).chain.map(({ session, entry }) => ({ session, marker: entry.marker }))
+}
+
+/**
  * Read the marker and the pack of the agent's Session again (command `refresh`).
  * @param {object} agent - a live DSH agent.
  * @returns {Promise<Continuation|undefined>} as `continuation`; `degraded` when the
@@ -354,8 +385,8 @@ function createLoader(services, count) {
     const isCurrent = () => node.loading === ticket
     node.entry = newEntry(node.session, { ...node.entry, linked: readLinked(node.notice, { maxChildren: config['links.maxChildren'] }) })
     try {
-      // The directory was chosen at import; it is used as it stands and never mapped again.
-      const pack = await loadPack({ cwdLocal: node.session.header.cwd, config, home }, seam)
+      // The directory was confirmed by the user; it is used as it stands and never mapped again.
+      const pack = await loadPack({ cwdLocal: confirmedCwd(node), config, home }, seam)
       if (!isCurrent()) return
       if (isErr(pack)) {
         count('listener-failed', pack.code)
@@ -379,7 +410,7 @@ function createLoader(services, count) {
     node.waiting = undefined
     for (const agent of agents) {
       try {
-        const exposed = await exposeSkills(agent, readSkillEntries(node.notice), node.session.header.cwd)
+        const exposed = await exposeSkills(agent, readSkillEntries(node.notice), confirmedCwd(node))
         if (isErr(exposed)) count(exposed.code)
         const added = isErr(exposed) ? [{ code: exposed.code, count: 1 }] : exposed.value.warnings
         if (added.length > 0) node.entry = newEntry(node.session, { ...node.entry, warnings: [...node.entry.warnings, ...added] })
@@ -413,6 +444,7 @@ function createLoader(services, count) {
     try {
       const { events } = await handle.read(0, NOTICE_WINDOW, { signal })
       stored = nodeOf({ id, header: handle.header, snapshotEvents: () => events })
+      if (stored.entry.marker?.role === 'child' && handle.inheritedEventCount > 0) stored.own = (await handle.read(handle.inheritedEventCount, OWN_WINDOW, { signal })).events
     } finally {
       await handle.close()
     }

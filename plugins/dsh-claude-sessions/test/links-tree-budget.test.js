@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readCharge } from '../src/gate.js'
 import { child, localOf, reminderFor, uuidOf } from './fixtures/make-links.js'
+import { makeRestore, statusOf } from './helpers/restore.js'
 import { family, makeService, plain } from './helpers/service.js'
 
 // AC-41: one confirmation of a named list under a total size cap; children, depth,
@@ -140,4 +141,59 @@ test('the node limit bounds the tree', async (t) => {
   assert.deepEqual([shown.links.found, shown.links.limit], [2, 'link-node-limit'])
   const none = await makeService(t, { transcripts: tree(1), config: { 'links.maxDepth': 0 } }).preview()
   assert.deepEqual([none.links.found, none.links.limit], [0, 'link-depth-limit'])
+})
+
+/** Hold the start of the teammates until `release` is called. */
+function heldStart({ subagents }) {
+  const { startActivation } = subagents
+  let release
+  let entered
+  const [gate, isEntered] = [new Promise((resolve) => { release = resolve }), new Promise((resolve) => { entered = resolve })]
+  subagents.startActivation = async (spec) => {
+    const activation = await startActivation(spec)
+    entered()
+    await gate
+    return activation
+  }
+  return { release, isEntered }
+}
+
+test('until the last start returns, a second restore is busy', async (t) => {
+  // Room for the children of one call and not for a scan beside them.
+  const setup = await makeRestore(t, { count: 3, children: [1, 2], config: SMALL })
+  const agent = await setup.restart({ 'import.budgetBytes': Math.floor(2.5 * MiB) })
+  const restore = (args) => setup.restore(args, { agent })
+  const { release, isEntered } = heldStart(setup)
+  let isDone = false
+  const first = restore().then((result) => { isDone = true; return result })
+  await isEntered
+  assert.equal((await restore({ linkedIds: [localOf(1)] })).code, 'busy', 'the same child')
+  assert.equal((await restore({ linkedIds: [localOf(2)] })).code, 'busy', 'one that waits for its turn')
+  assert.equal((await setup.preview({}, { n: 3 })).code, 'busy', 'the budget')
+  assert.equal(isDone, false)
+  release()
+  assert.deepEqual(statusOf(await first).map(([, status]) => status), ['restored', 'restored'])
+  assert.equal((await setup.preview({}, { n: 3 })).ok, true, 'all was given back')
+})
+
+test('the whole call is charged before a line of the first child is read', async (t) => {
+  const { watchStore, linesOfChildren, calls } = recorder()
+  const setup = await makeRestore(t, { config: { ...SMALL, 'import.budgetBytes': Math.floor(3.3 * MiB) }, watchStore })
+  const root = await setup.restart({ 'import.budgetBytes': Math.floor(1.5 * MiB) }, { watchStore })
+  calls.length = 0
+  assert.equal((await setup.restore({}, { agent: root })).code, 'too-large')
+  assert.deepEqual([linesOfChildren(), setup.subagents.activations], [[], []])
+  // Fewer of them fit, so the charge of the refused call was given back.
+  assert.equal((await setup.restore({ linkedIds: [localOf(1)] }, { agent: root })).children[0].status, 'restored')
+  const capped = await setup.restart({ 'links.maxTreeBytes': 10 })
+  assert.equal((await setup.restore({ linkedIds: [localOf(2)] }, { agent: capped })).code, 'too-large')
+})
+
+test('the locks and the charge are given back after a child that fails', async (t) => {
+  const setup = await makeRestore(t, { config: { ...SMALL, 'import.budgetBytes': Math.floor(3.3 * MiB) } })
+  const { startActivation } = setup.subagents
+  setup.subagents.startActivation = async () => { throw new Error('x') }
+  for (let i = 0; i < 3; i++) assert.deepEqual(statusOf(await setup.restore()).map(([, status]) => status), ['failed:child-failed', 'failed:child-failed'])
+  setup.subagents.startActivation = startActivation
+  assert.deepEqual(statusOf(await setup.restore()).map(([, status]) => status), ['restored', 'restored'])
 })

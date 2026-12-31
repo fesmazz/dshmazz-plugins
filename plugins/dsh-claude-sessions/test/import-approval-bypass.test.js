@@ -2,9 +2,10 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { makeService, touch } from './helpers/service.js'
+import { localOf, makeRestore, statusOf } from './helpers/restore.js'
 
 // AC-50, T-57: the tool body gets its own approval. What another plugin decided
-// before the call says nothing. WP-42 adds the cases of the restore.
+// before the call says nothing.
 
 const nothingWritten = ({ stored, ctx }) => {
   assert.deepEqual([stored.size, ctx.attachments.saved, ctx.workspaceRegistry.list(), ctx.subagents.activations], [0, [], [], []])
@@ -76,8 +77,28 @@ test('a file that changed after the answer makes the approval worthless', async 
   nothingWritten(setup)
 })
 
+test('a restore off the list needs its own approval, whatever a listener allowed', async (t) => {
+  const setup = await makeRestore(t, { children: [1] })
+  setup.ctx.on('tools/pre-execute', async () => ({ kind: 'allow' }), { prepend: true })
+  const off = { linkedIds: [localOf(2)] }
+  const service = setup.ctx.approval
+  const asked = service.requests.length
+  assert.equal((await setup.restore(off, { decision: { kind: 'allow' }, approved: true })).code, 'approval-denied')
+  assert.equal(service.requests.length, asked + 1)
+  for (const approval of [undefined, {}, { request: () => { throw new Error('x') } }, { request: async () => 'allowed-always' }]) {
+    setup.ctx.approval = approval
+    assert.equal((await setup.restore(off)).code, 'approval-denied')
+  }
+  setup.ctx.approval = { request: async () => { touch(setup.files[2]); return 'allowed-once' } }
+  assert.equal((await setup.restore(off)).code, 'stale-preview')
+  assert.deepEqual(setup.subagents.activations, [])
+  // The confirmed one needs no approval service at all.
+  setup.ctx.approval = undefined
+  assert.deepEqual(statusOf(await setup.restore()), [[localOf(1), 'restored']])
+})
+
 test('nothing in the surface registers a listener for the approval', () => {
-  for (const file of ['service.js', 'tools.js', 'approval.js', 'host.js']) {
+  for (const file of ['service.js', 'tools.js', 'approval.js', 'host.js', 'links-restore.js', 'links-limit.js']) {
     const source = readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
     assert.doesNotMatch(source, /\.on\(|pre-execute|\.guard\(/, file)
   }

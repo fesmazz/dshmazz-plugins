@@ -21,12 +21,7 @@ export function completeContext({ tools }) {
   }
 }
 
-/** DSH's waterfall mode: each listener wraps the rest of the chain. */
-function waterfall(ctx, event, args, last) {
-  const listeners = [...ctx.listeners.get(event) ?? []]
-  const next = (index) => async () => (index < listeners.length ? listeners[index](...args, next(index + 1)) : last)
-  return next(0)()
-}
+const waterfall = (ctx, ...rest) => ctx.waterfall(...rest)
 
 /**
  * Append an event to a fake Session, whose own list can be frozen. DSH writes each

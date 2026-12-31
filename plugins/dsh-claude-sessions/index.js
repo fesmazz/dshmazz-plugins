@@ -10,10 +10,12 @@
 import { homedir } from 'node:os'
 import { createSkillExposure } from './src/agents-skills.js'
 import { normalizeConfig } from './src/config.js'
-import { governedBy, registerDelivery, rootIdOf } from './src/deliver.js'
+import { ancestryOf, governedBy, registerDelivery, rootIdOf } from './src/deliver.js'
 import { registerHooks } from './src/hooks.js'
 import { isSupportedHost, serviceOf } from './src/host.js'
 import { openProject } from './src/instructions.js'
+import { createChildLimits } from './src/links-limit.js'
+import { createTeammates } from './src/links-restore.js'
 import { createService } from './src/service.js'
 import { createSeam } from './src/store-fs.js'
 import { toolDefinitions } from './src/tools.js'
@@ -40,8 +42,8 @@ export function apply(ctx, rawConfig) {
   // A service that DSH may lack, load after the plugin or load again: it is looked up
   // on each call and never kept. Without it a method gives undefined.
   const optional = (service, ...methods) => Object.fromEntries(methods.map((method) => [method, (...args) => serviceOf(ctx, service)?.[method](...args)]))
-  const subagents = optional('subagents', 'rootOf')
-  const agents = optional('agents', 'list', 'turnBoundaryOf')
+  const subagents = optional('subagents', 'rootOf', 'namesOf', 'listDescendants', 'resolveMaxDepth', 'startActivation')
+  const agents = optional('agents', 'get', 'list', 'turnBoundaryOf')
 
   // Rules and instructions first: they protect Sessions that were imported before,
   // also on a DSH version that this plugin cannot import into.
@@ -63,6 +65,14 @@ export function apply(ctx, rawConfig) {
     workingDirectory: optional('workingDirectory', 'get'),
   })
 
+  // A restored linked session: its tools are limited before its first turn, which is empty.
+  const limits = createChildLimits({ tools: serviceOf(ctx, 'tools'), ancestryOf, namesOf: subagents.namesOf })
+  const teammates = createTeammates({ subagents, agents, limits })
+  ctx.on('agent/created', limits.onCreated)
+  ctx.tools.guard(limits.guard)
+  ctx.on('agent/pre-step', teammates.onPreStep, { prepend: true })
+  ctx.inject(['subagents'], (scope) => { scope.subagents.registerProvider(teammates.provider) })
+
   if (config['skills.expose'] === 'always') {
     ctx.inject(['skills'], (scope) => { scope.skills.registerProvider(() => exposure.provider) })
   }
@@ -71,6 +81,6 @@ export function apply(ctx, rawConfig) {
   ctx.effect(() => () => unload.abort(), 'claude-sessions: stop running work')
   const isSupported = isSupportedHost(ctx)
   if (!isSupported) warn('unsupported-dsh')
-  const service = createService(ctx, config, { isSupported, seam, home, unload: unload.signal, gates: hooks.gates })
+  const service = createService(ctx, config, { isSupported, seam, home, unload: unload.signal, gates: hooks.gates, teammates })
   for (const definition of toolDefinitions(service)) ctx.tools.register(definition)
 }

@@ -120,6 +120,12 @@ export function attentionToRules({ warnings, rules, tree: { children } }) {
   ]
 }
 
+/** The same for one linked session that is restored without having been confirmed. */
+export const attentionToChild = ({ name, refusedSettings }, isEnforced) => [
+  ...refusedSources(refusedSettings).map((source) => `ATTENTION: for the linked session ${name}, ${source} could not be read, so their deny and ask rules will NOT apply.`),
+  ...(isEnforced ? [] : [`ATTENTION: no project rule will be enforced in the linked session ${name} (rules: off).`]),
+]
+
 /** What the user has to know first. */
 function attentionLines(value) {
   const { isStable, cwd, gates } = value
@@ -180,6 +186,18 @@ export function importText({ sessionId, workspacePath, title, counts, warnings, 
     'The user can open it from the session list of that Workspace. Nothing runs in it before their first message.',
     ...section('Confirmed linked sessions, to be restored from inside that Session:', confirmedChildren.map(({ localId, name }) => `- ${localId} as ${name}`)),
     ...section('Continuation record:', [continuation]),
+    ...section('Warnings:', warningLines(warnings)),
+  ].join('\n')
+}
+
+/** The result of a restore: one line for each linked session. */
+export function restoreText({ children, warnings }) {
+  if (children.length === 0) return 'No linked session was confirmed at the import of this Session.'
+  const isThere = ({ status }) => status === 'restored' || status === 'already-restored'
+  return [
+    `Linked sessions: ${children.filter(isThere).length} of ${children.length} are teammates of this Session.`,
+    ...children.map(({ localId, name, status, message }) => `- ${localId} -> ${name}: ${status}${message === undefined ? '' : `. ${message}`}`),
+    ...(children.some(isThere) ? ['They are idle. To give one work, call send_message with its teammate name.'] : []),
     ...section('Warnings:', warningLines(warnings)),
   ].join('\n')
 }

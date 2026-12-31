@@ -1,0 +1,163 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { MAX_LIMITS, createChildLimits } from '../src/links-limit.js'
+import { createAgent, createFakeCtx, createSession } from './fakes/dsh.js'
+import { TOOL_NAMES, localOf, makeRestore, nameOf, statusOf } from './helpers/restore.js'
+
+// AC-59, T-48: a restored child has at most the tools the root had at the restore,
+// and one whose limit is missing or could not be applied can call no tool at all.
+
+const blockedText = (name) => `Linked session ${name} is blocked: its tool restriction could not be applied.`
+
+/** Ask the child to work, and give what its tool calls answered. */
+async function callsOf(setup, name, tools, root) {
+  const answers = []
+  await setup.message(name, async (agent) => {
+    for (const tool of tools) answers.push(await setup.run(agent, tool))
+  }, root)
+  return answers
+}
+
+test('the child gets exactly the tools that the root could see at the restore', async (t) => {
+  const setup = await makeRestore(t, { children: [1] })
+  setup.ctx.tools.register({ name: 'deploy' })
+  setup.root.ctx.tools.restrict({ allow: ['read', 'bash', 'send_message'] })
+  assert.deepEqual(statusOf(await setup.restore()), [[localOf(1), 'restored']])
+  setup.ctx.tools.register({ name: 'later' })
+  let seen
+  await setup.message(nameOf(setup, 1), async (agent) => {
+    seen = setup.ctx.tools.definitions(agent).map(({ name }) => name)
+    assert.deepEqual(agent.restrictions, [{ allow: seen }])
+    // DSH would find no such tool; the guard refuses the call before that.
+    for (const name of ['deploy', 'later', 'write']) assert.equal((await setup.run(agent, name)).code, 'child-tool-limit', name)
+    for (const name of ['bash', 'run_code']) assert.equal((await setup.run(agent, name)).ran, true, name)
+  })
+  assert.deepEqual(seen.sort(), ['bash', 'read', 'send_message'])
+  assert.equal((await setup.run(setup.root, 'write')).ran, true, 'the root has no limit of this plugin')
+})
+
+test('a child whose restriction throws is blocked and reported', async (t) => {
+  const setup = await makeRestore(t)
+  const { restrictFor } = setup.ctx.tools
+  let calls = 0
+  setup.ctx.tools.restrictFor = (...args) => { if (++calls === 1) throw new Error('/secret/place'); restrictFor(...args) }
+  const done = await setup.restore()
+  const [first, second] = done.children
+  assert.deepEqual([first.status, second.status], ['failed:restrict', 'restored'])
+  assert.ok(!done.text.includes('/secret'))
+  assert.match(done.text, /every tool call in it is refused/)
+  setup.ctx.tools.restrictFor = () => { throw new Error('x') }
+  for (const answer of await callsOf(setup, first.name, [...TOOL_NAMES, 'run_code'])) {
+    assert.deepEqual([answer.ran, answer.code, answer.text], [false, 'restrict', blockedText(first.name)])
+  }
+  assert.equal((await setup.restore()).children[0].status, 'failed:restrict', 'it is not called restored later')
+})
+
+test('an empty list blocks the child', async (t) => {
+  for (const hide of [(root) => root.ctx.tools.restrict({ allow: [] }), (root, ctx) => { ctx.tools.definitions = () => { throw new Error('x') } }]) {
+    const setup = await makeRestore(t, { children: [1] })
+    const { definitions } = setup.ctx.tools
+    hide(setup.root, setup.ctx)
+    assert.equal((await setup.restore()).children[0].status, 'failed:restrict')
+    setup.ctx.tools.definitions = definitions
+    const [answer] = await callsOf(setup, nameOf(setup, 1), ['read'])
+    assert.deepEqual([answer.ran, answer.text], [false, blockedText(nameOf(setup, 1))])
+  }
+})
+
+test('after a restart a child is blocked until it is restored again', async (t) => {
+  const setup = await makeRestore(t, { children: [1] })
+  await setup.restore()
+  const root = await setup.restart()
+  const name = nameOf(setup, 1)
+  assert.deepEqual((await callsOf(setup, name, ['read'], root)).map(({ code, text }) => [code, text]), [['restrict', blockedText(name)]])
+  root.ctx.tools.restrict({ allow: ['read'] })
+  assert.deepEqual(statusOf(await setup.restore({}, { agent: root })), [[localOf(1), 'already-restored']])
+  assert.deepEqual((await callsOf(setup, name, ['read', 'bash'], root)).map(({ ran }) => ran), [true, false], 'the list is that of the root now')
+  assert.equal(setup.subagents.activations.length, 1)
+})
+
+test('a child that works while it is restored again gets its limit at once', async (t) => {
+  const setup = await makeRestore(t, { children: [1] })
+  await setup.restore()
+  const root = await setup.restart()
+  const ran = []
+  await setup.message(nameOf(setup, 1), async (agent) => {
+    ran.push((await setup.run(agent, 'read')).ran)
+    await setup.restore({}, { agent: root })
+    ran.push((await setup.run(agent, 'read')).ran)
+  }, root)
+  assert.deepEqual(ran, [false, true])
+})
+
+test('a tool that another plugin gives to the child alone is refused', async (t) => {
+  const setup = await makeRestore(t, { children: [1] })
+  setup.ctx.on('agent/created', async ({ agent }) => { setup.ctx.tools.registerFor(agent, { name: 'own_tool' }) })
+  assert.equal((await setup.restore()).children[0].status, 'restored')
+  const [own, read] = await callsOf(setup, nameOf(setup, 1), ['own_tool', 'read'])
+  assert.deepEqual([own.ran, own.code, read.ran], [false, 'child-tool-limit', true])
+  assert.equal(own.text, `Linked session ${nameOf(setup, 1)} may only use the tools that the session which restored it had.`)
+})
+
+test('a subagent of a child has the limit of the child', async (t) => {
+  const setup = await makeRestore(t, { children: [1], subagents: { maxDepth: 2 } })
+  const { ctx, root } = setup
+  root.ctx.tools.restrict({ allow: ['read', 'subagent'] })
+  await setup.restore()
+  let copied
+  ctx.subagents.registerProvider({ name: 'spawn', capabilities: { depthLimit: true }, prepareContinuable: async () => (copied === undefined ? {} : { seed: copied }) })
+  const spawn = async (parent, name) => {
+    const seen = []
+    const own = ctx.subagents.turn
+    ctx.subagents.turn = async (agent) => { for (const tool of ['read', 'bash']) seen.push((await setup.run(agent, tool)).ran) }
+    const { result } = await ctx.subagents.startActivation({ provider: 'spawn', name, label: 'l', parent, delivery: 'caller', signal: new AbortController().signal, prompt: [{ type: 'text', text: 'go' }] })
+    await result
+    ctx.subagents.turn = own
+    return seen
+  }
+  await setup.message(nameOf(setup, 1), async (agent) => {
+    assert.deepEqual(await spawn(agent, 'fresh'), [true, false])
+    // A fork starts with the events of the child, marker included.
+    const { events, inheritedEventCount } = agent.session
+    copied = events.slice(0, inheritedEventCount - 1)
+    assert.deepEqual(await spawn(agent, 'fork'), [true, false])
+  })
+  copied = undefined
+  assert.deepEqual(await spawn(root, 'ordinary'), [true, true], 'a subagent of the root is left to DSH')
+  // Without a list the subagents are blocked with the child.
+  const again = await setup.restart()
+  ctx.subagents.registerProvider({ name: 'spawn', capabilities: { depthLimit: true }, prepareContinuable: async () => ({}) })
+  await setup.message(nameOf(setup, 1), async (agent) => { assert.deepEqual(await spawn(agent, 'late'), [false, false]) }, again)
+})
+
+test('a fork that the user made of a child is a Session of its own', async (t) => {
+  const setup = await makeRestore(t, { children: [1] })
+  const { children: [{ session }] } = await setup.restore()
+  const { header, events } = setup.subagents.records.get(session)
+  const { origin, parentSession, delegationDepth, ...own } = header
+  const agent = createAgent({ session: createSession('fork', { ...own, id: 'fork' }, [...events]), tools: setup.ctx.tools })
+  assert.deepEqual([origin, typeof parentSession, delegationDepth], ['subagent', 'string', 1])
+  assert.equal((await setup.run(agent, 'bash')).ran, true)
+})
+
+test('a limit that cannot be looked up blocks, and the oldest lists go first', () => {
+  const { tools } = createFakeCtx()
+  tools.register({ name: 'read' })
+  const agent = createAgent({ session: createSession('s0', { origin: 'subagent' }), tools })
+  const broken = createChildLimits({ tools, ancestryOf: () => { throw new Error('x') } })
+  assert.equal(broken.guard({ agent, name: 'read' }).info.code, 'restrict')
+  assert.equal(broken.guard({ name: 'read' }), undefined, 'a call without an agent is none of a child')
+
+  const limits = createChildLimits({ tools, ancestryOf: (one) => [{ session: one.session, marker: { role: 'child' } }] })
+  limits.set('s0', ['read'])
+  assert.deepEqual([limits.restrict(agent), limits.guard({ agent, name: 'read' })], [true, undefined])
+  for (let i = 1; i <= MAX_LIMITS; i++) limits.set(`s${i}`, ['read'])
+  assert.equal(limits.guard({ agent, name: 'read' }).info.code, 'restrict')
+})
+
+test('the listener never throws and never answers', async () => {
+  const { tools } = createFakeCtx()
+  const limits = createChildLimits({ tools, ancestryOf: () => [] })
+  limits.set('s', ['read'])
+  for (const payload of [{}, { agent: undefined }, { agent: {} }, { agent: { session: { id: 's' } } }]) assert.equal(await limits.onCreated(payload), undefined)
+})

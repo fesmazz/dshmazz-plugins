@@ -331,7 +331,7 @@ Test names carrying a threat-model criterion are fixed by the threat model; this
 | 12 | The preview and the approval text name folder key, title, counts, mapped cwd and the provider/model route (AC-13, AC-29); the route is read from `ctx` | `preview.test.js`, `import-authorization.test.js` | Passing; Verify: UI-V8 |
 | 13 | One approval names a list of transcripts with a total cap; restore touches only the confirmed list; an id off the list is denied under policy `never` | `import-authorization.test.js`, `tools-import.test.js` | Pending |
 | 14 | The restore tool and command respect the gate: sequential, global budget, `busy` for a repeated child | session-import `import-tree.test.js` (not repeated here), `tools-import.test.js` | Pending |
-| 15 | Import and restore request approval in the tool body and fail closed; an earlier allowing listener removes nothing (AC-50) | `import-approval-bypass.test.js` | Pending; Verify: UI-V10 |
+| 15 | Import and restore request approval in the tool body and fail closed; an earlier allowing listener removes nothing (AC-50) | `import-approval-bypass.test.js` | Passing; Verify: UI-V10 |
 | 16 | `rebuild` is human-typed only, single-flight and time-bounded; no tool exposes it (AC-52) | `rebuild-human-only.test.js` | Pending |
 | 17 | List references are per listing and per channel; a model listing cannot confirm a human one (AC-58) | `list-token.test.js` | Pending |
 | 18 | The list view shows `continued in DSH` from the ledger, verified against the Session, and `rebuild` repairs a missing or corrupt ledger | `tools-list.test.js` | Pending |

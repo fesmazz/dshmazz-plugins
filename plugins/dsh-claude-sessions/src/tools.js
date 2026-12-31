@@ -6,7 +6,7 @@
  * `defineTool`. The service checks the arguments itself.
  */
 
-import { errorText, importText, linksText, listText, previewText } from './surface-text.js'
+import { errorText, importText, linksText, listText, previewText, restoreText } from './surface-text.js'
 
 const text = (description) => ({ type: 'string', description })
 const flag = (description) => ({ type: 'boolean', description })
@@ -59,6 +59,13 @@ const TOOLS = [
     parameters: { session: SESSION, map: MAP },
     method: 'links',
     render: linksText,
+  },
+  {
+    name: 'claude_sessions_restore_links',
+    description: 'Restore the linked sessions that the user confirmed at the import of this Session, as teammates for `send_message`. They start idle. Without `linkedIds` it restores all of them. One that was not confirmed has to be named alone, and DSH then asks the user.',
+    parameters: { linkedIds: localIds('Local ids of the linked sessions to restore.') },
+    method: 'restore',
+    render: restoreText,
   },
 ]
 

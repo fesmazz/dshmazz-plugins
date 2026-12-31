@@ -27,6 +27,7 @@ const isRecord = (value) => value !== null && typeof value === 'object' && !Arra
 const isText = (value) => typeof value === 'string' && utf8ByteLength(value) <= MAX_TEXT_BYTES
 const isInt = (min, max) => (value) => Number.isSafeInteger(value) && value >= min && value <= max
 const isLocalId = (value) => typeof value === 'string' && LOCAL_ID_PATTERN.test(value)
+const isLocalIds = (value) => Array.isArray(value) && value.length <= MAX_LINKED_IDS && value.every(isLocalId) && new Set(value).size === value.length
 const isPath = (value) => isText(value) && value.startsWith('/') && !value.includes('\0')
 const isBoolean = (value) => typeof value === 'boolean'
 const byLocalId = (isValue) => (value) => isRecord(value) && Object.keys(value).length <= MAX_LINKED_IDS &&
@@ -42,9 +43,10 @@ const ARGUMENTS = Object.freeze({
   window: [isInt(1000, 1000000), 'a whole number of tokens from 1000 to 1000000'],
   rules: [(value) => value === 'on' || value === 'off', '"on" or "off"'],
   reimport: [isBoolean, 'true or false'],
-  children: [(value) => Array.isArray(value) && value.length <= MAX_LINKED_IDS && value.every(isLocalId) && new Set(value).size === value.length, 'a list of different local ids'],
+  children: [isLocalIds, 'a list of different local ids'],
   cwds: [byLocalId(isPath), 'an object of local id to absolute path'],
   map: [byLocalId(isValidId), 'an object of local id to transcript uuid'],
+  linkedIds: [(value) => isLocalIds(value) && value.length > 0, 'a list of different local ids'],
   previewToken: [(value) => typeof value === 'string' && TOKEN_RE.test(value), 'the token of a preview'],
 })
 
