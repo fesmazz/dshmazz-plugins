@@ -213,3 +213,99 @@ test('a tool_use name is sanitized and capped at 64 UTF-8 bytes (F-4)', async ()
   assert.ok(toolUse.name.length <= 64, `name not capped: ${toolUse.name.length}`)
   assert.ok(r.value.diagnostics.warnings.some((w) => w.code === 'tool-name-truncated'), 'no truncation warning')
 })
+
+// ---- result parts and the truncation note (tool-mapping 4) ----
+
+/** Build the model of one call with the given recorded result content. */
+async function resultOf(content, options = {}) {
+  const callId = id('2')
+  const line = toolResult(id('5'), id('3'), callId, '')
+  line.message.content[0].content = content
+  const result = await runLines([userPrompt(id('1'), null, 'run'), assistantBlocks(id('3'), id('1'), id('4'), [toolUse(callId)]), line], options)
+  assert.equal(result.ok, true, result.message)
+  return {
+    model: result.value,
+    entry: result.value.entries.find((e) => e.kind === 'tool_result'),
+    count: (code) => result.value.diagnostics.warnings.find((w) => w.code === code)?.count,
+  }
+}
+
+const lastText = (entry) => entry.blocks.at(-1).text
+
+test('every part of a tool result becomes a text or image block', async () => {
+  const { entry, count } = await resultOf([
+    text('kept'),
+    { type: 'tool_reference', tool_name: 'Read' },
+    { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: 'QUJD' } },
+    { type: 'audio' },
+    { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'QUJD' } },
+    null,
+  ])
+  assert.deepEqual(entry.blocks.map((b) => b.text), [
+    'kept', '[tool reference: Read]', '[document omitted: application/pdf, 3 bytes]', '[unsupported result part: audio]',
+    '[image omitted: image/png, 3 bytes, not-kept]', '[unsupported result part: unknown]',
+  ])
+  assert.equal(count('result-part-unknown'), 2)
+  assert.equal(entry.truncated, null)
+})
+
+test('an empty tool result says so', async () => {
+  for (const content of [undefined, null, '', []]) assert.deepEqual((await resultOf(content)).entry.blocks, [text('(no output)')])
+})
+
+test('text parts of a result are cleaned and masked', async () => {
+  const secret = ['sk', 'ant', 'api03', 'A1b2C3d4'.repeat(12)].join('-')
+  const { entry, model } = await resultOf([text(`a\r\nb\u0000 ${secret}`)])
+  assert.match(entry.blocks[0].text, /^a\nb /)
+  assert.equal(JSON.stringify(model).includes(secret), false)
+  assert.ok(model.diagnostics.warnings.some((w) => w.code.startsWith('secret-masked:')))
+})
+
+test('images of prompts and results share the running image cap', async () => {
+  const png = Buffer.alloc(24)
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(png, 0)
+  png.write('IHDR', 12, 'latin1')
+  png.writeUInt32BE(2, 16)
+  png.writeUInt32BE(3, 20)
+  const image = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: png.toString('base64') } }
+  const { entry, count } = await resultOf([image, image], { opts: { keepImages: true, maxImages: 1 } })
+  assert.deepEqual(entry.blocks.map((b) => b.type), ['image', 'text'])
+  assert.equal(entry.blocks[1].text, '[image omitted: image/png, 24 bytes, size]')
+  assert.equal(count('image-cap'), 1)
+})
+
+test('a placeholder never points to a sidecar', async () => {
+  const media = { type: 'document', source: { type: 'base64', media_type: 'tool-results/out.txt', data: '' } }
+  const { entry, count } = await resultOf([media], {
+    sidecars: { 'tool-results/out.txt': 'SIDECAR BODY' }, config: { 'reader.readSidecars': true }, opts: { readSidecars: true },
+  })
+  assert.equal(entry.sidecar, null)
+  assert.equal(count('sidecar-skipped'), undefined)
+  assert.equal(JSON.stringify(entry).includes('SIDECAR BODY'), false)
+})
+
+test('a cut result records its size and ends with one truncation note', async () => {
+  const cut = await resultOf([text('x'.repeat(5000)), text('y'.repeat(5000)), text('short')], { opts: { toolResultMaxBytes: 1000 } })
+  assert.deepEqual(cut.entry.truncated, { originalBytes: 10005 })
+  assert.equal(cut.entry.blocks.length, 4)
+  assert.equal(lastText(cut.entry), '[truncated: 10005 bytes in the original; the first part is shown]')
+  assert.equal('sidecarSkipped' in cut.entry, false)
+  const exact = await resultOf('x'.repeat(1000), { opts: { toolResultMaxBytes: 1000 } })
+  assert.equal(exact.entry.truncated, null)
+  assert.equal(exact.entry.blocks.length, 1)
+})
+
+test('a cut result whose full output was in an unread file says so without a path', async () => {
+  const { entry } = await resultOf(`see tool-results/out.txt ${'x'.repeat(3000)}`, { opts: { toolResultMaxBytes: 1000 } })
+  assert.match(lastText(entry), /The full output was kept in a file that is not available here\.$/)
+  assert.equal(lastText(entry).includes('out.txt'), false)
+})
+
+test('a sidecar over the read cap carries one truncation note', async () => {
+  const { entry } = await resultOf('see tool-results/out.txt', {
+    sidecars: { 'tool-results/out.txt': 'x'.repeat(20000) }, config: { 'reader.readSidecars': true }, opts: { readSidecars: true },
+  })
+  assert.deepEqual(entry.truncated, { originalBytes: 16384 })
+  assert.equal(entry.blocks.length, 2)
+  assert.match(lastText(entry), /^\[truncated: 16384 bytes/)
+})

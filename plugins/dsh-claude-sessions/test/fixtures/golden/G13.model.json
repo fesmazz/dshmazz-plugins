@@ -123,10 +123,8 @@
           "text": "phi-29 chi-51 psi-70 delta-67"
         },
         {
-          "type": "image",
-          "mediaType": "image/png",
-          "bytesBase64": null,
-          "omitted": true
+          "type": "text",
+          "text": "[image omitted: image/png, 5 bytes, not-kept]"
         }
       ],
       "truncated": null,

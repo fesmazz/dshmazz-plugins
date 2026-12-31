@@ -114,6 +114,9 @@ test('tool results are shrunk to 2 KiB while over budget (result-cap)', async ()
   const tr = model.entries.find((e) => e.kind === 'tool_result')
   assert.ok(tr.blocks[0].text.length <= 2048 + 64, 'tool result not shrunk to 2 KiB')
   assert.ok(model.context.truncation.reasons.includes('result-cap'), 'result-cap reason missing')
+  assert.ok(tr.truncated.originalBytes > 6000, 'the uncut size is not recorded')
+  assert.equal(tr.blocks.length, 2)
+  assert.equal(tr.blocks[1].text, `[truncated: ${tr.truncated.originalBytes} bytes in the original; the first part is shown]`)
 })
 
 test('the entry cap drops oldest turns and records max-entries', async () => {
@@ -133,4 +136,17 @@ test('a budgeted model stays valid', async () => {
   // The result is a validated NormalizedSession (buildModel validates last).
   assert.equal(result.value.schemaVersion, '1.1')
   assert.equal(result.value.context.truncation.entriesDropped >= 0, true)
+})
+
+test('a result cut by several rules keeps its first size and one whole note', async () => {
+  const callId = uid()
+  const u = userPrompt(uid(), null, 'run')
+  const call = toolUse(uid(), u.uuid, callId)
+  const res = toolResult(uid(), call.uuid, callId, 'z'.repeat(9000))
+  const result = await runLines([u, call, res], { opts: { budgetBytes: 50, toolResultMaxBytes: 60 } })
+  assert.equal(result.ok, true, result.message)
+  const tr = result.value.entries.find((e) => e.kind === 'tool_result')
+  assert.deepEqual(tr.truncated, { originalBytes: 9000 })
+  assert.equal(tr.blocks.length, 2)
+  assert.equal(tr.blocks[1].text, '[truncated: 9000 bytes in the original; the first part is shown]')
 })
