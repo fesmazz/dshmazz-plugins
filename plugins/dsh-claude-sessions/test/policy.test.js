@@ -58,7 +58,8 @@ test('dispose removes the listener and the guard', async (t) => {
   assert.deepEqual([ctx.listeners.get('tools/pre-execute'), ctx.tools.guards], [[], []])
 })
 
-test('registration without governedBy fails at once', (t) => {
+test('registration without the functions of deliver.js fails at once', (t) => {
+  assert.throws(() => makePolicy(t, { hooks: { rootIdOf: undefined } }), /rootIdOf/)
   assert.throws(() => makePolicy(t, { hooks: { governedBy: undefined } }), /governedBy/)
 })
 

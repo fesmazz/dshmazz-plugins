@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import fs, { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createSeam } from '../src/store-fs.js'
@@ -41,6 +41,37 @@ test('registration is idempotent: one handle per real path', async () => {
     assert.equal(first.ok, true)
     assert.equal(second.ok, true)
     assert.equal(first.value, second.value) // the very same handle object
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('a store or user Claude folder that does not exist contains nothing, until it exists', async () => {
+  const { root, store, userClaude, seam } = makeSeam()
+  try {
+    rmSync(store, { recursive: true })
+    rmSync(userClaude, { recursive: true })
+    const project = join(root, 'proj')
+    mkdirSync(project)
+    assert.equal((await seam.registerProject({ projectRoot: project, floor: root })).ok, true)
+    for (const dir of [store, userClaude]) {
+      const inside = join(dir, 'x')
+      mkdirSync(inside, { recursive: true })
+      assert.equal((await seam.registerProject({ projectRoot: inside, floor: root })).code, 'denied', 'it exists now')
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('a fixed root that cannot be resolved for another reason refuses the project', async () => {
+  const { root, store, userClaude } = makeSeam()
+  try {
+    const project = join(root, 'proj')
+    mkdirSync(project)
+    const realpath = async (path) => { if (path === store) throw Object.assign(new Error('x'), { code: 'EACCES' }); return fs.promises.realpath(path) }
+    const seam = createSeam({ store, userClaude, fs: { ...fs, promises: { ...fs.promises, realpath } } })
+    assert.equal((await seam.registerProject({ projectRoot: project, floor: root })).code, 'denied')
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

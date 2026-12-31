@@ -10,11 +10,15 @@
  * `ask`, and runs the guards only on a call that is allowed. The first listener
  * that does not call `next()` decides, so another plugin can answer `allow`
  * before this listener is reached. The guard therefore checks the rules again,
- * and denies a call that an `ask` rule covers and that this listener did not ask about.
+ * and denies a call that an `ask` rule covers and that the user did not allow.
  *
  * A guard is synchronous and cannot resolve links. It uses the real paths that the
  * listener found for the same call. Without them a path rule cannot be excluded, so
- * a call that it could be about is denied.
+ * a call that it could be about is denied. A link that is changed while the user is
+ * asked is not seen: the seam has no synchronous lookup.
+ *
+ * A listener in front can turn the question into an `allow`. DSH writes each question
+ * and its answer to the Session, so the guard looks there for the answer of the user.
  *
  * Rule text comes from a repository. No message, log or code holds any of it.
  */
@@ -79,6 +83,30 @@ function lexicalPaths(call, bases) {
   return [...new Set(named.flatMap((path) => bases.map((base) => absolutePath(path, base))))]
 }
 
+// ---- the question to the user ----
+
+/** Our question together with that of a later listener, whose reason the user must see too. */
+function joinedAsk(ours, other) {
+  if (other?.kind !== 'ask') return ours
+  const join = (text) => (typeof text === 'string' && text !== '' ? `${ours.reason} ${text}` : ours.reason)
+  const localized = Object.entries(other.displayReason ?? {}).map(([locale, text]) => [locale, join(text)])
+  return { kind: 'ask', reason: join(other.reason), displayReason: { en: join(other.reason), ...Object.fromEntries(localized) } }
+}
+
+/**
+ * True when the user allowed the call. `from` is the length of the Session log when the
+ * question was put: a call id comes from the model and can repeat an older one.
+ */
+function wasAllowed({ agent, callId }, from) {
+  if (!Number.isSafeInteger(from)) return false
+  const questions = new Set()
+  for (const { type, data } of agent.session.snapshotEvents(from)) {
+    if (type === 'approval/asked' && data.callId === callId) questions.add(data.id)
+    if (type === 'approval/decided' && data.outcome === 'allowed-once' && questions.has(data.id)) return true
+  }
+  return false
+}
+
 // ---- decision ----
 
 /** The entries whose rules apply: those of a joined entry, without the ones switched off. */
@@ -103,7 +131,8 @@ export function createRulePolicy({ governedBy, seam, home, workingDirectory, rep
    * comes from the model and can repeat in another Session.
    */
   const resolutions = new WeakMap()
-  const asked = new WeakSet()
+  /** The length of the Session log when the listener asked about a call. */
+  const asked = new WeakMap()
   let realHome
 
   /**
@@ -112,7 +141,7 @@ export function createRulePolicy({ governedBy, seam, home, workingDirectory, rep
    */
   function basesOf(exec, source) {
     const session = exec.agent?.session
-    const current = workingDirectory === undefined ? session?.header?.cwd : workingDirectory.get(session)
+    const current = workingDirectory?.get(session) ?? session?.header?.cwd
     return [...new Set([current ?? source.cwdLocal, source.cwdLocal])]
   }
 
@@ -177,13 +206,14 @@ export function createRulePolicy({ governedBy, seam, home, workingDirectory, rep
     // A confirmation must not hide that a later listener refuses the call.
     const other = await next()
     if (other?.kind === 'deny' || other?.kind === 'cancel') return other
-    asked.add(exec)
-    return decision
+    asked.set(exec, exec.agent.session.seq)
+    return joinedAsk(decision, other)
   }
 
   function guard(exec) {
     try {
-      const wasAsked = asked.delete(exec)
+      const askedAt = asked.get(exec)
+      asked.delete(exec)
       const sources = activeSources(governedBy(exec.agent))
       if (sources.length === 0) return undefined
       const resolution = resolutions.get(exec) ?? { reals: new Map(), home }
@@ -192,13 +222,14 @@ export function createRulePolicy({ governedBy, seam, home, workingDirectory, rep
         report('rule-deny')
         return denial('rule-deny', TEXTS.deny(found.number, found.rule.tool))
       }
-      if (found !== null && !wasAsked) {
+      const isAllowed = askedAt !== undefined && wasAllowed(exec, askedAt)
+      if (found !== null && !isAllowed) {
         report('rule-ask-bypassed')
         return denial('rule-ask-bypassed', TEXTS.bypassed(found.number))
       }
       if (!isPartial) return undefined
       const { found: possible } = match(exec, sources, resolution)
-      if (possible === null || (possible.decision === 'ask' && wasAsked)) return undefined
+      if (possible === null || (possible.decision === 'ask' && isAllowed)) return undefined
     } catch {
       // Falls through to the denial.
     }

@@ -10,7 +10,7 @@
 import { homedir } from 'node:os'
 import { createSkillExposure } from './src/agents-skills.js'
 import { normalizeConfig } from './src/config.js'
-import { governedBy, registerDelivery } from './src/deliver.js'
+import { governedBy, registerDelivery, rootIdOf } from './src/deliver.js'
 import { registerHooks } from './src/hooks.js'
 import { isSupportedHost, serviceOf } from './src/host.js'
 import { openProject } from './src/instructions.js'
@@ -37,6 +37,12 @@ export function apply(ctx, rawConfig) {
   for (const warning of warnings) warn(warning)
   const seam = createSeam({ store: config['store.dir'], userClaude: config['instructions.userClaudeDir'], toolResults: config['reader.readSidecars'] })
 
+  // A service that DSH may lack, load after the plugin or load again: it is looked up
+  // on each call and never kept. Without it a method gives undefined.
+  const optional = (service, ...methods) => Object.fromEntries(methods.map((method) => [method, (...args) => serviceOf(ctx, service)?.[method](...args)]))
+  const subagents = optional('subagents', 'rootOf')
+  const agents = optional('agents', 'list', 'turnBoundaryOf')
+
   // Rules and instructions first: they protect Sessions that were imported before,
   // also on a DSH version that this plugin cannot import into.
   const exposure = createSkillExposure({ config, openProject: (cwdLocal) => openProject({ cwdLocal, config, home }, seam) })
@@ -45,20 +51,16 @@ export function apply(ctx, rawConfig) {
     sessions: serviceOf(ctx, 'sessions'),
     persistence: serviceOf(ctx, 'sessionPersistence'),
     tools: serviceOf(ctx, 'tools'),
-    agents: serviceOf(ctx, 'agents'),
-    // This service can be loaded after the plugin.
-    subagents: { rootOf: (agent) => serviceOf(ctx, 'subagents')?.rootOf(agent) },
+    agents,
+    subagents,
     exposeSkills: exposure.exposeSkills,
   })
 
   // The raw row is passed too: normalizing replaces an invalid gate setting with its
   // default, and a gate that was asked for but is invalid must fail closed.
-  registerHooks(ctx, {
-    config, rowConfig: rawConfig, governedBy, seam, home,
-    sessions: serviceOf(ctx, 'sessions'),
-    subagents: { rootOf: (agent) => serviceOf(ctx, 'subagents')?.rootOf(agent) },
-    agents: serviceOf(ctx, 'agents'),
-    workingDirectory: serviceOf(ctx, 'workingDirectory'),
+  const hooks = registerHooks(ctx, {
+    config, rowConfig: rawConfig, governedBy, rootIdOf, seam, home, subagents, agents,
+    workingDirectory: optional('workingDirectory', 'get'),
   })
 
   if (config['skills.expose'] === 'always') {
@@ -69,6 +71,6 @@ export function apply(ctx, rawConfig) {
   ctx.effect(() => () => unload.abort(), 'claude-sessions: stop running work')
   const isSupported = isSupportedHost(ctx)
   if (!isSupported) warn('unsupported-dsh')
-  const service = createService(ctx, config, { isSupported, seam, home, unload: unload.signal })
+  const service = createService(ctx, config, { isSupported, seam, home, unload: unload.signal, gates: hooks.gates })
   for (const definition of toolDefinitions(service)) ctx.tools.register(definition)
 }

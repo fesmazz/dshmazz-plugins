@@ -52,6 +52,28 @@ test('added lines are those of the new text', async (t) => {
   }
 })
 
+test('an edit of all matches counts the new text once for each match, when DSH gives the text before', async (t) => {
+  const edit = (extra) => ({ file_path: 'a', old_string: 'x', new_string: 'y\nz', ...extra })
+  const cases = [
+    [edit({ replace_all: true }), { before: 'x x\nx' }, 6], [edit({ replace_all: false }), { before: 'x' }, 2], [edit({ replace_all: true, old_string: 'xx' }), { before: 'xxxxx' }, 4],
+    [edit({ replace_all: true }), 'done', 2], [edit({ replace_all: true }), { before: 7 }, 2], [edit({ replace_all: true }), { before: '' }, 2], [edit({ replace_all: true, old_string: '' }), { before: 'abc' }, 2],
+  ]
+  for (const [args, value, expected] of cases) {
+    const gate = makeGate(t)
+    const agent = await gate.openImported()
+    await gate.run(agent, 'edit', args, { body: () => value })
+    assert.equal(await countOf(gate, agent), expected, JSON.stringify([args, value]))
+  }
+})
+
+test('calls that run at the same time do not see each other: the limit is passed once', async (t) => {
+  const { openImported, openChild, write } = makeGate(t)
+  const root = await openImported()
+  const children = [await openChild('a', root), await openChild('b', root)]
+  assert.deepEqual((await Promise.all(children.map((child) => write(child, 8)))).map(({ ran }) => ran), [true, true])
+  assert.equal((await write(children[0], 1)).text, denied(16))
+})
+
 test('a tool that is not listed is not counted, and a failed or denied call adds nothing', async (t) => {
   const gate = makeGate(t)
   const agent = await gate.openImported()

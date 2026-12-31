@@ -233,6 +233,15 @@ test('a rule covers the other DSH tools that do the same work', () => {
   }
 })
 
+test('a bare rule covers a script, and a rule with a specifier does not', () => {
+  const script = { name: 'run_code', arguments: { code: 'rm x' } }
+  for (const tool of ['Bash', 'Read', 'Edit', 'Write', 'Task', 'Agent']) {
+    for (const raw of [tool, `${tool}()`, `${tool}(*)`]) assert.equal(matches(raw, script), true, raw)
+    assert.equal(matches(`${tool}(x)`, script), false, tool)
+  }
+  for (const raw of ['Glob', 'Grep', 'WebFetch', 'WebSearch']) assert.equal(matches(raw, script), false, raw)
+})
+
 test('a patch is matched by every path it names, and always when it cannot be read', () => {
   const patch = (...lines) => ({ name: 'apply_patch', arguments: { input: ['*** Begin Patch', ...lines, '*** End Patch'].join('\n') } })
   for (const raw of ['Edit(./secrets/**)', 'Write(./secrets/**)']) {
