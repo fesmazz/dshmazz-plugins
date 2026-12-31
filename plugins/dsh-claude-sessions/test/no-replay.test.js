@@ -8,10 +8,11 @@ import { validateSeed } from '../src/seed.js'
 import { DSH_SCHEMAS } from '../src/toolmap-table.js'
 import { createFakeCtx } from './fakes/dsh.js'
 import { makeModel } from './fixtures/make-model.js'
+import { SESSION, makeImport } from './helpers/import.js'
 import { CWD, SESSION_ID, assistant, messageOf, modelOf, prompt, result, seedOf, use } from './helpers/seed.js'
 
-// AC-10 and INV-4: history is never run again. The import, restore and listener
-// parts of this invariant come with their packages and extend this file.
+// AC-10 and INV-4: history is never run again. The restore and listener parts
+// of this invariant come with their packages and extend this file.
 
 /** A call of every disposition: mapped, noted, unsupported, unknown, unmappable. */
 const everyDisposition = () => modelOf([
@@ -90,6 +91,25 @@ test('building a seed and resuming it executes nothing', (t) => {
   assert.equal(spies.reduce((sum, spy) => sum + spy.mock.callCount(), 0), 0)
   assert.equal(ctx.listeners.size, 0)
   assert.deepEqual([ctx.subagents.activations, ctx.subagents.messages, ctx.approval.requests], [[], [], []])
+})
+
+test('an import executes nothing and stores no open call', async (t) => {
+  const setup = makeImport(t)
+  const spies = ['spawn', 'exec', 'execFile', 'fork', 'spawnSync', 'execSync', 'execFileSync'].map((name) => t.mock.method(childProcess, name, () => { throw new Error('a process was started') }))
+  syncBuiltinESMExports()
+  t.after(syncBuiltinESMExports)
+  let executions = 0
+  for (const name of Object.keys(DSH_SCHEMAS)) setup.ctx.tools.register({ name, execute() { executions++ } })
+  const model = everyDisposition()
+  model.identity.cwdRecorded = setup.tree.project
+  setup.services.readModel = async () => ({ ok: true, value: model })
+
+  assert.equal((await setup.run()).ok, true)
+  assert.deepEqual(openCalls(setup.stored.get(SESSION).events), [])
+  assert.equal(executions, 0)
+  assert.equal(spies.reduce((sum, spy) => sum + spy.mock.callCount(), 0), 0)
+  assert.equal(setup.ctx.listeners.size, 0)
+  assert.deepEqual([setup.ctx.subagents.activations, setup.ctx.subagents.messages, setup.ctx.approval.requests], [[], [], []])
 })
 
 test('the resume check sees a call that is left open', () => {
