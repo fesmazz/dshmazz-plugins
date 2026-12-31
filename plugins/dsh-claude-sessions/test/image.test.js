@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { checkImage, ALLOWED_IMAGE_TYPES } from '../src/image-check.js'
 import { runLines } from './fixtures/golden-harness.js'
+import './helpers/umask.js'
 
 // AC-17: the 5b rules — type allowlist, magic bytes, dimensions and caps. All
 // image fixtures are synthetic byte arrays built at run time.

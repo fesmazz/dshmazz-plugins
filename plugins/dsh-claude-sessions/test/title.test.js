@@ -1,7 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { normalizeTitle, truncateUtf8, utf8ByteLength } from '../src/text.js'
+import { hasLongMarkRun, normalizeTitle, normalizeUnicode, truncateUtf8, utf8ByteLength } from '../src/text.js'
 import { runLines } from './fixtures/golden-harness.js'
+import './helpers/umask.js'
 
 // AC-16: titles are normalized to 80 UTF-8 bytes with no ESC, CSI/OSC, control
 // or bidi characters. This file covers the `text.js` cases; WP-14 extends it
@@ -172,4 +173,20 @@ test('a secret-shaped title or agent name is masked (F-2)', async () => {
   const agentNameLine = { type: 'agent-name', agentName: 'token ' + 'ghp_' + 'a'.repeat(36) }
   const maskedAgent = await identityModel([agentNameLine])
   assert.ok(!maskedAgent.agentName.includes('ghp_'), `secret survived in agent name: ${maskedAgent.agentName}`)
+})
+
+test('normalizeUnicode is String.normalize up to 32 marks in a row and linear beyond', () => {
+  const marks = (pairs) => `e${'\u0301\u0316'.repeat(pairs)}`
+  for (const form of ['NFC', 'NFD', 'NFKC']) {
+    for (const text of ['', 'caf\u00e9 \ufb01', marks(16), `${marks(16)}${marks(16)}`]) assert.equal(normalizeUnicode(text, form), text.normalize(form))
+  }
+  assert.deepEqual([hasLongMarkRun(marks(16)), hasLongMarkRun(`${marks(16)}\u0301`)], [false, true])
+  // The halfwidth sound marks are letters until NFKC turns them into marks.
+  for (const [text, form] of [[marks(1 << 19), 'NFC'], [marks(1 << 19), 'NFKC'], [`a${'\uff9e\u0301'.repeat(1 << 19)}`, 'NFKC']]) {
+    const started = process.hrtime.bigint()
+    const normalized = normalizeUnicode(`${text}z`, form)
+    const ms = Number(process.hrtime.bigint() - started) / 1e6
+    assert.ok(ms < 500, `${form}: ${Math.round(ms)} ms`)
+    assert.ok(normalized.endsWith('z') && normalized.length > text.length - 3)
+  }
 })

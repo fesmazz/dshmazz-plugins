@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import * as deliver from '../src/deliver.js'
 import { continuation, governedBy, isContinued, refreshContinuation, registerDelivery } from '../src/deliver.js'
 import { loadPack, mapCwd } from '../src/instructions.js'
 import { instructionText, missingToolLines, rulesText } from '../src/notice-template.js'
@@ -359,7 +360,7 @@ test('the rules of a restored child and of its root apply together, those of the
   const [rootAgent, child] = await openPair('on', 'on')
   assert.deepEqual(raws(child), ['Bash(rm:*)', 'Read'])
   const entry = governedBy(child)
-  assert.deepEqual([entry.state, entry.marker.rules, entry.session], ['marked', 'on', child.session])
+  assert.deepEqual([entry.state, entry.marker.rules, entry.session], ['marked', 'on', rootAgent.session])
   assert.deepEqual(entry.sources.map(({ projectRoot }) => projectRoot), [tree.project, join(tree.floor, 'second')])
   assert.equal(governedBy(child), entry, 'the same object while nothing changes')
   assert.deepEqual([raws(rootAgent), continuation(child).rules.deny.length], [['Bash(rm:*)'], 1])
@@ -372,6 +373,89 @@ test('the rules of a restored child and of its root apply together, those of the
   assert.equal(governedBy(onChild), continuation(onChild))
   const [, bothOff] = await openPair('off', 'off')
   assert.equal(governedBy(bothOff).marker.rules, 'off')
+})
+
+test('one root id for the whole tree, whatever is live, stored or switched off', async (t) => {
+  for (const rootRules of ['on', 'off']) {
+    const { tree, open, store, live } = makeDelivery(t, { files: FILES })
+    const root = importedSession(1, tree.project, { rules: rootRules })
+    const restored = importedSession(2, tree.project, { id: 'restored', role: 'child', root: uuidOf(1), header: { origin: 'subagent', parentSession: root.id } })
+    await store(root)
+    await store(restored)
+    // The siblings come one after the other, so each has read its own stand-ins.
+    const siblings = [await open(childOf(restored, 'a')), await open(childOf(restored, 'b'))]
+    const idsOf = (agents) => agents.map((agent) => deliver.rootIdOf(agent))
+    assert.deepEqual(idsOf(siblings), [root.id, root.id], rootRules)
+    const resumed = [await open(restored), await open(root)]
+    assert.deepEqual(idsOf([...siblings, ...resumed]), Array(4).fill(root.id), rootRules)
+    live.byId.clear()
+    assert.deepEqual(idsOf([...siblings, ...resumed]), Array(4).fill(root.id), rootRules)
+    if (rootRules === 'on') for (const agent of [...siblings, resumed[0]]) assert.equal(governedBy(agent).session.id, root.id)
+  }
+})
+
+test('the root id of other Sessions: an ordinary fork leads its own tree, a lost parent stands for the root', async (t) => {
+  const { tree, open } = makeDelivery(t, { files: FILES })
+  const root = importedSession(1, tree.project)
+  await open(root)
+  assert.equal(deliver.rootIdOf(await open(importedSession(1, tree.project, { id: 'fork', header: { parentSession: root.id } }))), 'fork')
+  assert.equal(deliver.rootIdOf(await open(plainSession('plain-fork', tree.project, { parentSession: root.id }))), 'plain-fork')
+  assert.equal(deliver.rootIdOf(await open(plainSession('lost', tree.project, { parentSession: 'gone', origin: 'subagent' }))), 'gone')
+  assert.equal(deliver.rootIdOf(undefined), undefined)
+})
+
+/** The persistence of a delivery with its opens and reads recorded and held back. */
+function watched(persistence) {
+  const calls = []
+  const gate = Promise.withResolvers()
+  return {
+    calls, release: gate.resolve,
+    async open(id, access, options) {
+      calls.push(['open', id, options?.signal])
+      await gate.promise
+      const handle = await persistence.open(id, access, options)
+      return { ...handle, read: (offset, length, readOptions) => { calls.push(['read', id, readOptions?.signal]); return handle.read(offset, length, readOptions) } }
+    },
+  }
+}
+
+test('siblings created at the same time share one read of their stored parent', async (t) => {
+  const services = {}
+  const { tree, open, store, persistence, codes } = makeDelivery(t, { files: FILES, services: { persistence: { open: (...args) => services.persistence.open(...args) } } })
+  services.persistence = watched(persistence)
+  const root = importedSession(1, tree.project)
+  const restored = importedSession(2, tree.project, { id: 'restored', role: 'child', root: uuidOf(1), header: { origin: 'subagent', parentSession: root.id } })
+  await store(root)
+  await store(restored)
+  const opening = [open(childOf(restored, 'a')), open(childOf(restored, 'b')), open(childOf(restored, 'c'))]
+  services.persistence.release()
+  const agents = await Promise.all(opening)
+  assert.deepEqual(services.persistence.calls.map(([name, id]) => [name, id]), [['open', 'restored'], ['read', 'restored'], ['open', root.id], ['read', root.id]])
+  for (const agent of agents) assert.deepEqual([governedBy(agent).state, governedBy(agent).sources.length], ['marked', 2])
+  assert.deepEqual(codes, [])
+})
+
+test('the read of a stored parent ends when no agent waits for it any more', async (t) => {
+  const services = {}
+  const { tree, open, store, persistence, codes } = makeDelivery(t, { files: FILES, services: { persistence: { open: (...args) => services.persistence.open(...args) } } })
+  services.persistence = watched(persistence)
+  const root = importedSession(1, tree.project)
+  await store(root)
+  const [first, second] = [new AbortController(), new AbortController()]
+  const opening = [open(childOf(root, 'a'), { signal: first.signal }), open(childOf(root, 'b'), { signal: second.signal })]
+  const [[, , signal]] = services.persistence.calls
+  first.abort()
+  assert.equal(signal.aborted, false, 'the sibling still waits')
+  second.abort()
+  assert.equal(signal.aborted, true)
+  await Promise.all(opening)
+  // A later sibling does not get the read that was given up.
+  services.persistence.release()
+  assert.equal(governedBy(await open(childOf(root, 'c'))).state, 'marked')
+  const reads = services.persistence.calls.filter(([name]) => name === 'read')
+  assert.equal(reads.length, 1)
+  assert.ok(reads[0][2] instanceof AbortSignal)
+  assert.deepEqual(codes, [])
 })
 
 test('a degraded ancestor that still has rules governs', async (t) => {

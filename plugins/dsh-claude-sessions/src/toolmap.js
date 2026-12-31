@@ -11,7 +11,7 @@
  * fenced and capped, and a tool name is shown only after the charset check (T-20).
  */
 
-import { fence } from './fence.js'
+import { fence, foldCompatibility } from './fence.js'
 import { DSH_SCHEMAS, FAMILY_REASONS, LIST_TEXT, NOTE_TEXT, STATUS_WORDS, findRow } from './toolmap-table.js'
 
 const SAFE_NAME = /^[A-Za-z0-9_.:-]{1,64}$/
@@ -46,7 +46,7 @@ function cutUtf8(text, maxBytes) {
 /** Fence transcript text after a byte cap. The text is normalized before the
  * cut because the fence normalizes too and some characters grow when it does. */
 function quote(kind, text, maxBytes) {
-  const { head, cut } = cutUtf8(text.normalize('NFKC'), maxBytes)
+  const { head, cut } = cutUtf8(foldCompatibility(text), maxBytes)
   return fence(kind, cut === 0 ? head : `${head}\n[${cut} bytes cut]`)
 }
 

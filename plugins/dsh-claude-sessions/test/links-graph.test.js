@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { buildGraph, graphLines, linkReport, rootKey, MAX_ASSERTED, MAX_HEAD_PROBES } from '../src/links.js'
 import { getCode } from '../src/codes.js'
 import { child, fakeReader, localOf, openSet, related, reminderFor, reminderLink, rootModel, transcript, uuidOf } from './fixtures/make-links.js'
+import './helpers/umask.js'
 
 // Linked-sessions criterion 2: chains, ambiguity, unresolved links, relations,
 // limits and order, over a fake reader.

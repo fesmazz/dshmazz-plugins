@@ -4,6 +4,7 @@ import { peerMessageText } from '../src/links.js'
 import { fence } from '../src/fence.js'
 import { mapCall } from '../src/toolmap.js'
 import { localOf, openSet, transcript, uuidOf } from './fixtures/make-links.js'
+import './helpers/umask.js'
 
 // Linked-sessions criterion 17: history that mentions linked sessions is a
 // quoted note or a mapped history call.

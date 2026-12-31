@@ -15,22 +15,59 @@
  * top of that the text is neutralized before escaping: NFKC normalization
  * turns fullwidth and compatibility forms into their ASCII equivalents;
  * format and default-ignorable characters (zero-width, bidi, variation
- * selectors, tags, fillers), NUL and the ANSI escape introducer are removed; then every fence tag name, provider chat-template marker and a
- * leading fake role header is escaped by inserting `\`. This is a model-side
+ * selectors, tags, fillers), NUL and the ANSI escape introducer are removed,
+ * except where they shape an emoji or a word; then every fence tag name, provider
+ * chat-template marker and a leading fake role header is escaped by inserting `\`. This is a model-side
  * convention: it fixes structure, it cannot force the model to ignore quoted
  * instructions (threat model R-2).
  */
 
 import { createHash } from 'node:crypto'
+import { normalizeUnicode } from './text.js'
+
+/** Format characters that are shown: number, verse and abbreviation signs. */
+const VISIBLE_SIGNS = '\\u{600}-\\u{605}\\u{6DD}\\u{70F}\\u{890}\\u{891}\\u{8E2}\\u{110BD}\\u{110CD}'
+
+/** Scripts in which a joiner between two letters changes how a word is written. */
+const JOINING_SCRIPTS = [
+  'Arabic', 'Syriac', 'Nko', 'Mongolian', 'Devanagari', 'Bengali', 'Gurmukhi', 'Gujarati', 'Oriya', 'Tamil', 'Telugu', 'Kannada', 'Malayalam', 'Sinhala', 'Khmer', 'Myanmar',
+]
+/** A character of those scripts that is shown itself. */
+const JOINED = `(?!\\p{Default_Ignorable_Code_Point})[${JOINING_SCRIPTS.map((script) => `\\p{Script_Extensions=${script}}`).join('')}]`
+const EMOJI = '\\p{Extended_Pictographic}'
+
+const asTags = (name) => [...name].map((letter) => String.fromCodePoint(0xE0000 + letter.charCodeAt(0))).join('')
+
+/**
+ * Hidden characters that do visible work where they stand. Each needs a visible
+ * neighbour that is not ASCII, or stands in a keycap, and every escaped pattern is
+ * ASCII, so none of them can split a tag name, marker or role header.
+ */
+const KEPT = [
+  // The presentation of an emoji, and keycaps.
+  `(?<=${EMOJI})[\\uFE0E\\uFE0F]`, '(?<=[0-9#*])\\uFE0F(?=\\u20E3)',
+  // The joiner of an emoji sequence.
+  `(?<=${EMOJI}[\\uFE0F\\p{Emoji_Modifier}]?)\\u200D(?=${EMOJI})`,
+  // The joiners inside a word.
+  `(?<=${JOINED})[\\u200C\\u200D](?=${JOINED})`,
+  // The three flags written with tags. Any other tag text would be a hidden message.
+  `(?<=\\u{1F3F4})(?:${['gbeng', 'gbsct', 'gbwls'].map(asTags).join('|')})\\u{E007F}`,
+].join('|')
 
 // Every character that is not shown: the Unicode format characters (zero-width
 // and bidi controls, context-reconstruction 8) and the default-ignorable ones, by
 // property and not by list, so that none can hide a tag name. Plus NUL (section
 // 8) and ESC, the ANSI escape introducer (threat model AC-09/T-10: C0 controls
 // that would otherwise reach a terminal are neutralized here).
-const CONTROL_RE = /[\p{Cf}\p{Default_Ignorable_Code_Point}\u0000\u001B]/gu
+const HIDDEN = `(?![${VISIBLE_SIGNS}])[\\p{Cf}\\p{Default_Ignorable_Code_Point}\\u{0}\\u{1B}]`
+const HIDDEN_RE = new RegExp(`(${KEPT})|${HIDDEN}`, 'gu')
+
+const stripHidden = (text) => text.replace(HIDDEN_RE, (_, kept) => kept ?? '')
 
 const KIND_RE = /^[a-z-]{1,24}$/
+
+/** The form in which the fence gives a text: a look-alike of an ASCII sign becomes that sign. */
+export const foldCompatibility = (text) => normalizeUnicode(text, 'NFKC')
 
 /** Fence tag names whose leading `<` is escaped (case-insensitive, any
  * whitespace or `/` after `<` covers closing and spaced forms). */
@@ -89,7 +126,7 @@ export function fence(kind, text, meta) {
   const raw = typeof text === 'string' ? text : ''
   const hash = fenceHash(raw)
   const kindName = typeof kind === 'string' && KIND_RE.test(kind) ? kind : 'other'
-  const neutralized = raw.normalize('NFKC').replace(CONTROL_RE, '')
+  const neutralized = stripHidden(foldCompatibility(raw))
   const escaped = escapeTags(neutralized)
   return `<imported-quote kind="${kindName}" id="${hash}">\n${escaped}\n</imported-quote-${hash}>`
 }

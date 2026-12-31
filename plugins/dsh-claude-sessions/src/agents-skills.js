@@ -15,7 +15,7 @@ import { dirname } from 'node:path'
 import { registerCodes } from './codes.js'
 import { isValidName } from './paths.js'
 import { err, isErr, ok } from './result.js'
-import { utf8ByteLength } from './text.js'
+import { normalizeUnicode, utf8ByteLength } from './text.js'
 import { dshToolFor } from './toolmap.js'
 
 registerCodes('agents-skills', {
@@ -278,7 +278,7 @@ export async function loadAgents(gate, count) {
 }
 
 /** The spelling of a skill name under which it is offered to DSH; a skill rule is compared in it too. */
-export const normalizeSkillName = (name) => name.normalize('NFC').toLowerCase().replace(/[_ ]/g, '-')
+export const normalizeSkillName = (name) => normalizeUnicode(name, 'NFC').toLowerCase().replace(/[_ ]/g, '-')
 
 function skillName(value) {
   const name = typeof value === 'string' ? normalizeSkillName(value) : ''

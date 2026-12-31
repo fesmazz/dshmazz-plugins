@@ -298,6 +298,8 @@ export const MAX_SHOWN = 10
 /** Entries checked per transcript to find those: false ones are skipped, and
  * without a bound a forged file could make one look read every Session. */
 export const MAX_CHECKED = 100
+/** Others can change the folder of the ledger. The file may be healthy. */
+const UNSAFE = 'ledger-place-unsafe'
 /** The longest delay a timer takes. */
 const MAX_TIMER_MS = 2 ** 31 - 1
 
@@ -401,7 +403,7 @@ export function createLedger({ config, env, files, now, deadline = (ms) => Abort
     const read = await onFile((access) => files.readLedger(place.value, access))
     if (isErr(read)) {
       if (refused !== undefined) return { ...empty, state: 'off', warnings: [read.code] }
-      if (read.code === 'io-error') return { ...empty, state: 'unreadable', warnings: [read.code] }
+      if (read.code === 'io-error' || read.code === UNSAFE) return { ...empty, state: 'unreadable', warnings: [read.code] }
       const warnings = read.code === 'ledger-untrusted' ? [read.code, 'ledger-corrupt'] : ['ledger-corrupt']
       return { ...empty, state: 'corrupt', warnings, isBad: true }
     }
@@ -411,22 +413,24 @@ export function createLedger({ config, env, files, now, deadline = (ms) => Abort
     return { ...empty, state: 'ok', entries, discarded, warnings: discarded > 0 ? ['ledger-discarded'] : [] }
   }
 
+  /** What a failed file call answers: its own code only when the user can act on it. */
+  const failure = (result, message) => refused ?? (result.code === UNSAFE ? err(UNSAFE, 'another user can change the folder of the ledger') : err('ledger-write-failed', message))
+
   /** Replace the file with `change(current entries that were not disproved)`. Runs
    * inside the queue. */
   async function rewrite(change) {
     const current = await load()
-    if (refused !== undefined) return refused
-    if (current.state === 'unreadable') return err('ledger-write-failed', 'the ledger could not be read')
-    if (current.isBad && isErr(await onFile((access) => files.setAside(place.value, access)))) {
-      return refused ?? err('ledger-write-failed', 'the damaged ledger could not be set aside')
+    if (refused !== undefined || current.state === 'unreadable') return failure({ code: current.warnings[0] }, 'the ledger could not be read')
+    if (current.isBad) {
+      const moved = await onFile((access) => files.setAside(place.value, access))
+      if (isErr(moved)) return failure(moved, 'the damaged ledger could not be set aside')
     }
     const nowMs = now()
     const isLeftOut = new Set(disproved)
     const next = change(current.entries.filter(({ session }) => !isLeftOut.has(session)))
     const { text, entries, dropped } = serializeLedger(next, { maxEntries, maxBytes, nowMs })
-    if (isErr(await onFile((access) => files.writeLedgerAtomic(place.value, text, { ...access, nowMs })))) {
-      return refused ?? err('ledger-write-failed', 'the ledger could not be written')
-    }
+    const written = await onFile((access) => files.writeLedgerAtomic(place.value, text, { ...access, nowMs }))
+    if (isErr(written)) return failure(written, 'the ledger could not be written')
     for (const session of isLeftOut) disproved.delete(session)
     return ok({ entries, dropped, discarded: current.discarded, warnings: current.warnings })
   }
@@ -444,7 +448,8 @@ export function createLedger({ config, env, files, now, deadline = (ms) => Abort
    *   missing field makes it invalid.
    * @returns {Promise<object>} Result of `{ recorded, entries, dropped, discarded,
    *   warnings }`, with `recorded: false` when the ledger is switched off; or
-   *   `ledger-write-failed` or `ledger-path-refused`, to be shown as a warning.
+   *   `ledger-write-failed`, `ledger-path-refused` or `ledger-place-unsafe`, to be
+   *   shown as a warning.
    */
   async function recordContinuation(entry) {
     if (!config['ledger.enabled']) return ok({ recorded: false, entries: 0, dropped: 0, discarded: 0, warnings: [] })
@@ -495,7 +500,8 @@ export function createLedger({ config, env, files, now, deadline = (ms) => Abort
    * @returns {Promise<object>} Result of `{ entries, skipped, dropped, discarded,
    *   truncated, warnings }`; `truncated` when a bound cut the scan: the
    *   entries that the ledger had for the Sessions not reached then stay; or
-   *   `busy`, `aborted`, `ledger-path-refused` or `ledger-write-failed`.
+   *   `busy`, `aborted`, `ledger-path-refused`, `ledger-place-unsafe` or
+   *   `ledger-write-failed`.
    */
   async function rebuildLedger({ persistence }, { signal } = {}) {
     if (refused !== undefined) return refused

@@ -6,6 +6,7 @@ import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { generate, SCENARIO_IDS } from './fixtures/make-transcript.js'
 import { scan, scanText } from '../scripts/check-hygiene.js'
+import './helpers/umask.js'
 
 // AC-34: the generator's text and ids are neutral, and the repository tree
 // holds no personal path shape, no foreign uuid and no token shape.

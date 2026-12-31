@@ -105,3 +105,46 @@ test('fenceHash matches the id inside the fence, so the reader can verify it (L3
   assert.ok(out.includes(`id="${h12(text)}"`))
   assert.ok(out.endsWith(`</imported-quote-${h12(text)}>`))
 })
+
+test('visible format characters stay', () => {
+  for (const sign of ['\u0600', '\u0601', '\u0602', '\u0603', '\u0604', '\u0605', '\u06DD', '\u070F', '\u0890', '\u0891', '\u08E2', '\u{110BD}', '\u{110CD}']) {
+    assert.equal(body(fence('notice', `a ${sign}12`)), `a ${sign}12`, sign.codePointAt(0).toString(16))
+  }
+})
+
+test('emoji sequences and joiners inside words stay', () => {
+  const texts = [
+    '\u2764\uFE0F ok', '\u2764\uFE0E ok', 'step 1\uFE0F\u20E3', '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}', '\u{1F3F3}\uFE0F\u200D\u{1F308}', '\u{1F44D}\u{1F3FD}\u200D\u2642\uFE0F',
+    '\u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}', '\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645', '\u0915\u094D\u200D\u0937', '\u0D15\u0D4D\u200C\u0D37',
+  ]
+  for (const text of texts) assert.equal(body(fence('notice', text)), text)
+})
+
+test('the same characters are removed where they do no visible work', () => {
+  const texts = {
+    'a\uFE0Fb': 'ab', '1\uFE0F2': '12', 'a\u200Db\u200Cc': 'abc', '\u{1F468}\u200D x': '\u{1F468} x', '\u2764\uFE0F\uFE0F': '\u2764\uFE0F', '\u{1F468}\u200D\u200D\u{1F469}': '\u{1F468}\u{1F469}',
+    '<\u061C\u200C\u061C/system-reminder>': '<\\/system-reminder>', '\u0645\u200Cs': '\u0645s',
+    // Tags can spell a hidden sentence; only the three flags that exist are kept.
+    '\u{1F3F4}\u{E006F}\u{E0062}\u{E0065}\u{E0079}\u{E007F}': '\u{1F3F4}', '\u{1F600}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}': '\u{1F600}',
+  }
+  for (const [text, expected] of Object.entries(texts)) assert.equal(body(fence('notice', text)), expected, JSON.stringify(text))
+})
+
+test('a kept character never changes what is escaped', () => {
+  const hidden = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu
+  const parts = ['<', '/', '|', '>', '[INST]', 'system', ':', '\n', 'system-reminder', 'imported-quote', ' ', '1', '\u20E3', '\u{1F468}', '\u2764', '\u0645', '\u0915', '\uFE0F', '\u200D', '\u200C', '\u061C', '\u200B', '\u{1F3F4}', '\u{E0067}', '\u{E007F}']
+  let state = 7
+  const pick = () => parts[(state = (state * 48271) % 2147483647) % parts.length]
+  for (let round = 0; round < 3000; round++) {
+    const text = Array.from({ length: 14 }, pick).join('')
+    assert.equal(body(fence('notice', text)).replace(hidden, ''), body(fence('notice', text.replace(hidden, ''))), JSON.stringify(text))
+  }
+})
+
+test('a megabyte of combining marks is fenced in linear time and hides no tag', () => {
+  const started = process.hrtime.bigint()
+  const fenced = fence('notice', `a${'\u0301\u0316'.repeat(1 << 19)}\uff1c/imported-quote>`)
+  const ms = Number(process.hrtime.bigint() - started) / 1e6
+  assert.ok(ms < 1000, `${Math.round(ms)} ms`)
+  assert.ok(body(fenced).endsWith('<\\/imported-quote>'))
+})

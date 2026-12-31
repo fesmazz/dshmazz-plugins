@@ -5,6 +5,7 @@ import { readFileSync, readdirSync, mkdirSync, mkdtempSync, writeFileSync, rmSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createSeam } from '../src/store-fs.js'
+import './helpers/umask.js'
 
 // INV-2 / INV-3 / AC-07 (threat model) and transcript-reader.md criterion 1:
 // `store-fs.js` is the only `src/` module importing `node:fs` for reading, it

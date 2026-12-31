@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { runLines } from './fixtures/golden-harness.js'
+import './helpers/umask.js'
 
 // normalize.test.js (context-reconstruction.md section 10): merging, pairing,
 // notice classes and `noticeKinds`, and sanitization; including the spoofed

@@ -88,3 +88,11 @@ test('a teammate name comes only from the confirmed map and must be a DSH name',
   for (const name of ['lead', 'Bad Name', 'x'.repeat(33), 5, undefined]) assert.equal(send(new Map([['local_ab12', name]])).kind, 'note')
   assert.equal(send({ local_ab12: 'docs-1' }).kind, 'note')
 })
+
+test('combining marks without end in a tool input cost linear time', () => {
+  const started = process.hrtime.bigint()
+  assert.equal(mapCall({ name: 'TodoWrite', input: { todos: [{ content: `a${'\u0301\u0316'.repeat(1 << 18)}`, status: 'pending' }] } }, {}).kind, 'call')
+  assert.equal(mapCall({ name: 'nope', input: { x: `a${'\u0301\u0316'.repeat(1 << 18)}` } }, {}).kind, 'note')
+  const ms = Number(process.hrtime.bigint() - started) / 1e6
+  assert.ok(ms < 1000, `${Math.round(ms)} ms`)
+})

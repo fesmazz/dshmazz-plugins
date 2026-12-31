@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { buildGraph, rootKey } from '../src/links.js'
 import { child, coverageSet, localOf, openSet, reminderFor, transcript, uuidOf } from './fixtures/make-links.js'
+import './helpers/umask.js'
 
 // Linked-sessions criterion 1: both id forms, from transcript lines to the
 // graph, through the real reader and normalizer.

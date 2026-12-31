@@ -46,13 +46,14 @@ const NO_RULES = Object.freeze({ deny: Object.freeze([]), ask: Object.freeze([])
 
 /**
  * What the cache holds for one Session. It is replaced, never changed, so a
- * reader can keep it for the length of a call. `session` is the same object for
- * the life of the Session and can key other per-Session state.
+ * reader can keep it for the length of a call. State of a whole tree is keyed by
+ * `rootIdOf`, never by `session`: that object changes when a Session is resumed.
  *
  * @typedef {object} Continuation
  * @property {'unmarked'|'marked'|'degraded'|'unreadable'} state
  * @property {object} session - the live DSH Session, or a stand-in with `id` and
- *   `header` for an ancestor that was read from the store.
+ *   `header` for an ancestor that was read from the store. On an entry that joins
+ *   several it is that of the first of `sources`.
  * @property {object|undefined} marker - undefined when it is damaged or unreadable.
  * @property {string} text - the provider text, without the lines on missing tools.
  * @property {{deny: object[], ask: object[]}} rules - for `matchPermissions`.
@@ -220,10 +221,11 @@ export function continuation(agent) {
 /** One entry with the rules of several nodes, the farthest ancestor first. */
 function joined(nodes) {
   const [nearest] = nodes
+  const top = nodes.at(-1)
   const sources = nodes.map(({ entry }) => entry).reverse()
   if (nearest.joined === undefined || nearest.joined.sources.some((entry, i) => entry !== sources[i]) || nearest.joined.sources.length !== sources.length) {
-    nearest.joined = newEntry(nearest.session, {
-      ...nearest.entry,
+    nearest.joined = newEntry(top.session, {
+      ...nearest.entry, session: top.session,
       state: sources.find(({ state }) => state !== 'marked')?.state ?? 'marked',
       rules: Object.freeze({ deny: Object.freeze(sources.flatMap(({ rules }) => rules.deny)), ask: Object.freeze(sources.flatMap(({ rules }) => rules.ask)) }),
       warnings: Object.freeze(sources.flatMap(({ warnings }) => warnings)),
@@ -285,6 +287,24 @@ export function governedBy(agent) {
 }
 
 /**
+ * The id of the Session at the top of the agent's subagent tree: the key of a
+ * counter that a Session shares with its subagents and restored children. It is
+ * the same for each of them, whichever Sessions are live and whether their rules
+ * are on, and it survives a resume. An ordinary fork leads its own tree.
+ *
+ * @param {object} agent - a live DSH agent.
+ * @returns {string|undefined} while the top is not known, the id of the farthest
+ *   Session that is known to exist; undefined without a Session.
+ */
+export function rootIdOf(agent) {
+  const { chain } = lineageOf(agent)
+  const top = chain.find((node) => !isSubagent(node))
+  if (top !== undefined) return top.session.id
+  const last = chain.at(-1)?.session
+  return last?.header.parentSession ?? last?.id
+}
+
+/**
  * Read the marker and the pack of the agent's Session again (command `refresh`).
  * @param {object} agent - a live DSH agent.
  * @returns {Promise<Continuation|undefined>} as `continuation`; `degraded` when the
@@ -309,6 +329,8 @@ function endsBefore(work, signal) {
 function createLoader(services, count) {
   const { config, seam, home, tools, persistence, loadPack = loadProjectPack, deadline = (ms) => AbortSignal.timeout(ms) } = services
   const { exposeSkills = createSkillExposure({ config, openProject: (cwdLocal) => openProject({ cwdLocal, config, home }, seam) }).exposeSkills } = services
+  /** The running reads of stored parents by Session id, for siblings that are created together. */
+  const parentReads = new Map()
   const limits = { maxBytes: config['delivery.maxBytes'], maxToolLines: config['toolMap.noticeMaxLines'] }
 
   const degrade = (node) => {
@@ -384,35 +406,74 @@ function createLoader(services, count) {
     if (!isLoaded && node.loading !== undefined) degrade(node)
   }
 
-  /** The parent of a subagent, read from the store as DSH wrote it. */
-  async function storedParent(node) {
+  /** The node of a stored Session as DSH wrote it, with its pack. */
+  async function readStored(id, signal) {
+    const handle = await persistence.open(id, 'read', { signal })
+    let stored
+    try {
+      const { events } = await handle.read(0, NOTICE_WINDOW, { signal })
+      stored = nodeOf({ id, header: handle.header, snapshotEvents: () => events })
+    } finally {
+      await handle.close()
+    }
+    if (stored.entry.marker !== undefined) await loadInto(stored)
+    return stored
+  }
+
+  /**
+   * `readStored`, shared by all who ask while it runs. It is cancelled when each of
+   * them was: one cancelled agent must not cost its siblings their rules.
+   */
+  async function sharedRead(id, signal) {
+    signal?.throwIfAborted()
+    let read = parentReads.get(id)
+    if (read === undefined) {
+      const controller = new AbortController()
+      read = { controller, waiting: 0, result: readStored(id, controller.signal) }
+      parentReads.set(id, read)
+    }
+    const forget = () => { if (parentReads.get(id) === read) parentReads.delete(id) }
+    const leave = () => {
+      if (--read.waiting > 0) return
+      forget()
+      read.controller.abort()
+    }
+    read.waiting++
+    signal?.addEventListener('abort', leave, { once: true })
+    try {
+      return await read.result
+    } finally {
+      signal?.removeEventListener('abort', leave)
+      forget()
+    }
+  }
+
+  /** The parent of a subagent from the store. */
+  async function storedParent(node, signal) {
     const id = node.session.header.parentSession
     if (typeof id !== 'string' || persistence === undefined) return undefined
     try {
-      const handle = await persistence.open(id, 'read')
-      try {
-        const { events } = await handle.read(0, NOTICE_WINDOW)
-        return nodeOf({ id, header: handle.header, snapshotEvents: () => events })
-      } finally {
-        await handle.close()
-      }
+      return await sharedRead(id, signal)
     } catch {
-      countOnce(node, 'ancestor-unresolved')
+      if (!signal?.aborted) countOnce(node, 'ancestor-unresolved')
       return undefined
     }
   }
 
-  /** Link the ancestors above `node`, whose parent is not live, through the store. */
-  async function linkStored(node) {
+  /**
+   * Link the ancestors above `node`, whose parent is not live, through the store.
+   * `signal` is that of the agent's creation. The time cap does not end the read:
+   * rules that come late still count.
+   */
+  async function linkStored(node, signal) {
     let current = node
     for (let step = 0; step < MAX_ANCESTORS && current !== undefined; step++) {
       let parent = parentOf(current)
       if (parent === undefined && isSubagent(current)) {
-        parent = await storedParent(current)
+        parent = await storedParent(current, signal)
         if (parent === undefined) return
         parent.host = current.host
         current.parent = parent
-        if (parent.entry.marker !== undefined) await loadInto(parent)
       }
       current = parent
     }
@@ -425,7 +486,9 @@ function createLoader(services, count) {
   async function link(node, { signal } = {}) {
     let last = node
     for (let step = 0; step < MAX_ANCESTORS; step++) last = parentOf(last) ?? last
-    if (isSubagent(last) && parentOf(last) === undefined) await isInTime(linkStored(last), signal)
+    if (!isSubagent(last) || parentOf(last) !== undefined) return
+    // The next agent tries again and does not wait for a read that hangs.
+    if (!await isInTime(linkStored(last, signal), signal)) parentReads.clear()
   }
 
   /**
