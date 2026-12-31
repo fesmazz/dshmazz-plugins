@@ -62,7 +62,8 @@ test('a recorded message is a history call only for a confirmed id', () => {
     for (const linked of [null, new Map(), new Map([[localOf(2), 'other']])]) {
       const note = mapCall(use, { linked })
       assert.deepEqual([note.kind, note.family], ['note', 'linked-session'])
-      assert.match(note.text, /no restored teammate for that id/)
+      assert.match(note.text, /\(linked-session\)\. There is no restored teammate for that id\. Input/)
+      assert.equal(note.hint, 'no restored teammate for that id')
     }
   }
 })

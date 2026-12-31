@@ -33,7 +33,7 @@ import { classifyUser, findSidecarName } from './format.js'
 import { validateModel } from './model.js'
 import { redact } from './redact.js'
 import { checkImage } from './image-check.js'
-import { convertResultContent, truncationBlock } from './result-parts.js'
+import { convertResultContent, sidecarCapBlock, truncationBlock } from './result-parts.js'
 import { normalizeTitle, truncateUtf8, utf8ByteLength } from './text.js'
 
 registerCodes('normalize', {
@@ -348,7 +348,9 @@ function toolResultBlocks(content, ctx) {
 /** The cleaned text the tool itself wrote, without the placeholders of other
  * parts: only recorded text can point to a sidecar. Blocks and parts align. */
 function recordedText(content, blocks) {
-  const own = Array.isArray(content) ? blocks.filter((_, i) => content[i]?.type === 'text') : blocks
+  if (typeof content === 'string') return blocks[0].text
+  const parts = Array.isArray(content) ? content : [content]
+  const own = blocks.filter((_, i) => parts[i]?.type === 'text')
   return own.map((b) => b.text ?? '').join('')
 }
 
@@ -389,11 +391,11 @@ async function toolResultEntry(store, ref, node, segment, tsMs, callId, isError,
       } else {
         sidecar = `tool-results/${name}`
         blocks = [{ type: 'text', text: redactString(sanitizeText(read.value.text), ctx.redactMode, undefined, ctx.warnings) }]
-        // The seam reports only that the sidecar exceeded the cap, not its
-        // byte size; originalBytes records the capped length as the bound.
+        // The store reports only that the sidecar exceeded the cap, not its
+        // size, so `originalBytes` is a lower bound and the note says so.
         if (read.value.truncated) {
-          truncated = { originalBytes: utf8ByteLength(read.value.text) }
-          blocks.push(truncationBlock(truncated.originalBytes, false))
+          truncated = { originalBytes: SIDECAR_MAX_BYTES }
+          blocks.push(sidecarCapBlock(SIDECAR_MAX_BYTES))
         }
       }
     }

@@ -120,3 +120,15 @@ test('the warning codes of the tool map are registered', () => {
   assert.equal(getCode('toolmap-args-invalid')?.kind, 'warning')
   assert.equal(getCode('toolmap-status-coerced')?.kind, 'warning')
 })
+
+test('every question gets its own id', () => {
+  const idsOf = (ids) => {
+    const questions = ids.map((id) => ({ question: 'x', ...(id === null ? {} : { id }) }))
+    const mapping = mapCall({ name: 'AskUserQuestion', input: { questions } }, {})
+    return [mapping.arguments.questions.map((question) => question.id), mapping.coerced]
+  }
+  assert.deepEqual(idsOf(['a', 'a', 'a']), [['a', 'q2', 'q3'], ['id']])
+  assert.deepEqual(idsOf([null, 'q1']), [['q2', 'q1'], []])
+  assert.deepEqual(idsOf([null, 'q1', null]), [['q2', 'q1', 'q3'], []])
+  assert.deepEqual(idsOf(['b', null]), [['b', 'q2'], []])
+})

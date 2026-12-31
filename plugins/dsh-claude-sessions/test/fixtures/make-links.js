@@ -10,7 +10,7 @@
  * Every id comes from `idFor`, so none is real and all are stable.
  */
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createSeam } from '../../src/store-fs.js'
@@ -85,8 +85,8 @@ const stamp = (ms) => new Date(Date.UTC(2026, 0, 1) + ms).toISOString()
 
 /** Writes the lines of one transcript; each line follows the one before it. */
 class Transcript {
-  constructor(uuid, { cwd = CWD, startMs = 0 } = {}) {
-    Object.assign(this, { uuid, cwd, clock: startMs, lines: [], parent: null })
+  constructor(uuid, { cwd = CWD, startMs = 0, mtimeS = null } = {}) {
+    Object.assign(this, { uuid, cwd, mtimeS, clock: startMs, lines: [], parent: null })
   }
 
   add(type, fields) {
@@ -152,17 +152,20 @@ export function coverageSet() {
 }
 
 /** Write the transcripts to a fresh store, run `use({store, model})` on the
- * first one, and remove the store. */
-export async function openSet(transcripts, use) {
+ * first one, and remove the store. `config` is the raw plugin config; a
+ * transcript with `mtimeS` gets that file time. */
+export async function openSet(transcripts, use, config = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'claude-links-'))
   try {
     const storeDir = join(dir, 'store')
-    for (const { uuid, cwd, lines } of transcripts) {
+    for (const { uuid, cwd, lines, mtimeS } of transcripts) {
       const folder = join(storeDir, mapFolderName(cwd))
       mkdirSync(folder, { recursive: true })
-      writeFileSync(join(folder, `${uuid}.jsonl`), `${lines.map((line) => JSON.stringify(line)).join('\n')}\n`)
+      const file = join(folder, `${uuid}.jsonl`)
+      writeFileSync(file, `${lines.map((line) => JSON.stringify(line)).join('\n')}\n`)
+      if (mtimeS !== null) utimesSync(file, mtimeS, mtimeS)
     }
-    const store = createStore({ seam: createSeam({ store: storeDir, userClaude: join(dir, 'uc') }), config: normalizeConfig({}).config })
+    const store = createStore({ seam: createSeam({ store: storeDir, userClaude: join(dir, 'uc') }), config: normalizeConfig(config).config })
     return await use({ store, model: await modelOf(store, transcripts[0]) })
   } finally {
     rmSync(dir, { recursive: true, force: true })

@@ -3,9 +3,13 @@
  * Key census of a Claude Code store (tool-mapping 8.2).
  *
  * Prints, for each tool name, the input key names and the result part types with
- * their counts. It never prints a value, an id or a path: a name that looks like
- * an id is replaced, and an unsafe name is not shown. Compare the output with the
- * alias lists of `src/toolmap-table.js`.
+ * their counts. It never prints a value, an id or a path. An input key can itself
+ * be an id or a value (a map keyed by message id, address or person), so a key is
+ * shown only when it is built from words like a parameter name; any other key
+ * prints as a fixed placeholder. A single plain word cannot be told from a name,
+ * so read the output before you share it. The tools of MCP servers are counted
+ * together, except those of the public table in `src/toolmap-table.js`, whose
+ * alias lists the output is compared with.
  *
  * Usage:  node scripts/tool-key-census.js <store-dir>
  *
@@ -16,23 +20,46 @@
 import { resolve } from 'node:path'
 import { createSeam } from '../src/store-fs.js'
 import { normalizeConfig } from '../src/config.js'
+import { listRows } from '../src/toolmap-table.js'
 
 const CHUNK_BYTES = 1024 * 1024
 const MAX_TOOLS = 1000
 const MAX_KEYS = 200
-const MAX_OPEN_CALLS = 100000
+/** Calls of one transcript that wait for their result; later ones count as `<no call>`. */
+export const MAX_OPEN_CALLS = 100000
 const SAFE_NAME = /^[A-Za-z0-9_.:-]{1,128}$/
-const UUID = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi
-/** A long run of hex digits that holds a digit is an id, not a word. */
-const HEX_RUN = /(?=[a-f]*\d)[0-9a-f]{8,}/gi
+const TABLE_TOOLS = new Set(listRows().map(({ name }) => name))
+const MCP_NAME = /^mcp__/i
+
+/** Prefixes of ids and secrets whose tail may have no digit. */
+const ID_PREFIX = /^(?:(?:srv)?toolu_|[spr]k[-_]|gh[a-z]_|github_pat_|glpat-|xox[a-z]-|eyJ|local_[0-9a-f]{6,}$)/
+const WORD = /^(?:[A-Za-z]{1,16}\d?|base(?:32|64)|sha(?:256|512)|utf16)$/
+const MAX_NAME_CHARS = 40
+const MAX_WORDS = 6
 const LINE_CAP_BYTES = normalizeConfig({}).config['limits.lineCapBytes']
 
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 
-/** A name that is safe to print: no id, no odd character. */
+/** True for a name made of words, like `file_path`, `multiSelect` or `-i`. */
+function isParameterName(name) {
+  if (name.length > MAX_NAME_CHARS || ID_PREFIX.test(name)) return false
+  const words = name.split(/[_-]+|(?<=[a-z])(?=[A-Z])/).filter((word) => word !== '')
+  // Many tiny camel-case pieces are a random string, not words.
+  const random = words.length > 2 && words.join('').length < 2.5 * words.length
+  return words.length > 0 && words.length <= MAX_WORDS && !random && words.every((word) => WORD.test(word))
+}
+
+/** A key or type name that is safe to print, else a fixed placeholder. */
 export function publicName(name) {
   if (typeof name !== 'string' || !SAFE_NAME.test(name)) return '<unsafe name>'
-  return name.replace(UUID, '<id>').replace(HEX_RUN, '<id>')
+  return isParameterName(name) ? name : '<id>'
+}
+
+/** A tool name that is safe to print. The name of an MCP server can tell who a
+ * client or an employer is, so only the names of our own table are shown. */
+export function publicToolName(name) {
+  if (TABLE_TOOLS.has(name)) return name
+  return typeof name === 'string' && MCP_NAME.test(name) ? 'mcp__<server>__<tool>' : publicName(name)
 }
 
 /** Count `name` in a map of bounded size. */
@@ -48,7 +75,7 @@ function toolEntry(tools, name) {
 }
 
 function countCall(tools, openCalls, block) {
-  const name = publicName(block.name)
+  const name = publicToolName(block.name)
   const entry = toolEntry(tools, name)
   entry.calls++
   const keys = isRecord(block.input) ? Object.keys(block.input).map(publicName) : ['<not an object>']

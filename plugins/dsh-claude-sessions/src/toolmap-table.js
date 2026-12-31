@@ -122,10 +122,11 @@ const JOB_ID = { to: 'job_id', from: ['task_id', 'shell_id', 'bash_id', 'id'] }
  * order; `orElse` is a constant used when no alias is present; `needed` makes an
  * optional DSH parameter required for this row. `build` names a special builder
  * of `toolmap.js`. `detail` is the line of the "exists under another name" list
- * and `note`, for a result that differs, the line of `toolNotes`.
+ * and `note`, for a result that differs, the line of `toolNotes`. `hintTools`
+ * are the DSH tools that `hint` names; the hint is given only when all exist.
  */
-const map = (dsh, family, detail, rest) => ({ disposition: 'map', dsh, family, hint: null, detail, note: null, build: null, args: [], ...rest })
-const other = (disposition, family, hint = null, dsh = null) => ({ disposition, dsh, family, hint })
+const map = (dsh, family, detail, rest) => ({ disposition: 'map', dsh, family, hint: null, hintTools: [], detail, note: null, build: null, args: [], ...rest })
+const other = (disposition, family, hint = null, { dsh = null, hintTools = [] } = {}) => ({ disposition, dsh, family, hint, hintTools })
 
 const SUBAGENT_NOTE = '`subagent` returns at once; the child\'s answer arrives later as a notice. There is no `subagent_type` and no model alias.'
 const JOB_NOTE = 'Job ids in the imported history belong to the old session and do not exist here.'
@@ -155,7 +156,7 @@ const SEND_MESSAGE = map('send_message', 'linked-session', 'takes the teammate n
 const JOB_KILL = map('job_kill', 'jobs', 'takes `job_id`', { args: [JOB_ID], note: JOB_NOTE })
 const JOB_OUTPUT = map('job_output', 'jobs', 'takes `job_id` and `wait`', { args: [JOB_ID, { to: 'wait', from: ['block', 'wait'] }], note: JOB_NOTE })
 const LINKS = map('claude_sessions_links', 'linked-session', 'lists the linked sessions found in transcripts', { note: LINKS_NOTE })
-const SCHEDULE = other('note', 'schedule', '`schedule_create`')
+const SCHEDULE = other('note', 'schedule', '`schedule_create`', { hintTools: ['schedule_create'] })
 
 /** Exact Claude tool names (3.2, and the exact `ccd` names of 3.4). */
 const ROWS = new Map(Object.entries({
@@ -182,7 +183,7 @@ const ROWS = new Map(Object.entries({
       { to: 'replace_all', from: ['replace_all', 'replaceAll'] },
     ],
   }),
-  MultiEdit: other('note', 'file-edit', 'one `edit` call per change', 'edit'),
+  MultiEdit: other('note', 'file-edit', 'one `edit` call per change', { dsh: 'edit', hintTools: ['edit'] }),
   NotebookEdit: other('note', 'notebook-edit'),
   Grep: map('grep', 'search', 'the file filter is `include`; there are no output modes', {
     args: [{ to: 'pattern', from: ['pattern', 'query'] }, { to: 'path', from: ['path'] }, { to: 'include', from: ['glob', 'include'] }],
@@ -218,7 +219,7 @@ const ROWS = new Map(Object.entries({
   ScheduleWakeup: SCHEDULE,
   CronCreate: SCHEDULE,
   ToolSearch: other('unsupported', 'tool-search'),
-  Monitor: other('unsupported', 'monitor', 'Use `bash` with `run_in_background`, then `job_output` with `wait`.'),
+  Monitor: other('unsupported', 'monitor', 'Use `bash` with `run_in_background`, then `job_output` with `wait`.', { hintTools: ['bash', 'job_output'] }),
   PushNotification: other('unsupported', 'push-notification'),
   SendMessage: SEND_MESSAGE,
   mcp__ccd_session_mgmt__send_message: SEND_MESSAGE,
@@ -258,7 +259,7 @@ const MCP_FAMILIES = deepFreeze([
   { tokens: ['browser', 'chrome', 'computer'], row: other('unsupported', 'browser-or-computer-use') },
   { tokens: ['ios', 'simulator'], row: other('unsupported', 'ios-simulator') },
   { pattern: /^mcp__[0-9a-f]{8}-[0-9a-f-]{27}__/, row: other('unsupported', 'connector') },
-  { tokens: ['terminal'], row: other('note', 'terminal', 'Use `terminal_open`, `terminal_send`, `terminal_read`.') },
+  { tokens: ['terminal'], row: other('note', 'terminal', 'Use `terminal_open`, `terminal_send`, `terminal_read`.', { hintTools: ['terminal_open', 'terminal_send', 'terminal_read'] }) },
   { pattern: /^mcp__/, row: other('unsupported', 'other-mcp', 'If an MCP server of this name is configured in DSH, use the tool names the current tool list shows.') },
 ])
 
@@ -296,6 +297,12 @@ export function findRow(name) {
 export function listRows() {
   return [...ROWS].map(([name, row]) => ({ name, row }))
 }
+
+/** Every DSH tool that a mapped call, a note or a list can name. A caller that
+ * passes `available` checks each of these. */
+export const NAMED_TOOLS = Object.freeze([...new Set(
+  [...ROWS.values(), ...MCP_FAMILIES.map(({ row }) => row)].flatMap((row) => [...(row.dsh === null ? [] : [row.dsh]), ...row.hintTools]),
+)])
 
 /** Why a tool is in the "do not call" list, by family (6). */
 export const FAMILY_REASONS = Object.freeze({
@@ -336,6 +343,7 @@ const EARLIER = (name, family) => `The earlier assistant called Claude Code tool
 export const NOTE_TEXT = Object.freeze({
   missing: (name, family, input) => `[Imported history, not executed] ${EARLIER(name, family)} It does not exist in this session. Input (data, shortened): ${input}`,
   alternative: (name, family, hint, input) => `[Imported history, not executed] ${EARLIER(name, family)} A DSH alternative: ${hint}. Input (data, shortened): ${input}`,
+  noTeammate: (name, family, input) => `[Imported history, not executed] ${EARLIER(name, family)} There is no restored teammate for that id. Input (data, shortened): ${input}`,
   disabled: (name, family, dsh, input) => `[Imported history, not executed] ${EARLIER(name, family)} The DSH tool ${dsh} is not enabled here. Input (data, shortened): ${input}`,
   unmappable: (dsh, input) => `[Imported history, not executed] A call to ${dsh} had arguments that cannot be shown here. Input (data, shortened): ${input}`,
   planPointer: (name, family) => `[Imported history, not executed] ${EARLIER(name, family)} The plan pointer moved.`,
