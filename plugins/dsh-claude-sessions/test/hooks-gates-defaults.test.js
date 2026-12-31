@@ -17,12 +17,13 @@ const gateOf = (row, name) => read(row).gates.find((gate) => gate.name === name)
 test('every gate is off by default and nothing is registered for it', async (t) => {
   const { ctx, hooks, openImported, run, codes } = makePolicy(t, { config: { 'policy.enforceProjectRules': false } })
   assert.ok(Object.values(hooks.gates).every((state) => state === 'off'))
-  assert.deepEqual([ctx.tools.guards, codes], [[], []])
+  assert.deepEqual([ctx.tools.guards, [...ctx.listeners.keys()], codes], [[], ['agent/created'], []])
   assert.equal((await run(await openImported(), 'subagent', { prompt: 'review' })).ran, true)
 })
 
 test('the default settings', () => {
   const settingsOf = (name) => gateOf({}, name).settings
+  assert.deepEqual(settingsOf('stopGate'), { enabled: false, tools: ['write', 'edit'], maxAddedLines: 400, steer: true })
   assert.deepEqual(settingsOf('costJustification'), { enabled: false, tools: ['subagent', 'subagent_fork'], field: 'prompt', linePrefix: 'Cost choice:' })
   assert.deepEqual(settingsOf('modelPolicy'), { enabled: false, tools: ['subagent'], field: 'prompt', lightModels: [], reviewWords: ['review', 'audit'] })
 })
@@ -47,6 +48,7 @@ test('an unknown gate key warns and changes nothing', () => {
 
 test('a mistake in an enabled gate refuses it, and in a gate that is off it does nothing', () => {
   const mistakes = {
+    stopGate: { tools: [], maxAddedLines: '400', steer: 'no' },
     costJustification: { tools: ['subagent', 5], field: '', linePrefix: 7 },
     modelPolicy: { tools: 'subagent', field: 1, lightModels: 'x', reviewWords: [] },
   }
@@ -91,6 +93,14 @@ test('a refused gate does not switch off the other gates', async (t) => {
   assert.equal((await run(agent, 'subagent', { prompt: 'Cost choice: a' })).code, 'hook-config-invalid')
 })
 
+test('a refused stop gate blocks its tools and has no listener or counter', async (t) => {
+  const { ctx, hooks, openImported, run } = makePolicy(t, { config: { 'hooks.stopGate.enabled': true, 'hooks.stopGate.maxAddedLines': -1 } })
+  const agent = await openImported()
+  for (const name of ['write', 'edit']) assert.equal((await run(agent, name, {})).code, 'hook-config-invalid')
+  assert.deepEqual([ctx.listeners.has('tools/post-execute'), ctx.listeners.has('agent/turn-stopping')], [false, false])
+  assert.equal(hooks.resetStopGate(agent).code, 'hook-gate-off')
+})
+
 test('the codes are registered', () => {
-  assert.deepEqual(['hook-config-invalid', 'hook-cost-justification', 'hook-error', 'hook-model-policy'].map((code) => getCode(code)?.kind), ['error', 'info', 'error', 'info'])
+  assert.deepEqual(['hook-config-invalid', 'hook-cost-justification', 'hook-error', 'hook-gate-off', 'hook-model-policy', 'hook-reset-refused', 'hook-stop-gate'].map((code) => getCode(code)?.kind), ['error', 'info', 'error', 'error', 'info', 'error', 'info'])
 })

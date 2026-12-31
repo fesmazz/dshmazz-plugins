@@ -91,10 +91,10 @@ export const settingsFile = (permissions) => JSON.stringify({ permissions })
  */
 export function makePolicy(t, { rules, before = () => {}, hooks: services = {}, files = {}, ...options } = {}) {
   const delivery = makeDelivery(t, { ...options, files: { ...(rules && { 'work/app/.claude/settings.json': settingsFile(rules) }), ...files } })
-  const { ctx, tree, codes, open } = delivery
+  const { ctx, tree, live, codes, open } = delivery
   completeContext(ctx)
   before(ctx)
-  const hooks = registerHooks(ctx, { config: tree.config, rowConfig: options.config, governedBy, seam: tree.seam, home: tree.home, count: (code) => codes.push(code), ...services })
+  const hooks = registerHooks(ctx, { config: tree.config, rowConfig: options.config, governedBy, seam: tree.seam, home: tree.home, sessions: live, count: (code) => codes.push(code), ...services })
   return {
     ...delivery,
     hooks,

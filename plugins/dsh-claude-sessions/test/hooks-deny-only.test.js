@@ -5,9 +5,10 @@ import { makePolicy } from './helpers/policy.js'
 // AC-37: what this plugin registers can stop a call and never permits one.
 
 const CALLS = [['bash', { command: 'rm x' }], ['bash', { command: 'ls' }], ['read', { file_path: 'a' }], ['write', { file_path: 'a', content: 'x' }], ['subagent', { description: 'd', prompt: 'review' }]]
-const EVENTS = ['agent/created', 'tools/pre-execute']
+const EVENTS = ['agent/created', 'agent/turn-stopping', 'tools/post-execute', 'tools/pre-execute']
 const GATES = {
   'hooks.costJustification.enabled': true, 'hooks.modelPolicy.enabled': true, 'hooks.modelPolicy.lightModels': ['light'],
+  'hooks.stopGate.enabled': true, 'hooks.stopGate.maxAddedLines': 0,
 }
 
 test('only the events of the specification are used, and none answers an approval', (t) => {

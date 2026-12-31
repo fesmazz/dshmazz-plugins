@@ -21,6 +21,7 @@
 
 import { posix } from 'node:path'
 import { registerCodes } from './codes.js'
+import { denial } from './denial.js'
 import { isOk } from './result.js'
 import { matchPermissions, pathArguments } from './settings.js'
 
@@ -42,8 +43,6 @@ const TEXTS = Object.freeze({
   bypassed: (number) => `Project rule #${number} asks for confirmation and no confirmation was requested; action stopped.`,
   failed: 'Project rules could not be evaluated; action stopped.',
 })
-
-const denial = (code, reason) => ({ reason, info: { name: 'ClaudeSessionsPolicyError', code } })
 
 // ---- paths ----
 

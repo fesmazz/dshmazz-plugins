@@ -1,7 +1,8 @@
 /**
  * The opt-in gates of the plugin configuration (C8; hooks-policy.md 6; threat
  * model T-49, T-50, T-60). They are `ctx.tools.guard` functions, so they can deny
- * a call and nothing else, and no listener can lift a denial.
+ * a call and nothing else, and no listener can lift a denial. The stop gate also has
+ * two listeners, which count and steer (`stop-gate.js`).
  *
  * A gate that is enabled with an invalid configuration denies every call of its
  * tools: the owner wanted a gate there. The configuration is read once, from the
@@ -14,10 +15,14 @@
 
 import { registerCodes } from './codes.js'
 import { CONFIG_KEYS } from './config.js'
+import { denial } from './denial.js'
+import { err } from './result.js'
+import { createStopGate } from './stop-gate.js'
 
 registerCodes('gates', {
   'hook-config-invalid': 'error',
   'hook-cost-justification': 'info',
+  'hook-gate-off': 'error',
   'hook-model-policy': 'info',
 })
 
@@ -34,8 +39,6 @@ const TEXTS = Object.freeze({
   failed: (name) => `Hook error (${name}); action stopped`,
 })
 
-export const denial = (code, reason) => ({ reason, info: { name: 'ClaudeSessionsGateError', code } })
-
 // ---- configuration ----
 
 const isText = (value, max = Infinity) => typeof value === 'string' && value.length > 0 && value.length <= max
@@ -50,6 +53,7 @@ const defaultOf = (key) => CONFIG_KEYS.find((entry) => entry.key === key).defaul
 
 /** The checks of the leaf keys below `hooks.<gate>.`; `enabled` and `tools` are common. */
 const CHECKS = Object.freeze({
+  stopGate: { maxAddedLines: (value) => Number.isSafeInteger(value) && value >= 0, steer: (value) => typeof value === 'boolean' },
   costJustification: { field: isText, linePrefix: isPrefix },
   modelPolicy: { field: isText, lightModels: isTextList, reviewWords: isWordList },
 })
@@ -128,6 +132,7 @@ const fieldOf = ({ arguments: args }, field) => (args !== null && typeof args ==
 
 // ---- gates ----
 
+/** The stateless gates: settings to a function that gives a denial or undefined. */
 const RULES = Object.freeze({
   costJustification({ field, linePrefix }) {
     return (exec) => {
@@ -151,10 +156,10 @@ const RULES = Object.freeze({
  * One guard for a gate that is not off. An error denies the tools of this gate and
  * no other call.
  */
-function createGuard({ name, state, settings }, isInScope, report) {
+function createGuard({ name, state, settings }, decideOn, isInScope, report) {
   const tools = new Set(settings.tools)
   const refusal = state === 'refused' ? denial('hook-config-invalid', TEXTS.refused(name)) : undefined
-  const decide = refusal === undefined ? RULES[name](settings) : () => refusal
+  const decide = refusal === undefined ? decideOn : () => refusal
   return (exec) => {
     if (!tools.has(exec.name)) return undefined
     try {
@@ -170,20 +175,23 @@ function createGuard({ name, state, settings }, isInScope, report) {
 }
 
 /**
- * @param {object} services
- * @param {Record<string, unknown>} services.config - the normalized configuration.
- * @param {unknown} [services.rowConfig] - the configuration of the plugin row as written.
- * @param {(agent: object) => object|undefined} services.governedBy - from deliver.js.
- * @param {(code: string) => void} services.report
- * @returns {{guards: Function[], states: Record<string, 'off'|'on'|'refused'>, isConfigValid: boolean}}
+ * @param {object} services - those of `registerHooks`, and `report`, which receives each code.
+ * @returns {{guards: Function[], stopGate: object|undefined, states: Record<string, 'off'|'on'|'refused'>,
+ *   isConfigValid: boolean, resetStopGate: Function}} `stopGate` holds the listeners of a stop gate that is on.
  */
-export function createGates({ config, rowConfig, governedBy, report }) {
+export function createGates(services) {
+  const { config, rowConfig, governedBy, report } = services
   const { gates, isForAll, isScopeValid } = readGates(config, rowConfig)
   const isInScope = (agent) => isForAll || governedBy(agent) !== undefined
   const active = gates.filter(({ state }) => state !== 'off')
+  const { settings } = active.find(({ name, state }) => name === 'stopGate' && state === 'on') ?? {}
+  const stopGate = settings === undefined ? undefined : createStopGate(settings, { ...services, isInScope })
+  const decisionOf = (gate) => (gate.state === 'refused' ? undefined : gate.name === 'stopGate' ? stopGate.decide : RULES[gate.name](gate.settings))
   return {
-    guards: active.map((gate) => createGuard(gate, isInScope, report)),
+    guards: active.map((gate) => createGuard(gate, decisionOf(gate), isInScope, report)),
+    stopGate,
     states: Object.freeze(Object.fromEntries(gates.map(({ name, state }) => [name, state]))),
     isConfigValid: active.every(({ state }) => state === 'on') && (isScopeValid || active.length === 0),
+    resetStopGate: (agent) => stopGate?.reset(agent) ?? err('hook-gate-off', 'The stop gate is not on.'),
   }
 }

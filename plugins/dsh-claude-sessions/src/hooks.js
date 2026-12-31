@@ -1,7 +1,7 @@
 /**
  * Hook policy (C8; hooks-policy.md): the v1 manual fallback text (section 4) and
  * the registration of what restricts a continued Session. The project rules are
- * in `policy.js`, the gates of the plugin configuration in `gates.js`.
+ * in `policy.js`, the gates of the plugin configuration in `gates.js` and `stop-gate.js`.
  *
  * The fallback text says as work to do by hand what the hooks of the original
  * project would have enforced, because no hook runs here. It is fixed plugin text
@@ -101,10 +101,17 @@ function createReport(ctx, count) {
  * @param {string} services.home - the home directory, for rules that start with `~/`.
  * @param {{get: (session: object) => string}} [services.workingDirectory] -
  *   `ctx.workingDirectory`: the directory the tools of a Session work in now.
+ * @param {{get: (id: string) => object|undefined}} [services.sessions] - `ctx.sessions`: the live parents of a subagent.
+ * @param {{rootOf: (agent: object) => object}} [services.subagents] - `ctx.subagents`:
+ *   `rootOf` names the root of a subagent, which holds the counter of the stop gate.
+ * @param {{turnBoundaryOf: (session: object) => object}} [services.agents] - `ctx.agents`:
+ *   the turn of a denial. Without it a denial in a cancelled turn counts for the next one.
  * @param {(code: string) => void} [services.count] - receives each diagnostic code.
- * @returns {{dispose: () => void, gates: Record<string, 'off'|'on'|'refused'>}} `gates`
- *   is for the preview and the list: a refused gate has a configuration that is not
- *   valid and blocks its tools.
+ * @returns {{dispose: () => void, gates: Record<string, 'off'|'on'|'refused'>, resetStopGate: (agent: object) => object}}
+ *   `gates` is for the preview and the list: a refused gate has a configuration that is
+ *   not valid and blocks its tools. `resetStopGate` sets the counter of the agent's
+ *   Session to zero and gives a Result with the `lines` that were counted. It is for
+ *   the slash command of the user only and must never be offered to a tool.
  */
 export function registerHooks(ctx, services) {
   const { config, count } = services
@@ -115,11 +122,15 @@ export function registerHooks(ctx, services) {
     const { onPreExecute, guard } = createRulePolicy({ ...services, report })
     disposers.push(ctx.on('tools/pre-execute', onPreExecute, { prepend: true }), ctx.tools.guard(guard))
   }
-  const { guards, states, isConfigValid } = createGates({ ...services, report })
+  const { guards, stopGate, states, isConfigValid, resetStopGate } = createGates({ ...services, report })
   if (!isConfigValid) report('hook-config-invalid')
   for (const guard of guards) disposers.push(ctx.tools.guard(guard))
+  if (stopGate !== undefined) {
+    disposers.push(ctx.on('tools/post-execute', stopGate.onPostExecute, { prepend: true }), ctx.on('agent/turn-stopping', stopGate.onTurnStopping, { prepend: true }))
+  }
   return {
     gates: states,
+    resetStopGate,
     dispose() { for (const dispose of disposers.splice(0)) dispose?.() },
   }
 }

@@ -75,3 +75,20 @@ test('a restored child has its own rules and those of the root, each from its ow
   assert.equal((await run(off, 'bash', { command: 'ls' })).ran, true)
   assert.match(await code(off, 'read', { file_path: join(tree.project, 'secrets/k') }), /rule #1 \(read\)/, 'the child cannot switch off the rules of the root')
 })
+
+test('the stop gate counts the writes of the descendants with those of the root, and a delegation starts no new counter', async (t) => {
+  const { openImported, openChild, run, live, hooks, store } = makePolicy(t, { config: { 'hooks.stopGate.enabled': true, 'hooks.stopGate.maxAddedLines': 4 } })
+  const root = await openImported()
+  const child = await openChild('child', root)
+  const grandchild = await openChild('grandchild', child)
+  const write = async (agent, count) => (await run(agent, 'write', { file_path: 'a', content: 'x\n'.repeat(count) })).ran
+  assert.deepEqual([await write(child, 2), await write(grandchild, 1), await write(root, 1)], [true, true, true])
+  for (const agent of [root, child, grandchild, await openChild('fresh', root)]) assert.equal(await write(agent, 1), false)
+  for (const { session } of [child, root]) {
+    await store(session)
+    live.release(session.id)
+  }
+  assert.equal(await write(grandchild, 1), false, 'the ancestors are closed')
+  assert.equal(await write(await openChild('late', child), 1), false, 'the ancestors were closed before and are read from the store')
+  assert.equal(hooks.resetStopGate(grandchild).ok, false)
+})

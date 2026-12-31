@@ -26,7 +26,7 @@ test('negative control: each forbidden form is found', () => {
   for (const source of ["import vm from 'node:vm'", 'Bun.spawn(x)', 'process.dlopen(x)', 'process.getBuiltinModule(x)', 'process.binding(x)']) assert.match(source, MORE_RE)
 })
 
-const GATES = { 'hooks.costJustification.enabled': true, 'hooks.modelPolicy.enabled': true }
+const GATES = { 'hooks.costJustification.enabled': true, 'hooks.modelPolicy.enabled': true, 'hooks.stopGate.enabled': true, 'hooks.stopGate.maxAddedLines': 1 }
 
 /** Count the calls of every function of `child_process` during `work`. */
 async function countProcesses(t, work) {
@@ -53,7 +53,9 @@ test('hooks of a settings file are only counted, through a full run of the rules
   const calls = await countProcesses(t, async () => {
     const agent = await openImported()
     ctx.approval.enqueue('allowed-once')
-    for (const [name, args] of [['bash', { command: 'rm x' }], ['bash', { command: 'ls' }], ['read', { file_path: 'a' }], ['subagent', { prompt: 'x' }]]) texts.push((await run(agent, name, args)).text)
+    for (const [name, args] of [['bash', { command: 'rm x' }], ['bash', { command: 'ls' }], ['read', { file_path: 'a' }], ['subagent', { prompt: 'x' }], ['write', { file_path: 'a', content: 'x' }], ['write', { file_path: 'a', content: 'x' }]]) texts.push((await run(agent, name, args)).text)
+    await ctx.serial('agent/turn-stopping', { agent, turn: 1 })
+    assert.equal(agent.steerLog.length, 1)
     texts.push(textFor(agent))
   })
   assert.equal(calls, 0)
