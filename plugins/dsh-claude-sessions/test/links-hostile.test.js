@@ -116,3 +116,12 @@ test('the module opens no file, has no clock and uses no DSH service', () => {
   assert.deepEqual(imports, ['./codes.js', './fence.js', './format.js', './paths.js', './redact.js', './text.js'])
   assert.doesNotMatch(code, /Date\.now|new Date\(\)|Math\.random|process\.|ctx\.|setTimeout/)
 })
+
+test('combining marks without end in a link name or a peer message cost linear time', async () => {
+  const marks = `a${'\u0301\u0316'.repeat(1 << 18)}`
+  const started = process.hrtime.bigint()
+  peerMessageText(`<cross-session-message from="${A}" from-name="${marks}">${marks}</cross-session-message>`)
+  linkReport(await build([reminderLink(A, null, { nameHint: marks })], []))
+  const ms = Number(process.hrtime.bigint() - started) / 1e6
+  assert.ok(ms < 1000, `${Math.round(ms)} ms`)
+})

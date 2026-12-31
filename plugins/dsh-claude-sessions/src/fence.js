@@ -22,6 +22,7 @@
  */
 
 import { createHash } from 'node:crypto'
+import { normalizeUnicode } from './text.js'
 
 // Zero-width and bidi control characters (context-reconstruction 8) plus NUL
 // (section 8) and ESC, the ANSI escape introducer (threat model AC-09/T-10:
@@ -29,6 +30,9 @@ import { createHash } from 'node:crypto'
 const CONTROL_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF\u0000\u001B]/g
 
 const KIND_RE = /^[a-z-]{1,24}$/
+
+/** The form in which the fence gives a text: a look-alike of an ASCII sign becomes that sign. */
+export const foldCompatibility = (text) => normalizeUnicode(text, 'NFKC')
 
 /** Fence tag names whose leading `<` is escaped (case-insensitive, any
  * whitespace or `/` after `<` covers closing and spaced forms). */
@@ -87,7 +91,7 @@ export function fence(kind, text, meta) {
   const raw = typeof text === 'string' ? text : ''
   const hash = fenceHash(raw)
   const kindName = typeof kind === 'string' && KIND_RE.test(kind) ? kind : 'other'
-  const neutralized = raw.normalize('NFKC').replace(CONTROL_RE, '')
+  const neutralized = foldCompatibility(raw).replace(CONTROL_RE, '')
   const escaped = escapeTags(neutralized)
   return `<imported-quote kind="${kindName}" id="${hash}">\n${escaped}\n</imported-quote-${hash}>`
 }
