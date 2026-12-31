@@ -33,11 +33,14 @@ const HISTORY = 'Tool calls in them are history: none was or will be re-run.'
 const REASON_RE = /^[a-z][a-z0-9-]{0,39}$/
 const NOTICE_KINDS = ['peer-message', 'user-unclassified', 'system-reminder', 'other']
 
-const GATES = Object.freeze([
-  ['hooks.stopGate.enabled', 'the stop gate'],
-  ['hooks.costJustification.enabled', 'the cost-justification gate'],
-  ['hooks.modelPolicy.enabled', 'the model-policy gate'],
-])
+const GATES = Object.freeze({ stopGate: 'the stop gate', costJustification: 'the cost-justification gate', modelPolicy: 'the model-policy gate' })
+
+/** The names of the gates in one state, from the `gates` of `registerHooks`. */
+const gatesIn = (gates, state) => Object.keys(GATES).filter((name) => gates[name] === state).map((name) => GATES[name])
+
+/** What a gate does whose settings are not valid; one line each, for notice and preview. */
+export const refusedGateLines = (gates) => gatesIn(gates, 'refused')
+  .map((name) => `hook-config-invalid: ${name} is switched on with settings that are not valid, so it blocks its tools until the user corrects the plugin configuration.`)
 
 const RULES = `Rules for this session:
 - It continues an imported Claude Code session. Follow the newest message of the user in this session.
@@ -78,6 +81,15 @@ function planText(todos) {
   return `The last plan in the history: ${fence('plan', truncateUtf8(lines, PLAN_MAX_BYTES))}`
 }
 
+function gateLines(gates) {
+  const [working, refused] = [gatesIn(gates, 'on'), refusedGateLines(gates)]
+  return [
+    ...sentence(working.length > 0, `Gates enabled at import: ${working.join(', ')}.`),
+    ...sentence(working.length + refused.length === 0, 'No gate of the plugin was enabled at import.'),
+    ...refused,
+  ]
+}
+
 function carryOverLines(model, { marker, ignored, gates, linkedCount, skills, isNoticeOnly }, skillCount) {
   const cutHistory = model.context.mode === 'compacted' || model.context.truncation.entriesDropped > 0
   const unlisted = skills.length - skillCount
@@ -85,7 +97,7 @@ function carryOverLines(model, { marker, ignored, gates, linkedCount, skills, is
     marker.rules === 'on'
       ? 'Project `deny` and `ask` rules are applied here, for shell commands and file paths as best effort: a command can be written so that no rule recognizes it.'
       : 'Project `deny` and `ask` rules were listed in the preview but are not enforced here.',
-    gates.length > 0 ? `Gates enabled at import: ${gates.join(', ')}.` : 'No gate of the plugin was enabled at import.',
+    ...gateLines(gates),
     ...sentence(skillCount > 0, 'Of the skills of the original project, only those in the skills line are exposed here.'),
     ...sentence(unlisted > 0, `${unlisted} more previewed skills did not fit in this notice and are not exposed.`),
     linkedCount > 0
@@ -179,11 +191,12 @@ function largest(max, fits) {
  * @param {Set<string>|null} [info.available] - DSH tools the continued agent sees.
  * @param {{status: string, content: string}[]|null} [info.lastPlan] - the last mapped plan.
  * @param {object[]} [info.ignored] - `InstructionPack.ignored`.
+ * @param {Record<string, 'off'|'on'|'refused'>} [info.gates] - the gates of `registerHooks`;
+ *   the configuration alone does not show that one is refused.
  * @param {object} [info.config] - the normalized configuration.
  * @returns {string}
  */
-export function noticeText(model, { marker, skills = [], linked = {}, available = null, lastPlan = null, ignored = [], config = {} }) {
-  const gates = GATES.filter(([key]) => config[key] === true).map(([, name]) => name)
+export function noticeText(model, { marker, skills = [], linked = {}, available = null, lastPlan = null, ignored = [], gates = {}, config = {} }) {
   const info = { marker, skills, linked, linkedCount: Object.keys(linked).length, available, lastPlan, ignored, gates, isNoticeOnly: config['delivery.mode'] === 'notice-only' }
   const maxBytes = config['import.seedNoticeMaxBytes'] ?? DEFAULT_MAX_BYTES
   const room = {

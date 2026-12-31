@@ -3,13 +3,14 @@ import assert from 'node:assert/strict'
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createGate, readCharge, scanCharge } from '../src/gate.js'
-import { teammateNames } from '../src/tree.js'
-import { localOf } from './fixtures/make-links.js'
+import { keyOf, optionsOf, teammateNames } from '../src/tree.js'
+import { localOf, uuidOf } from './fixtures/make-links.js'
 import { skillFile } from './helpers/delivery.js'
 import { family, makeService, touch } from './helpers/service.js'
 
 // session-import 4.5: what one preview reserves, and what its key is bound to.
 
+const MiB = 1024 * 1024
 const tree = (count) => (at) => family(at.project, count).all
 
 test('each scan has its own charge, and the lines are charged once for the tree', async (t) => {
@@ -110,7 +111,7 @@ test('unload and the signal of the call stop a preview', async (t) => {
       return store.readLine(...args)
     } }) })
     assert.equal((await setup.preview({}, { signal: own.signal })).code, 'aborted', stop)
-    if (stop === 'unload') assert.equal((await setup.preview()).code, 'aborted')
+    if (stop === 'unload') assert.equal((await setup.call('list')).code, 'aborted')
   }
 })
 
@@ -127,4 +128,49 @@ test('teammate names are valid, stable and unique', () => {
   const twins = teammateNames(['aaaaaa1', 'aaaaaa2'].map((hex) => ({ localId: `local_${hex}`, nameHint: 'y'.repeat(30) })))
   assert.equal(new Set(twins.values()).size, 2)
   for (const name of twins.values()) assert.ok(name.length <= 32)
+})
+
+test('the key covers the head, the change time and the rules of every file', () => {
+  const file = { ref: { folderKey: 'f', transcriptId: uuidOf(0) }, size: 1, mtimeMs: 1, ctimeMs: 1, head: 'a', cwd: '/w', policy: { digest: 'd' } }
+  const child = { ...file, localId: localOf(1), name: 'n' }
+  const options = optionsOf({}, {})
+  const key = (root, linked) => keyOf({ root: { ...file, ...root }, children: [{ ...child, ...linked }], skills: [], options })
+  const changes = [{ size: 2 }, { mtimeMs: 2 }, { ctimeMs: 2 }, { head: 'b' }, { cwd: '/x' }, { policy: { digest: 'e' } }]
+  const keys = [key(), ...changes.map((change) => key(change)), ...changes.map((change) => key({}, change))]
+  assert.equal(new Set(keys).size, 1 + 2 * changes.length)
+})
+
+test('a root of 41 MiB takes a small linked session at the defaults', async (t) => {
+  const setup = makeService(t, { transcripts: (at) => {
+    const made = family(at.project, 1)
+    for (let i = 0; i < 11; i++) made.root.prompt('x'.repeat(3.75 * MiB))
+    return made.all
+  } })
+  const done = await setup.import({ children: [localOf(1)] })
+  assert.equal(done.ok, true, done.message)
+  assert.ok(done.shown.selectedBytes > 41 * MiB && done.shown.selectedBytes < 42 * MiB)
+  assert.deepEqual(done.confirmedChildren.map(({ localId }) => localId), [localOf(1)])
+})
+
+test('root and chosen sessions are charged together after all scans', async (t) => {
+  const events = []
+  const config = { 'limits.maxNodes': 1000, 'import.budgetBytes': 2 * MiB }
+  const setup = makeService(t, { transcripts: tree(2), config, watchStore: (store) => ({
+    ...store,
+    scan: (...args) => { events.push('scan'); return store.scan(...args) },
+    readLine: (ref, ...rest) => { if (ref.transcriptId !== uuidOf(0)) events.push('line'); return store.readLine(ref, ...rest) },
+  }) })
+  // Room for each of them alone. The answer names what helps.
+  const refused = await setup.preview({ children: [localOf(1)] })
+  assert.equal(refused.code, 'too-large')
+  assert.match(refused.message, /Choose fewer linked sessions or raise import\.budgetBytes/)
+  assert.deepEqual(events, ['scan', 'scan', 'scan'])
+  assert.equal((await setup.preview()).ok, true)
+})
+
+test('a links report is charged for the lines it reads', async (t) => {
+  const config = { 'limits.maxNodes': 1000, 'import.budgetBytes': MiB }
+  const setup = makeService(t, { transcripts: tree(1), config })
+  const { candidates: [{ reference }] } = await setup.call('list')
+  assert.equal((await setup.call('links', { session: reference })).code, 'too-large')
 })

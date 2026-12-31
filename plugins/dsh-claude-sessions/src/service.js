@@ -18,14 +18,14 @@ import { isContinued } from './deliver.js'
 import { cleanPath, cleanTitle, cleanWarnings, isoTime } from './display.js'
 import { createGate, readCharge } from './gate.js'
 import { availableTools, routeOf, serviceOf } from './host.js'
-import { importSession } from './import.js'
+import { earlierImport, importSession } from './import.js'
 import * as ledgerFiles from './ledger-fs.js'
 import { createListings, createPreviews } from './references.js'
 import { err, isErr, ok } from './result.js'
 import { createSeam } from './store-fs.js'
 import { createStore } from './store.js'
-import { classify } from './toolmap.js'
-import { linkGraph, optionsOf, previewTree, readTranscript, recheckTree, scanTranscript } from './tree.js'
+import { classify, displayName } from './toolmap.js'
+import { areUnchanged, linkGraph, optionsOf, previewTree, readTranscript, recheckTree, scanTranscript } from './tree.js'
 
 registerCodes('ui', {
   'caller-not-allowed': 'error',
@@ -43,7 +43,7 @@ const MAX_TOOLS = 100
 const unsupported = () => err('unsupported-dsh', 'This DSH version lacks a service or uses another Session format. Update the plugin.')
 const noSession = () => err('caller-not-allowed', 'This call has no agent Session, so it can use no listing.')
 
-const stalePreview = () => err('stale-preview', 'The transcript, a directory, the skills, the model or an option is not what the preview showed. Preview again with the options you want and show it to the user.')
+const stalePreview = () => err('stale-preview', 'A transcript, a directory, the project rules, the skills, the model or an option is not what the preview showed. Preview again with the options you want and show it to the user.')
 
 /** Options in one form, whatever the order of their keys was. */
 const sameOptions = (a, b) => JSON.stringify(sortedKeys(a)) === JSON.stringify(sortedKeys(b))
@@ -77,8 +77,28 @@ const continuedRow = ({ session, importedAtMs, role, state }) => ({ session, imp
 
 /** Rules of the project as numbers: their text comes from a repository. */
 const rulesOf = (pack, mode, config) => ({
-  mode, isEnforced: mode === 'on' && config['policy.enforceProjectRules'] !== false, deny: pack?.permissions.deny.length ?? 0, ask: pack?.permissions.ask.length ?? 0,
+  mode, isEnforced: mode === 'on', offBy: config['policy.enforceProjectRules'] === false ? 'configuration' : undefined, deny: pack?.permissions.deny.length ?? 0, ask: pack?.permissions.ask.length ?? 0,
 })
+
+/** The tools of a transcript. Only a name that cannot carry text is passed on. */
+function toolRows(tools, available) {
+  let hidden = 0
+  return tools.slice(0, MAX_TOOLS).map(({ name, ...tool }) => {
+    const { dsh, family } = classify(name)
+    const isSafe = displayName(name, 1) === name
+    return { ...tool, name: isSafe ? name : displayName(name, ++hidden), dsh, family, isAvailable: available === null || available.has(dsh) }
+  })
+}
+
+const GATES_OFF = Object.freeze({ stopGate: 'off', costJustification: 'off', modelPolicy: 'off' })
+
+/** A warning for the gates whose settings are not valid. */
+function gateWarnings(gates) {
+  const names = Object.keys(GATES_OFF).filter((name) => gates[name] === 'refused')
+  return names.length === 0 ? [] : [{ code: 'hook-config-invalid', count: names.length, names }]
+}
+
+const namesOf = (children) => children.map(({ localId, name }) => ({ localId, name }))
 
 /**
  * @param {object} ctx - the DSH context; services are read from it on each call.
@@ -86,6 +106,8 @@ const rulesOf = (pack, mode, config) => ({
  * @param {object} [deps]
  * @param {boolean} [deps.isSupported] - false makes every method answer
  *   `unsupported-dsh` without a look at the store.
+ * @param {Record<string, 'off'|'on'|'refused'>} [deps.gates] - the gates of
+ *   `registerHooks`, for the texts; default all off.
  * @param {AbortSignal} [deps.unload] - aborts running work when the plugin ends.
  *   The other parts (`seam`, `store`, `ledger`, `now`, `random`, `home`, `env`,
  *   `loadPack`) have defaults.
@@ -94,9 +116,9 @@ const rulesOf = (pack, mode, config) => ({
  *   `channel` is `tool` (default) or `command`; `args` are the unchecked arguments.
  *   `import` also takes `toolName` and `callId`, for the question to the user.
  */
-export function createService(ctx, config, { isSupported = true, unload, ...deps } = {}) {
+export function createService(ctx, config, { isSupported = true, unload, gates = GATES_OFF, ...deps } = {}) {
   const parts = isSupported ? partsOf(config, deps) : undefined
-  const services = { ...parts, config }
+  const services = { ...parts, config, gates }
   const { store, ledger, now, random } = services
   const gate = createGate({ budgetBytes: config['import.budgetBytes'], unload })
   const listings = isSupported ? createListings({ now, random }) : undefined
@@ -126,7 +148,8 @@ export function createService(ctx, config, { isSupported = true, unload, ...deps
     }
   }
 
-  const list = method(LIST_ARGUMENTS, async ({ session, channel, args, signal }) => {
+  const list = method(LIST_ARGUMENTS, async ({ session, channel, args, signal: own }) => {
+    const signal = AbortSignal.any([own, unload].filter((one) => one !== undefined && one !== null))
     const { query, limit = Math.min(config['ui.listLimit'], 50), offset = 0 } = args
     const found = await store.list({ signal })
     if (isErr(found)) return found
@@ -146,7 +169,8 @@ export function createService(ctx, config, { isSupported = true, unload, ...deps
       nextOffset: offset + page.length < matches.length && page.length > 0 ? offset + page.length : null,
       isTruncated: found.value.truncated,
       ledger: { state, discarded },
-      warnings: cleanWarnings(warnings.map((code) => ({ code, count: 1 }))),
+      gates,
+      warnings: [...cleanWarnings(warnings.map((code) => ({ code, count: 1 }))), ...gateWarnings(gates)],
     })
   })
 
@@ -186,13 +210,14 @@ export function createService(ctx, config, { isSupported = true, unload, ...deps
       skills: tree.skills,
       skillsLeftOut: tree.skillsLeftOut,
       rules: rulesOf(pack, options.rules, config),
-      tools: model.tools.slice(0, MAX_TOOLS).map((tool) => ({ ...tool, isAvailable: available === null || available.has(classify(tool.name).dsh) })),
+      gates,
+      tools: toolRows(model.tools, available),
       route: routeOf(ctx),
       links: { found: linkedIds, resolved, ambiguous, unresolved, selected: options.children.length, limit: tree.graph.limits.reason },
       tree: { children: tree.children, totals: tree.totals },
       existingSessions: existing,
       options,
-      warnings: warnings.filter((warning) => !isDrop(warning)),
+      warnings: [...warnings.filter((warning) => !isDrop(warning)), ...gateWarnings(gates)],
     }
   }
 
@@ -216,7 +241,7 @@ export function createService(ctx, config, { isSupported = true, unload, ...deps
   })
 
   /** What the import takes from DSH and from this plugin. */
-  const importServices = (scanned, { agent, options }) => ({
+  const importServices = ({ scanned, files }, { agent, options }) => ({
     ...services,
     persistence: persistence(),
     workspaces: serviceOf(ctx, 'workspaceRegistry'),
@@ -225,7 +250,12 @@ export function createService(ctx, config, { isSupported = true, unload, ...deps
     attachments: serviceOf(ctx, 'attachments'),
     toolInfo: { available: availableTools(ctx, agent) },
     recordContinuation: ledger.recordContinuation,
-    readModel: (ref, { signal }) => readTranscript(services, scanned, { window: options.window ?? undefined, signal }),
+    async readModel(ref, { signal }) {
+      const read = await readTranscript(services, scanned, { window: options.window ?? undefined, signal })
+      // A line that cannot be read any more is most often a changed file.
+      return isErr(read) && !signal.aborted && !await areUnchanged(services, files) ? stalePreview() : read
+    },
+    isUnchanged: () => areUnchanged(services, files),
   })
 
   /** Import exactly what was approved, inside the gate. */
@@ -241,11 +271,30 @@ export function createService(ctx, config, { isSupported = true, unload, ...deps
     if (isErr(charge)) return charge
     const { reimport, rules } = options
     const request = { ref, cwd: options.cwd ?? undefined, reimport, rules }
-    const imported = await importSession(ctx, importServices(scanned, { agent, options }), request, { signal: admission.signal, confirmed: { cwdLocal: cwd, skills, linked } })
+    const imported = await importSession(ctx, importServices(now.value, { agent, options }), request, { signal: admission.signal, confirmed: { cwdLocal: cwd, skills, linked } })
     if (isErr(imported)) return imported
-    // An earlier import has its own list; the one of this call was not written.
-    const confirmedChildren = imported.value.alreadyImported ? [] : children.map(({ localId, name }) => ({ localId, name }))
-    return ok({ ...imported.value, warnings: cleanWarnings(imported.value.warnings), confirmedChildren })
+    return ok(importValue(imported.value, children))
+  }
+
+  /** An earlier import has its own list, so the linked sessions of this call are not in it. */
+  const importValue = (imported, children) => ({
+    ...imported,
+    warnings: cleanWarnings(imported.warnings),
+    confirmedChildren: imported.alreadyImported ? [] : namesOf(children),
+    unrecordedChildren: imported.alreadyImported ? namesOf(children) : [],
+  })
+
+  /** The value for a transcript that has its Session already, or null. No question is needed for it. */
+  async function answerEarlier({ ref, options, children }, signal) {
+    const services = { persistence: persistence(), workspaces: serviceOf(ctx, 'workspaceRegistry') }
+    // Without a store nothing is known here; the import itself then refuses.
+    if (options.reimport || typeof services.persistence?.stat !== 'function') return ok(null)
+    return gate.run({ signal }, async (admission) => {
+      const locked = admission.lock(ref.transcriptId)
+      if (isErr(locked)) return locked
+      const earlier = await earlierImport(services, ref, { signal: admission.signal })
+      return isErr(earlier) || earlier.value === null ? earlier : ok(importValue(earlier.value, children))
+    })
   }
 
   /** Transcripts with an open question, so that a second call adds no other one. */
@@ -264,9 +313,19 @@ export function createService(ctx, config, { isSupported = true, unload, ...deps
     if (asked.has(transcriptId)) return err('busy', 'The user is being asked about this transcript now.')
     asked.add(transcriptId)
     try {
+      const earlier = await answerEarlier(approved, signal)
+      if (isErr(earlier)) return earlier
+      if (earlier.value !== null) {
+        previews.drop(owner)
+        return earlier
+      }
       const route = routeOf(ctx)
       const answer = await askApproval(ctx, { agent, toolName, callId, text: approvalText(approved.value, route), signal })
-      if (isErr(answer)) return answer
+      if (isErr(answer)) {
+        // A preview that the user refused is not asked about again.
+        previews.drop(owner)
+        return answer
+      }
       const imported = await gate.run({ signal }, (admission) => importApproved({ agent, approved, route }, admission))
       if (!isErr(imported)) previews.drop(owner)
       return imported

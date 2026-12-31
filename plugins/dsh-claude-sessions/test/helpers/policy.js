@@ -8,18 +8,13 @@
 
 import { governedBy } from '../../src/deliver.js'
 import { registerHooks } from '../../src/hooks.js'
+import { openTurn } from '../fakes/dsh.js'
 import { importedSession, makeDelivery, plainSession } from './delivery.js'
 
 const errorResult = (message, info) => ({ isError: true, content: [{ type: 'text', text: `Error: ${message}` }], error: { message, info } })
 
-/** Let `on` put a listener in front and `guard` give its disposer, as in DSH. */
-function completeContext(ctx) {
-  const { on, tools } = ctx
-  ctx.on = (event, handler, options) => {
-    const dispose = on(event, handler)
-    if (options?.prepend) ctx.listeners.get(event).unshift(ctx.listeners.get(event).pop())
-    return dispose
-  }
+/** Let `guard` give its disposer, as in DSH. */
+function completeContext({ tools }) {
   tools.guard = (handler) => {
     tools.guards.push(handler)
     return () => { tools.guards.splice(tools.guards.indexOf(handler), 1) }
@@ -34,6 +29,7 @@ function waterfall(ctx, event, args, last) {
 }
 
 async function askUser(ctx, exec, { reason, displayReason }) {
+  openTurn(exec.agent.session)
   const outcome = await ctx.approval.request({ agent: exec.agent, toolName: exec.name, callId: exec.callId, reason, displayReason, signal: exec.signal })
   return outcome === 'allowed-once' ? { kind: 'allow' } : { kind: 'deny', reason: `approval ${outcome}`, info: { name: 'ApprovalError', code: outcome } }
 }

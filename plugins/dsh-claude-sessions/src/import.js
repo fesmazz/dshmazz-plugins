@@ -10,7 +10,8 @@
  *     2. read the model, decide the working directory, load the project pack
  *     3. store the images, build the seed, check its size and its rules
  *     4. let DSH validate the seed on a Session that is not stored
- *     5. create, append, flush, close                    the first Session write
+ *     5. look at the transcripts once more, then create, append, flush, close
+ *                                                        the first Session write
  *     6. warm the cache, attach to the Workspace, record the continuation
  *
  * A failure before step 5 leaves no Session. An existing Session is never opened
@@ -248,7 +249,7 @@ function checkWithDsh({ sessions }, { header, events }) {
 
 /** Everything that can fail without a trace. The model is released on return. */
 async function buildSeed(services, request, sessionId, { signal, confirmed }) {
-  const { config, seam, home, toolInfo, loadPack = loadProjectPack, now = Date.now } = services
+  const { config, seam, home, toolInfo, gates, loadPack = loadProjectPack, now = Date.now } = services
   const read = await readValidModel(services, request.ref, signal)
   if (isErr(read)) return read
   const model = read.value
@@ -262,7 +263,7 @@ async function buildSeed(services, request, sessionId, { signal, confirmed }) {
   const linked = confirmed.linked ?? {}
   const seed = toSeed(model, {
     sessionId, cwdLocal: cwd.value, pack: pack.value, toolInfo, images, nowMs: now(), config,
-    rules: request.rules, linked, skills: confirmed.skills,
+    rules: request.rules, gates, linked, skills: confirmed.skills,
   })
   for (const check of [() => checkSize(seed, config), () => checkSeed(seed, linked), () => checkWithDsh(services, seed)]) {
     const checked = check()
@@ -356,6 +357,8 @@ async function runImport(services, request, { signal, confirmed = {} }) {
   if (isErr(built)) return built
   const { seed, lastAtMs, warnings } = built.value
   const { header, events, stats } = seed
+  // The lines were read after the approval was compared, so the files are compared again.
+  if (services.isUnchanged !== undefined && !await services.isUnchanged()) return err('stale-preview', 'A transcript changed while it was read. Nothing was written. Run the preview again.')
   const written = await writeSession(services, seed, signal)
   if (isErr(written)) return written
 
@@ -386,6 +389,20 @@ const hasServices = ({ persistence, sessions, workspaces }) => [
 ].every((method) => typeof method === 'function')
 
 /**
+ * The answer for a transcript that has a Session already, or null. It reads no
+ * transcript, so it can be given before the user is asked anything.
+ * @param {object} services - `persistence` and `workspaces` of `importSession`.
+ * @param {{folderKey: string, transcriptId: string}} ref
+ * @param {{signal?: AbortSignal}} [options]
+ * @returns {Promise<object>} Result of the value of `importSession`, or of null.
+ */
+export async function earlierImport(services, ref, { signal } = {}) {
+  const target = await findTarget(services, { ref }, signal)
+  if (isErr(target)) return target
+  return target.value.existing === undefined ? ok(null) : answerExisting(services, ref.transcriptId, target.value, signal)
+}
+
+/**
  * Import one root transcript as a stored Session, or answer for the Session an
  * earlier import wrote. Restored children do not come through here: DSH's
  * subagent manager writes them.
@@ -403,6 +420,9 @@ const hasServices = ({ persistence, sessions, workspaces }) => [
  * @param {object} services.config - the normalized configuration.
  * @param {{available?: Set<string>|null}} [services.toolInfo] - see `toSeed`.
  * @param {Function} [services.loadPack] - default `loadPack` of instructions.js.
+ * @param {Record<string, string>} [services.gates] - see `noticeText`.
+ * @param {() => Promise<boolean>} [services.isUnchanged] - asked just before the Session
+ *   is created; false when a confirmed transcript is not the file it was.
  * @param {(entry: object) => unknown} [services.recordContinuation] - that of
  *   `createLedger`; it gets the `LedgerEntry` `ledgerEntryOf(marker, sessionId)`
  *   with the marker of the seed notice. A throw or a failed `Result` is a warning.

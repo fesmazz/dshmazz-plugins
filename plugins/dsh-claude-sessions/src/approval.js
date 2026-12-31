@@ -10,7 +10,7 @@
  */
 
 import { registerCodes } from './codes.js'
-import { quoted, showSize, visible } from './display.js'
+import { quotedPath, quotedTitle, showSize } from './display.js'
 import { serviceOf } from './host.js'
 import { err, ok } from './result.js'
 import { attentionToRules, kindsText, routeText } from './surface-text.js'
@@ -18,25 +18,34 @@ import { attentionToRules, kindsText, routeText } from './surface-text.js'
 registerCodes('ui-approval', { 'approval-denied': 'error' })
 
 const subject = ({ folderKey, title, counts, estimate }) =>
-  `from folder ${visible(folderKey)}, titled ${title === null ? 'nothing' : quoted(title)} (${counts.entries} entries, ${kindsText(counts)}; about ${estimate.tokens} tokens)`
+  `from folder ${quotedPath(folderKey)}, titled ${title === null ? 'nothing' : quotedTitle(title)} (${counts.entries} entries, ${kindsText(counts)}; about ${estimate.tokens} tokens)`
+
+function earlierImports({ existingSessions }) {
+  if (existingSessions === null) return ['It could not be checked whether this transcript was imported before.']
+  return existingSessions.length > 0 ? ['It was imported before; this makes another Session.'] : []
+}
 
 /**
  * The question, made from the preview that the user saw. It names every
  * transcript of the list, so one answer covers exactly that list.
+ *
+ * The route and the warnings come first: what follows holds names of folders and
+ * titles, and no such text may stand before them or look like them.
  * @param {object} preview - the value of the preview.
  * @param {{provider: string, model: string}|null} route - read at the time of the call.
  */
 export function approvalText(preview, route) {
-  const { cwd, tree: { children, totals }, options } = preview
+  const { cwd, tree: { children, totals } } = preview
   const chosen = children.filter(({ isSelected }) => isSelected)
   const target = routeText(route)
   return [
-    `Import Claude Code session ${subject(preview)} into ${visible(cwd.local)}. The text will be sent to ${target}.`,
-    ...(options.reimport && preview.existingSessions?.length > 0 ? ['It was imported before; this makes another Session.'] : []),
+    `The text will be sent to ${target}.`,
     ...attentionToRules(preview),
+    ...earlierImports(preview),
+    `Import Claude Code session ${subject(preview)} into ${quotedPath(cwd.local)}.`,
     ...(chosen.length === 0 ? [] : [
       `Linked sessions that can then be restored without another question: ${chosen.length}`,
-      ...chosen.map((child) => `- ${child.name}: ${subject(child)} in ${visible(child.cwd.local)}`),
+      ...chosen.map((child) => `- ${child.name}: ${subject(child)} in ${quotedPath(child.cwd.local)}`),
       `Total: ${totals.transcripts} transcripts, ${showSize(totals.selectedBytes)} of at most ${showSize(totals.maxTreeBytes)}. All of their text will be sent to ${target}.`,
     ]),
   ].join('\n')

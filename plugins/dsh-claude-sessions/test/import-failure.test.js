@@ -307,8 +307,8 @@ test('warnings of the model, the pack and the seed are joined by code', async (t
   assert.match(value.continuation, /still changing when read\.$/)
 })
 
-test('project rules follow the request, then the configuration', async (t) => {
-  for (const [request, config, rules] of [[{}, {}, 'on'], [{ rules: 'off' }, {}, 'off'], [{}, { 'policy.enforceProjectRules': false }, 'off'], [{ rules: 'on' }, { 'policy.enforceProjectRules': false }, 'on'], [{ rules: 'OFF' }, {}, 'on']]) {
+test('project rules follow the request, unless the configuration switches them off', async (t) => {
+  for (const [request, config, rules] of [[{}, {}, 'on'], [{ rules: 'off' }, {}, 'off'], [{}, { 'policy.enforceProjectRules': false }, 'off'], [{ rules: 'on' }, { 'policy.enforceProjectRules': false }, 'off'], [{ rules: 'OFF' }, {}, 'on']]) {
     const { run, recorded } = makeImport(t, { config })
     assert.equal((await run(request)).ok, true)
     assert.equal(recorded[0].rules, rules)

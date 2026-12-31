@@ -65,7 +65,7 @@ test('golden notice of a compacted session with everything in it', () => {
   })
   const seed = seedOf(model, {
     rules: 'off', skills: [skillOf('alpha', 'user'), skillOf('beta')], linked: linkedOf(1), pack: { ignored: [{ source: 'project', key: 'hooks', reason: 'r', count: 7 }] },
-    config: { 'hooks.stopGate.enabled': true, 'hooks.modelPolicy.enabled': true },
+    gates: { stopGate: 'on', costJustification: 'off', modelPolicy: 'on' },
   })
   assert.equal(noticeOf(seed), `Imported Claude Code session. The following was written by a plugin, not by the user.
 claude-sessions-marker: {"v":1,"transcript":"${uuidOf(0)}","importedAtMs":${NOW},"schema":"1.1","mode":"compacted","entries":7,"dropped":4,"bytes":4096,"stable":false,"rules":"off","role":"root","root":null}
@@ -124,10 +124,10 @@ test('the notice comes first and the readers get back what was written', () => {
   assert.deepEqual([stats.marker.rules, stats.skills, stats.linked, stats.linkedDropped], ['off', skillsOf('b', 'a'), linkedOf(1, 2), 0])
 })
 
-test('the rules switch follows the configuration unless the import chooses', () => {
+test('the import can switch the rules off, and the configuration does it for all', () => {
   const rules = (options) => seedOf(plain(), options).stats.marker.rules
   const config = { 'policy.enforceProjectRules': false }
-  assert.deepEqual([rules({}), rules({ config }), rules({ config, rules: 'on' }), rules({ rules: 'off' })], ['on', 'off', 'on', 'off'])
+  assert.deepEqual([rules({}), rules({ config }), rules({ config, rules: 'on' }), rules({ rules: 'off' })], ['on', 'off', 'off', 'off'])
 })
 
 test('a child names its root and holds nothing else of it', () => {
@@ -264,4 +264,14 @@ test('nothing but the notice carries a record line', () => {
 test('the template has no clock and no randomness', () => {
   const code = readFileSync(new URL('../src/notice-template.js', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
   assert.doesNotMatch(code, /\bDate\b|Math\.random|process\b/)
+})
+
+test('the notice names a refused gate as refused and only working gates as enabled', () => {
+  const linesFor = (gates, config = {}) => noticeOf(seedOf(plain(), { gates, config })).split('\n').filter((line) => /gate/i.test(line))
+  const none = ['No gate of the plugin was enabled at import.']
+  assert.deepEqual(linesFor(undefined, { 'hooks.stopGate.enabled': true }), none, 'the configuration alone proves no gate')
+  assert.deepEqual(linesFor({ stopGate: 'off', costJustification: 'off', modelPolicy: 'off' }), none)
+  assert.deepEqual(linesFor({ stopGate: 'refused' }), [
+    'hook-config-invalid: the stop gate is switched on with settings that are not valid, so it blocks its tools until the user corrects the plugin configuration.',
+  ])
 })

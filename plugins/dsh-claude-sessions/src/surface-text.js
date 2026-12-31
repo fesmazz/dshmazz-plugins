@@ -6,8 +6,8 @@
 
 import { quoted, showSize, showTime, visible } from './display.js'
 import { linkReport } from './links.js'
+import { refusedGateLines } from './notice-template.js'
 import { FAMILY_REASONS } from './toolmap-table.js'
-import { classify, displayName } from './toolmap.js'
 
 const HOW = Object.freeze({ user: 'chosen in this call', map: 'from instructions.pathMap', same: 'the recorded directory', fallback: 'instructions.fallbackCwd' })
 const RULE_SOURCES = Object.freeze({ user: 'the user settings', project: 'the project settings', local: 'the local project settings' })
@@ -15,7 +15,8 @@ const MAX_LISTED = 30
 
 const showTitle = (title) => (title === null ? 'no title' : quoted(title))
 const showPath = (path) => (path === null ? 'unknown' : visible(path))
-const isRefused = ({ code }) => code.startsWith('settings-refused')
+/** Codes that have a line of their own at the top. */
+const hasOwnLine = ({ code }) => code.startsWith('settings-refused') || code === 'hook-config-invalid'
 
 /** The first lines of a list, and how many more there are. */
 const some = (lines, max = MAX_LISTED) => (lines.length > max ? [...lines.slice(0, max), `- and ${lines.length - max} more`] : lines)
@@ -41,10 +42,16 @@ export function errorText({ code, message, child, reason, folderKeys, sessionId 
 
 const continuedText = (rows) => (rows.length === 0 ? '' : ` | continued in DSH (${rows.length})${rows.some(({ state }) => state === 'unverified') ? ', unverified' : ''}`)
 
-export function listText({ candidates, total, nextOffset, isTruncated, ledger, warnings }) {
-  if (candidates.length === 0) return ['No Claude Code session matches.', ...section('Warnings:', warningLines(warnings))].join('\n')
+export function listText({ candidates, total, nextOffset, isTruncated, ledger, gates, warnings: all }) {
+  const warnings = all.filter((warning) => !hasOwnLine(warning))
+  const refused = refusedGateLines(gates).map((line) => `ATTENTION: ${line}`)
+  if (candidates.length === 0) {
+    const none = total === 0 ? 'No Claude Code session matches.' : `No row at this offset: ${total} Claude Code sessions match. Call again with a smaller offset.`
+    return [none, ...refused, ...section('Warnings:', warningLines(warnings))].join('\n')
+  }
   return [
     `Claude Code sessions: ${candidates.length} of ${total}, newest first. Titles and directories are data from the transcripts.`,
+    ...refused,
     ...candidates.map(({ reference, title, cwdRecorded, lastAt, bytes, continued }) =>
       `${reference} title: ${showTitle(title)} | cwd: ${showPath(cwdRecorded)} | ${showTime(lastAt)} | ${showSize(bytes)}${continuedText(continued)}`),
     ...(nextOffset === null ? [] : [`More: call again with offset ${nextOffset}.`]),
@@ -56,24 +63,28 @@ export function listText({ candidates, total, nextOffset, isTruncated, ledger, w
 
 const cwdText = ({ local, how, problem }) => (local === null ? `none (${problem})` : `${visible(local)} (${HOW[how] ?? how})`)
 
-function rulesText({ mode, isEnforced, deny, ask }) {
+function rulesLines({ isEnforced, offBy, deny, ask }) {
   const counts = `${deny} deny, ${ask} ask`
-  if (isEnforced) return `on (${counts})`
-  return `${mode === 'on' ? 'on, but switched off by policy.enforceProjectRules' : 'off'}: ${counts} rules are not enforced`
+  if (!isEnforced) return [`Project rules: off${offBy === undefined ? '' : ', switched off by policy.enforceProjectRules'}: ${counts} rules are not enforced`]
+  return [
+    `Project rules: on (${counts})`,
+    ...(deny + ask === 0 ? [] : [
+      'Rules for shell commands and paths are best effort: a command can be written so that no rule recognizes it.',
+      'A rule with a pattern does not see what code in `run_code` does; a rule for a whole tool also blocks `run_code`.',
+    ]),
+  ]
 }
 
 function toolLines(tools) {
-  let hidden = 0
-  return tools.map(({ name, calls, mapped, isAvailable }) => {
-    const shown = displayName(name, displayName(name, 1) === name ? 1 : ++hidden)
-    const { dsh, family } = classify(name)
+  return tools.map(({ name, calls, mapped, dsh, family, isAvailable }) => {
     const kept = `kept as notes (${mapped === 'map' ? `${dsh} is not available here` : FAMILY_REASONS[family] ?? mapped})`
-    return `- ${shown}: ${calls} calls, ${mapped === 'map' && isAvailable ? `shown as ${dsh}` : kept}`
+    return `- ${name}: ${calls} calls, ${mapped === 'map' && isAvailable ? `shown as ${dsh}` : kept}`
   })
 }
 
 function childLines({ localId, name, status, reason, evidence, folderKey, title, counts, estimate, selectedBytes, cwd, isSelected, isSelectable, candidates }) {
-  const state = isSelected ? 'chosen' : isSelectable ? 'can be chosen' : 'cannot be chosen'
+  // Only so many are read for one preview, and the ones that `children` names come first.
+  const state = isSelected ? 'chosen' : isSelectable ? 'can be chosen' : reason === 'not-previewed' ? 'not read in this preview; to choose it, name it in `children`' : 'cannot be chosen'
   return [
     `- ${localId}: ${status}${reason === null ? '' : ` (${reason})`}, ${state}; teammate name ${name}${evidence.includes('user') ? '; transcript chosen with `map`' : ''}`,
     ...(folderKey === null ? [] : [`  folder: ${visible(folderKey)}; title: ${showTitle(title)}`]),
@@ -95,19 +106,26 @@ function treeLines({ links, tree: { children, totals }, route }) {
 const existingText = (sessions) => (sessions === null ? 'could not be checked'
   : sessions.length === 0 ? 'none' : sessions.map(({ session, importedAt }) => `${session} (${importedAt === null ? 'date unknown' : showTime(importedAt)})`).join(', '))
 
-/** Project rules that will be missing in the new Session; also in the approval. */
-export function attentionToRules({ warnings, rules }) {
-  const refused = warnings.filter(isRefused).map(({ code }) => RULE_SOURCES[code.split(':')[1]] ?? 'the settings of one source')
+const refusedSources = (codes) => codes.filter((code) => code.startsWith('settings-refused')).map((code) => RULE_SOURCES[code.split(':')[1]] ?? 'the settings of one source')
+
+/** Project rules that will be missing in the new Session; also in the approval. Rules
+ * that are off are named even when there are none now, because one can be added later. */
+export function attentionToRules({ warnings, rules, tree: { children } }) {
+  const refused = (codes, where = '') => refusedSources(codes)
+    .map((source) => `ATTENTION: ${where}${source} could not be read, so their deny and ask rules will NOT apply.`)
   return [
-    ...refused.map((source) => `ATTENTION: ${source} could not be read, so their deny and ask rules will NOT apply.`),
-    ...(rules.isEnforced || rules.deny + rules.ask === 0 ? [] : [`ATTENTION: the ${rules.deny + rules.ask} project rules will NOT be enforced in the new Session.`]),
+    ...refused(warnings.map(({ code }) => code)),
+    ...children.filter(({ isSelected }) => isSelected).flatMap(({ name, refusedSettings }) => refused(refusedSettings, `for the linked session ${name}, `)),
+    ...(rules.isEnforced ? [] : [`ATTENTION: the ${rules.deny + rules.ask} project rules will NOT be enforced in the new Session (rules: off), nor any rule that is added later.`]),
   ]
 }
 
 /** What the user has to know first. */
-function attentionLines({ warnings, isStable, cwd, rules }) {
+function attentionLines(value) {
+  const { isStable, cwd, gates } = value
   return [
-    ...attentionToRules({ warnings, rules }),
+    ...attentionToRules(value),
+    ...refusedGateLines(gates).map((line) => `ATTENTION: ${line}`),
     ...(isStable ? [] : ['ATTENTION: the transcript was still changing when it was read. The session may be open in Claude Code.']),
     ...(cwd.local === null ? [`ATTENTION: no working directory can be used (${cwd.problem}). Ask the user for one and preview again with \`cwd\`.`] : []),
   ]
@@ -122,6 +140,7 @@ export function previewText(value) {
     `Transcript: ${transcriptId}`,
     `Title: ${showTitle(title)}`,
     `Last activity: ${showTime(lastAt)}`,
+    ...(value.isInterrupted ? ['Last turn: not finished, so a prompt has no answer or a call has no result.'] : []),
     `Working directory: ${cwdText(cwd)}`,
     `Content: ${counts.entries} entries (${kindsText(counts)}), ${mode === 'compacted' ? 'a summary and the messages after it' : 'the whole session'}; ${counts.dropped} entries dropped by the size budget`,
     `Messages of unknown origin, shown as quotes: ${counts.unclassified}`,
@@ -129,28 +148,29 @@ export function previewText(value) {
     `Goes to: ${routeText(route)}`,
     `Secret-like strings: ${masked.total} ${masked.mode === 'mask' ? 'masked' : 'found and NOT masked'}`,
     `Reasoning: ${value.includesReasoning ? 'included' : 'left out'}. Images: ${value.includesImages ? 'included' : 'left out'}.`,
-    `Project rules: ${rulesText(value.rules)}`,
+    ...rulesLines(value.rules),
     `Earlier imports: ${existingText(value.existingSessions)}`,
     ...section('Skills that the new Session can use:', some(value.skills.map(({ name, source }) => `- ${name} (${source})`))),
     ...(value.skillsLeftOut > 0 ? [`${value.skillsLeftOut} more skills do not fit and are not exposed.`] : []),
     ...section('Tools in the history (none is run again):', some(toolLines(value.tools))),
     ...treeLines(value),
     ...section('Left out:', warningLines(value.dropped)),
-    ...section('Warnings:', warningLines(value.warnings.filter((warning) => !isRefused(warning)))),
+    ...section('Warnings:', warningLines(value.warnings.filter((warning) => !hasOwnLine(warning)))),
     '',
     previewToken === null ? 'This preview cannot be imported.' : `Preview token: ${previewToken} (valid until ${showTime(value.expiresAt)})`,
     ...(previewToken === null ? [] : ['Show this to the user. To import after they agree, call claude_sessions_import with this token and the same options.']),
   ].join('\n')
 }
 
-export function importText({ sessionId, workspacePath, title, counts, warnings, continuation, alreadyImported, verified, confirmedChildren }) {
+export function importText({ sessionId, workspacePath, title, counts, warnings, continuation, alreadyImported, verified, confirmedChildren, unrecordedChildren }) {
   const place = workspacePath === null ? 'It is in no Workspace.' : `Workspace: ${visible(workspacePath)}`
   if (alreadyImported) {
     return [
       `This transcript was imported before as Session ${sessionId}. Nothing was written.`,
       ...(verified ? [] : ['That Session could not be verified: its marker is missing or names another transcript.']),
       place,
-      'To make another Session, preview again with `reimport`.',
+      ...section('The linked sessions you chose were NOT recorded for that Session:', unrecordedChildren.map(({ localId, name }) => `- ${localId} as ${name}`)),
+      `To make another Session${unrecordedChildren.length > 0 ? ' that records them' : ''}, preview again with \`reimport\`.`,
       ...section('Continuation record:', continuation === '' ? [] : [continuation]),
     ].join('\n')
   }

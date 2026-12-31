@@ -57,7 +57,10 @@ test('one approval is good for one call', async (t) => {
   setup.ctx.approval.enqueue('rejected', 'allowed-once', 'unavailable')
   assert.equal((await setup.call('import', { session, previewToken })).code, 'approval-denied')
   nothingWritten(setup)
-  assert.equal((await setup.call('import', { session, previewToken })).ok, true)
+  // The preview ended with the refusal, so nobody is asked again without a new one.
+  assert.equal((await setup.call('import', { session, previewToken })).code, 'stale-preview')
+  assert.equal(setup.ctx.approval.requests.length, 1)
+  assert.equal((await setup.import({}, { answers: [] })).ok, true)
   assert.equal((await setup.import({ reimport: true }, { answers: [] })).code, 'approval-denied')
   assert.equal(setup.stored.size, 1)
 })
