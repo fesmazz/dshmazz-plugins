@@ -58,7 +58,8 @@ test('dispose removes the listener and the guard', async (t) => {
   assert.deepEqual([ctx.listeners.get('tools/pre-execute'), ctx.tools.guards], [[], []])
 })
 
-test('registration without governedBy fails at once', (t) => {
+test('registration without the functions of deliver.js fails at once', (t) => {
+  assert.throws(() => makePolicy(t, { hooks: { rootIdOf: undefined } }), /rootIdOf/)
   assert.throws(() => makePolicy(t, { hooks: { governedBy: undefined } }), /governedBy/)
 })
 
@@ -305,4 +306,17 @@ test('10,000 rules, a 1 MB pattern and backtracking shapes end within a fixed ti
     }
   }
   assert.ok(performance.now() - started < 5000)
+})
+
+test('the packs of a joined entry share one work budget', async (t) => {
+  const { openImported, tree } = makePolicy(t)
+  const agent = await openImported()
+  const deny = Array.from({ length: 45 }, () => ({ tool: 'bash', specifier: `${'*a'.repeat(200)}!`, raw: '', source: 'project' }))
+  const pack = { state: 'marked', rules: { deny, ask: [] }, cwdLocal: tree.project, projectRoot: tree.project }
+  const decide = async (sources) => {
+    const { onPreExecute } = createRulePolicy({ governedBy: () => ({ ...pack, sources }), seam: tree.seam, home: tree.home, report() {} })
+    return (await onPreExecute({ agent, name: 'bash', arguments: bash('a'.repeat(15_000)) }, async () => ({ kind: 'allow' }))).kind
+  }
+  assert.equal(await decide([pack]), 'allow')
+  assert.equal(await decide([pack, pack]), 'deny', 'a budget for each pack would allow it')
 })

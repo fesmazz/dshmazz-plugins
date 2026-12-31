@@ -46,7 +46,7 @@ parseImports(text) -> [{ token, index }]                       pure
 resolveImport(token, fromFile, roots) -> {realPath} | {reject: code}     over the seam
 compileRule(raw, source) -> Rule | null                        pure
 matchRule(rule, call: { name, arguments, resolvedPaths }, ctx: { cwd, projectRoot, home }) -> boolean     pure; deny and ask only
-matchPermissions({ deny, ask }, call, ctx) -> { decision, number, rule } | null     pure; one work budget for all rules
+matchPermissions({ deny, ask }, call, ctx, meter?) -> { decision, number, rule } | null     pure; one work budget for all rules; a caller with several packs passes one `meter` to every call
 pathArguments(call) -> string[] | null                         pure; the paths a call names as written, which C8 resolves into resolvedPaths; null when unreadable
 parseFrontmatter(text) -> { data, body } | null                restricted YAML subset
 ```
@@ -198,7 +198,7 @@ Parsing: `JSON.parse` in `try/catch` (a BOM stripped; comments or trailing comma
 - trims; must match `^[A-Za-z][A-Za-z0-9_]*(\(.*\))?$` (the specifier may contain any character, no NUL) else dropped as `rule-invalid`;
 - `tool` = DSH tool from `toolmap.dshToolFor(claudeTool)` (defined in the tool-mapping spec, section 2; the table here is the expected result): `Bash→bash`, `Read→read`, `Edit→edit` **and** `write` (one Claude rule gives two DSH rules), `Write→write`, `Glob→glob`, `Grep→grep`, `WebFetch→web_fetch`, `WebSearch→web_search`, `Agent`/`Task→subagent` and `subagent_fork`. Names with no DSH tool (MCP tools, `NotebookEdit`, `Monitor`, ...) → dropped, counted `rule-unmapped-tool` (a deny on a tool DSH does not have has no effect);
 - `Read(...)` deny is also applied to `grep` and `glob` results only for explicit `path` arguments (best effort; the document says so, because shell commands can bypass any file rule: `Verify (docs)` on Claude's own caveat). The preview states "Bash and file rules are best effort".
-- A rule also covers the DSH tools that do the same work: a `Bash` rule `terminal_send` (with a specifier it always matches, because text can be sent in pieces); an `Edit` or `Write` rule `apply_patch` and, where a deployment has one, `str_replace_editor`; a `Read` rule `read_image`; an `Agent` or `Task` rule `workflow` (with a specifier it always matches, because the script starts the agents).
+- A rule also covers the DSH tools that do the same work: a `Bash` rule `terminal_send` (with a specifier it always matches, because text can be sent in pieces); an `Edit` or `Write` rule `apply_patch` and, where a deployment has one, `str_replace_editor`; a `Read` rule `read_image`; an `Agent` or `Task` rule `workflow` (with a specifier it always matches, because the script starts the agents). A `Bash`, `Read`, `Edit`, `Write`, `Agent` or `Task` rule **without** a specifier also covers `run_code`, whose script can do the same work. **Limit:** one with a specifier does not, because matching it would refuse every script: `Bash(rm:*)` does not stop a script that deletes a file by itself. A DSH tool that the script calls is a call of its own and is checked as such.
 
 **Matching** (`matchRule`; conservative on purpose: a deny or ask that over-matches is safe, one that under-matches is not):
 

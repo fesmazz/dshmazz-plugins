@@ -49,6 +49,7 @@ const isToolList = (value) => Array.isArray(value) && value.length > 0 && value.
 const isPrefix = (value) => isText(value, MAX_PREFIX_CHARS) && !/^\s|[\p{Cc}\u2028\u2029]/u.test(value)
 const isWordList = (value) => isTextList(value) && value.length > 0 && value.length <= MAX_REVIEW_WORDS && value.every((word) => /^[a-z0-9-]{1,32}$/.test(word))
 
+const KNOWN_KEYS = new Set(CONFIG_KEYS.map(({ key }) => key))
 const defaultOf = (key) => CONFIG_KEYS.find((entry) => entry.key === key).default
 
 /** The checks of the leaf keys below `hooks.<gate>.`; `enabled` and `tools` are common. */
@@ -58,13 +59,42 @@ const CHECKS = Object.freeze({
   modelPolicy: { field: isText, lightModels: isTextList, reviewWords: isWordList },
 })
 
+const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
+
+/**
+ * The keys below `hooks` that no setting has, with their values. A gate that is
+ * written as nested objects is read as its dotted keys, so that it can be named.
+ * @returns {[string, unknown][]}
+ */
+function unknownHookKeys(row) {
+  const found = []
+  const visit = (key, value) => {
+    const children = isRecord(value) && key.split('.').length < 3 ? Object.entries(value) : []
+    if (children.length === 0) found.push([key, value])
+    for (const [name, child] of children) visit(`${key}.${name}`, child)
+  }
+  for (const [key, value] of Object.entries(row)) {
+    if ((key === 'hooks' || key.startsWith('hooks.')) && !KNOWN_KEYS.has(key)) visit(key, value)
+  }
+  return found
+}
+
+/** True when an unknown key names the gate, or names none and so could mean each. */
+function isAboutGate(key, name) {
+  const [, named] = key.split('.')
+  return named === name || named === undefined || !Object.hasOwn(CHECKS, named)
+}
+
 /**
  * The settings of one gate. `config` alone does not show a mistake, because the
- * normalization has put a default in its place, so the plugin row is read as well.
+ * normalization has put a default in its place, so the plugin row is read as well. A
+ * key of the row that no setting has refuses its gate, whatever `enabled` says: what
+ * the owner wanted of the gate is not known.
+ * @param {[string, unknown][]} unknown - the unknown keys that can be about this gate.
  * @returns {{name: string, state: 'off'|'on'|'refused', settings: object}} the tools
  *   of a refused gate are those named and the default ones.
  */
-function readGate(name, valueOf) {
+function readGate(name, valueOf, unknown) {
   const checks = { enabled: (value) => typeof value === 'boolean', tools: isToolList, ...CHECKS[name] }
   const settings = {}
   let isValid = true
@@ -78,7 +108,9 @@ function readGate(name, valueOf) {
   }
   // Only a plain `false` switches a gate off; any other value was meant to say something.
   const isOff = valueOf(`hooks.${name}.enabled`) === false
-  return { name, state: isOff ? 'off' : isValid ? 'on' : 'refused', settings }
+  if (unknown.length === 0) return { name, state: isOff ? 'off' : isValid ? 'on' : 'refused', settings }
+  const meant = unknown.filter(([key]) => key === `hooks.${name}.tools`).flatMap(([, value]) => value).filter((tool) => typeof tool === 'string')
+  return { name, state: 'refused', settings: { ...settings, tools: [...settings.tools, ...meant] } }
 }
 
 /**
@@ -91,10 +123,12 @@ export function readGates(config, rowConfig) {
   const row = rowConfig !== null && typeof rowConfig === 'object' ? rowConfig : {}
   const valueOf = (key) => (Object.hasOwn(row, key) ? row[key] : config[key])
   const scope = valueOf('hooks.scope')
+  const unknown = unknownHookKeys(row)
+  const isScopeUnknown = unknown.some(([key]) => key.split('.')[1] === 'scope')
   return {
-    gates: Object.keys(CHECKS).map((name) => readGate(name, valueOf)),
-    isForAll: scope !== 'continued',
-    isScopeValid: scope === 'continued' || scope === 'all',
+    gates: Object.keys(CHECKS).map((name) => readGate(name, valueOf, unknown.filter(([key]) => isAboutGate(key, name)))),
+    isForAll: scope !== 'continued' || isScopeUnknown,
+    isScopeValid: (scope === 'continued' || scope === 'all') && !isScopeUnknown,
   }
 }
 

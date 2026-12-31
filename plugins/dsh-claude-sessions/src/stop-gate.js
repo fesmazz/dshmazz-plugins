@@ -8,7 +8,8 @@
  * the user through `reset`. No tool can read or change it.
  *
  * The count is an approximation. It adds up what successful calls wrote and takes
- * nothing off for lines that were removed or written twice.
+ * nothing off for lines that were removed or written twice. Calls that run at the same
+ * time do not see each other, so together they can pass the limit once.
  */
 
 import { registerCodes } from './codes.js'
@@ -23,7 +24,6 @@ registerCodes('stop-gate', {
 
 /** Counters that are kept; the one that was not used for the longest time goes first. */
 export const MAX_COUNTERS = 1024
-const MAX_ANCESTORS = 8
 /** Where the added text stands. For another tool every text argument counts. */
 const TEXT_FIELDS = new Map([['write', 'content'], ['edit', 'new_string'], ['bash', 'command']])
 
@@ -49,6 +49,21 @@ function addedLines({ name, arguments: args }) {
   return texts.reduce((sum, text) => sum + (typeof text === 'string' ? countLines(text) : 0), 0)
 }
 
+/** How often `text` stands in `whole`, without overlaps. */
+function countOf(text, whole) {
+  let count = 0
+  for (let at = whole.indexOf(text); at !== -1; at = whole.indexOf(text, at + text.length)) count++
+  return count
+}
+
+/** How often an edit put its new text in the file: DSH gives the content before it. */
+function replacements({ name, arguments: args }, { value }) {
+  if (name !== 'edit' || args?.replace_all !== true) return 1
+  const [old, before] = [args.old_string, value?.before]
+  if (typeof old !== 'string' || old === '' || typeof before !== 'string') return 1
+  return Math.max(1, countOf(old, before))
+}
+
 const isSubagent = (session) => session?.header?.origin === 'subagent'
 
 /** The message in the form of DSH. A turn has one at most, so its number makes the id unique. */
@@ -62,19 +77,17 @@ const steerMessage = (session, turn) => Object.freeze({
 /**
  * @param {{tools: string[], maxAddedLines: number, steer: boolean}} settings
  * @param {object} services
- * @param {(agent: object) => object|undefined} services.governedBy - from deliver.js.
+ * @param {(agent: object) => string|undefined} services.rootIdOf - from deliver.js: the
+ *   Session at the top of the subagent tree.
  * @param {(agent: object) => boolean} services.isInScope
- * @param {{get: (id: string) => object|undefined}} services.sessions - `ctx.sessions`.
  * @param {{rootOf: (agent: object) => object}} [services.subagents] - `ctx.subagents`.
  * @param {{turnBoundaryOf: (session: object) => {lastTurn: number}}} [services.agents] - `ctx.agents`.
  * @param {(code: string) => void} services.report
  */
-export function createStopGate({ tools, maxAddedLines, steer }, { governedBy, isInScope, sessions, subagents, agents, report }) {
+export function createStopGate({ tools, maxAddedLines, steer }, { rootIdOf, isInScope, subagents, agents, report }) {
   const counted = new Set(tools)
   /** Session id of the root to its count. The id, because a Session that is opened again is another object. */
   const counters = new Map()
-  /** The root of each subagent Session, once it is known. */
-  const roots = new WeakMap()
   /** Agent to the turn of its last denial, and to the turn it was steered in. */
   const deniedIn = new WeakMap()
   const steeredIn = new WeakMap()
@@ -86,25 +99,6 @@ export function createStopGate({ tools, maxAddedLines, steer }, { governedBy, is
       // DSH throws while a subagent has no owner yet.
       return undefined
     }
-  }
-
-  /** The Session at the top of the subagent tree, or the nearest to it that is known. */
-  function rootIdOf(agent) {
-    const session = agent?.session
-    if (!isSubagent(session)) return session?.id
-    if (roots.has(session)) return roots.get(session)
-    let root = namedRoot(agent) ?? session
-    for (let step = 0; step < MAX_ANCESTORS && isSubagent(root); step++) {
-      const parent = sessions?.get(root.header.parentSession)
-      if (parent === undefined) break
-      root = parent
-    }
-    if (isSubagent(root)) {
-      const entry = governedBy(agent)
-      return (entry?.sources?.[0] ?? entry)?.session?.id ?? root.header.parentSession ?? root.id
-    }
-    roots.set(session, root.id)
-    return root.id
   }
 
   function add(id, lines) {
@@ -135,7 +129,7 @@ export function createStopGate({ tools, maxAddedLines, steer }, { governedBy, is
     /** `tools/post-execute`: count what a successful call added; the result stays as it is. */
     async onPostExecute(exec, result, next) {
       try {
-        if (counted.has(exec.name) && result.isError !== true && isInScope(exec.agent)) add(rootIdOf(exec.agent), addedLines(exec))
+        if (counted.has(exec.name) && result.isError !== true && isInScope(exec.agent)) add(rootIdOf(exec.agent), addedLines(exec) * replacements(exec, result))
       } catch {
         report('hook-error')
       }

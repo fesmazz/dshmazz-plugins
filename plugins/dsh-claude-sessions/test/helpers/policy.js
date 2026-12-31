@@ -6,7 +6,7 @@
  * the body, then `tools/post-execute` also for a call that was denied.
  */
 
-import { governedBy } from '../../src/deliver.js'
+import { governedBy, rootIdOf } from '../../src/deliver.js'
 import { registerHooks } from '../../src/hooks.js'
 import { openTurn } from '../fakes/dsh.js'
 import { importedSession, makeDelivery, plainSession } from './delivery.js'
@@ -14,7 +14,7 @@ import { importedSession, makeDelivery, plainSession } from './delivery.js'
 const errorResult = (message, info) => ({ isError: true, content: [{ type: 'text', text: `Error: ${message}` }], error: { message, info } })
 
 /** Let `guard` give its disposer, as in DSH. */
-function completeContext({ tools }) {
+export function completeContext({ tools }) {
   tools.guard = (handler) => {
     tools.guards.push(handler)
     return () => { tools.guards.splice(tools.guards.indexOf(handler), 1) }
@@ -28,15 +28,35 @@ function waterfall(ctx, event, args, last) {
   return next(0)()
 }
 
+/**
+ * Append an event to a fake Session, whose own list can be frozen. DSH writes each
+ * question and its answer to the Session (`dsh-user-approval/src/index.ts`).
+ */
+function record(session, type, data) {
+  if (!logs.has(session)) {
+    const log = [...session.events]
+    logs.set(session, log)
+    Object.defineProperty(session, 'seq', { get: () => log.length })
+    session.snapshotEvents = (from = 0, to = log.length) => Object.freeze(log.slice(from, to))
+  }
+  const log = logs.get(session)
+  log.push(Object.freeze({ type, seq: log.length, time: 0, data }))
+}
+const logs = new WeakMap()
+
 async function askUser(ctx, exec, { reason, displayReason }) {
   openTurn(exec.agent.session)
+  const id = Symbol('question')
+  record(exec.agent.session, 'approval/asked', { id, toolName: exec.name, callId: exec.callId, reason })
   const outcome = await ctx.approval.request({ agent: exec.agent, toolName: exec.name, callId: exec.callId, reason, displayReason, signal: exec.signal })
+  record(exec.agent.session, 'approval/decided', { id, outcome })
   return outcome === 'allowed-once' ? { kind: 'allow' } : { kind: 'deny', reason: `approval ${outcome}`, info: { name: 'ApprovalError', code: outcome } }
 }
 
 /**
  * Run one tool call. `ran` says whether the body ran, `code` is the code of a denial.
  * @param {{callId?: string, body?: Function, rawArguments?: boolean}} [options] -
+ *   `body` gives the value of the result;
  *   `rawArguments` skips the JSON snapshot, for values that DSH itself would refuse.
  */
 export async function runTool(ctx, agent, name, args, { callId = 'call-1', body = () => 'done', rawArguments = false } = {}) {
@@ -60,7 +80,8 @@ export async function runTool(ctx, agent, name, args, { callId = 'call-1', body 
     ran = true
     let result
     try {
-      result = { isError: false, content: [{ type: 'text', text: await body(exec.arguments) }] }
+      const value = await body(exec.arguments)
+      result = { isError: false, value, content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) }] }
     } catch (error) {
       result = errorResult(error.message)
     }
@@ -87,10 +108,10 @@ export const settingsFile = (permissions) => JSON.stringify({ permissions })
  */
 export function makePolicy(t, { rules, before = () => {}, hooks: services = {}, files = {}, ...options } = {}) {
   const delivery = makeDelivery(t, { ...options, files: { ...(rules && { 'work/app/.claude/settings.json': settingsFile(rules) }), ...files } })
-  const { ctx, tree, live, codes, open } = delivery
+  const { ctx, tree, codes, open } = delivery
   completeContext(ctx)
   before(ctx)
-  const hooks = registerHooks(ctx, { config: tree.config, rowConfig: options.config, governedBy, seam: tree.seam, home: tree.home, sessions: live, count: (code) => codes.push(code), ...services })
+  const hooks = registerHooks(ctx, { config: tree.config, rowConfig: options.config, governedBy, rootIdOf, seam: tree.seam, home: tree.home, count: (code) => codes.push(code), ...services })
   return {
     ...delivery,
     hooks,

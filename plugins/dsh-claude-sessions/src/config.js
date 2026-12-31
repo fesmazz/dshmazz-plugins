@@ -378,6 +378,9 @@ export function normalizeConfig(raw, deps = {}) {
       warnings.push(renamed === null
         ? `unknown key "${key}" (removed; the plugin never creates a directory)`
         : `unknown key "${key}" (renamed to "${renamed}")`)
+    } else if (key === 'hooks' || key.startsWith('hooks.')) {
+      // `gates.js` refuses the gate, because it was asked for in a form that is not read.
+      warnings.push(`unknown key "${key}" (a gate is set by dotted keys such as "hooks.stopGate.enabled"; its tools are blocked until this is corrected)`)
     } else {
       warnings.push(`unknown key "${key}"`)
     }

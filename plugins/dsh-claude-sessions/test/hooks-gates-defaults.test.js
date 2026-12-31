@@ -38,12 +38,31 @@ test('hooks.execute accepts only never', () => {
 
 test('hooks.scope is continued or all; a value that is neither counts as the wider one', () => {
   const scopeOf = (row) => { const { isForAll, isScopeValid } = read(row); return [isForAll, isScopeValid] }
-  assert.deepEqual([{}, { 'hooks.scope': 'continued' }, { 'hooks.scope': 'all' }, { 'hooks.scope': 'evrything' }].map(scopeOf), [[false, true], [false, true], [true, true], [true, false]])
+  assert.deepEqual([{}, { 'hooks.scope': 'continued' }, { 'hooks.scope': 'all' }, { 'hooks.scope': 'evrything' }, { hooks: { scope: 'all' } }].map(scopeOf), [[false, true], [false, true], [true, true], [true, false], [true, false]])
 })
 
-test('an unknown gate key warns and changes nothing', () => {
-  const { gates, warnings } = read({ 'hooks.costJustification.command': 'x', 'hooks.other.enabled': true })
-  assert.deepEqual([warnings.length, gates], [2, read({}).gates])
+test('an unknown key below hooks warns and refuses the gate it names, or all gates when it names none', () => {
+  const [stop, cost, all] = [['stopGate'], ['costJustification'], ['stopGate', 'costJustification', 'modelPolicy']]
+  const cases = [
+    [{ hooks: { stopGate: { enabled: true } } }, stop], [{ 'hooks.stopGate': { enabled: true } }, stop], [{ 'hooks.stopGate.enable': true }, stop], [{ 'hooks.stopGate.maxLines': 5 }, stop],
+    [{ hooks: { 'stopGate.enabled': true } }, stop], [{ hooks: { stopGate: true } }, stop], [{ 'hooks.stopGate': null }, stop], [{ 'hooks.stopGate.tools.0': 'write' }, stop],
+    [{ 'hooks.stopGate.enabled': false, 'hooks.stopGate.maxLines': 5 }, stop], [{ hooks: { stopGate: {}, costJustification: {} } }, [...stop, ...cost]], [{ 'hooks.costJustification.command': 'x' }, cost],
+    [{ hooks: true }, all], [{ hooks: null }, all], [{ hooks: {} }, all], [{ hooks: [{ stopGate: {} }] }, all], [{ hooks: { scope: 'all' } }, all], [{ 'hooks.': 1 }, all],
+    [{ 'hooks.other.enabled': true }, all], [{ 'hooks.stopgate.enabled': true }, all], [{ 'hooks.toString': 1 }, all],
+    [{ hook: { stopGate: { enabled: true } } }, []], [{ 'policy.hooks.x': 1 }, []],
+  ]
+  for (const [row, refused] of cases) {
+    const { gates, warnings } = read(row)
+    assert.deepEqual(gates.filter(({ state }) => state === 'refused').map(({ name }) => name), refused, JSON.stringify(row))
+    assert.equal(warnings.length, 1, JSON.stringify(row))
+  }
+  assert.match(read({ hooks: {} }).warnings[0], /^unknown key "hooks" \(.*"hooks\.stopGate\.enabled"/)
+})
+
+test('a gate that is refused for an unknown key also covers the tools of the wrong form', () => {
+  const toolsOf = (row) => gateOf(row, 'stopGate').settings.tools
+  assert.deepEqual(toolsOf({ hooks: { stopGate: { tools: ['bash', 5] } } }), ['write', 'edit', 'bash'])
+  assert.deepEqual(toolsOf({ 'hooks.stopGate': { tools: 'bash' }, 'hooks.stopGate.tools': ['apply_patch'] }), ['apply_patch', 'bash'])
 })
 
 test('a mistake in an enabled gate refuses it, and in a gate that is off it does nothing', () => {

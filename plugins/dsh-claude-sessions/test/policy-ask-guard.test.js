@@ -36,6 +36,42 @@ test('an answer holds for one call: the same call id does not carry it to anothe
   assert.equal((await run(await openImported(2), 'bash', push)).code, 'rule-ask-bypassed')
 })
 
+test('a question that a listener in front turned into allow is no approval', async (t) => {
+  const { ctx, openImported, run, codes } = makePolicy(t, { rules: RULES })
+  const agent = await openImported()
+  ctx.approval.enqueue('allowed-once')
+  assert.equal((await run(agent, 'bash', push)).ran, true)
+  ctx.on('tools/pre-execute', async (exec, next) => { await next(); return { kind: 'allow' } }, { prepend: true })
+  const denied = await run(agent, 'bash', push)
+  assert.deepEqual([denied.ran, denied.code, ctx.approval.requests.length], [false, 'rule-ask-bypassed', 1], 'the answer to an older call with the same id does not count')
+  assert.deepEqual(codes, ['rule-ask', 'rule-ask', 'rule-ask-bypassed'])
+})
+
+test('a Session whose log cannot be read gives no approval', async (t) => {
+  const { ctx, openImported, run } = makePolicy(t, { rules: RULES })
+  const [first, second] = [await openImported(1), await openImported(2)]
+  ctx.approval.request = async () => { first.session.snapshotEvents = () => { throw new Error('/secret') }; return 'allowed-once' }
+  assert.equal((await run(first, 'bash', push)).code, 'hook-error')
+  Object.defineProperty(second.session, 'seq', { value: undefined, configurable: true })
+  assert.equal((await run(second, 'bash', push)).code, 'rule-ask-bypassed', 'the place of the question is not known')
+})
+
+test('our question keeps the reason of a later listener', async (t) => {
+  const OURS = 'Project rule #2 imported from the Claude settings asks for confirmation for bash.'
+  const cases = [
+    [{ reason: 'Outside the sandbox.' }, `${OURS} Outside the sandbox.`, { en: `${OURS} Outside the sandbox.` }],
+    [{ reason: 'r', displayReason: { en: 'e', pt: 'p' } }, `${OURS} r`, { en: `${OURS} e`, pt: `${OURS} p` }],
+    [{}, OURS, { en: OURS }],
+  ]
+  for (const [theirs, reason, displayReason] of cases) {
+    const { ctx, openImported, run } = makePolicy(t, { rules: RULES })
+    ctx.on('tools/pre-execute', async () => ({ kind: 'ask', ...theirs }))
+    ctx.approval.enqueue('allowed-once')
+    assert.equal((await run(await openImported(), 'bash', push)).ran, true)
+    assert.deepEqual(ctx.approval.requests.map((request) => [request.reason, request.displayReason]), [[reason, displayReason]])
+  }
+})
+
 test('a record is used up by the guard', async (t) => {
   const { ctx, openImported, run } = makePolicy(t, { rules: RULES })
   ctx.approval.enqueue('allowed-once')

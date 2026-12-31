@@ -97,13 +97,16 @@ function createReport(ctx, count) {
  *   is not seen, and the gate runs with the default in its place.
  * @param {(agent: object) => object|undefined} services.governedBy - of deliver.js.
  *   A parameter, because deliver.js itself needs the text of this module.
+ * @param {(agent: object) => string|undefined} services.rootIdOf - of deliver.js, for the
+ *   same reason a parameter: the key of the counter of the stop gate.
  * @param {object} services.seam - the read seam; only its `candidate` handle is used.
  * @param {string} services.home - the home directory, for rules that start with `~/`.
  * @param {{get: (session: object) => string}} [services.workingDirectory] -
- *   `ctx.workingDirectory`: the directory the tools of a Session work in now.
- * @param {{get: (id: string) => object|undefined}} [services.sessions] - `ctx.sessions`: the live parents of a subagent.
+ *   `ctx.workingDirectory`: the directory the tools of a Session work in now. This and
+ *   the next two are looked up on each call by `apply`, so they can be loaded later;
+ *   a method then gives undefined until its service is there.
  * @param {{rootOf: (agent: object) => object}} [services.subagents] - `ctx.subagents`:
- *   `rootOf` names the root of a subagent, which holds the counter of the stop gate.
+ *   an agent whose root is another one may not reset the stop gate.
  * @param {{turnBoundaryOf: (session: object) => object}} [services.agents] - `ctx.agents`:
  *   the turn of a denial. Without it a denial in a cancelled turn counts for the next one.
  * @param {(code: string) => void} [services.count] - receives each diagnostic code.
@@ -115,7 +118,9 @@ function createReport(ctx, count) {
  */
 export function registerHooks(ctx, services) {
   const { config, count } = services
-  if (typeof services.governedBy !== 'function') throw new TypeError('registerHooks needs governedBy')
+  for (const name of ['governedBy', 'rootIdOf']) {
+    if (typeof services[name] !== 'function') throw new TypeError(`registerHooks needs ${name}`)
+  }
   const report = createReport(ctx, count)
   const disposers = []
   if (config['policy.enforceProjectRules']) {
