@@ -2,10 +2,11 @@
  * Working-directory mapping and project instructions (C3;
  * instructions-and-settings.md sections 1 to 4).
  *
- * Three parts: `mapCwd` decides the local working directory once, at import;
+ * Four parts: `mapCwd` decides the local working directory once, at import;
  * `createGate` is the common reading gate of section 1 on top of the read seam;
  * `loadSections` collects the instruction files that DSH does not render itself
- * and their `@` imports. Every path and every byte read here is untrusted.
+ * and their `@` imports; `loadPack` joins them with the settings rules, agents
+ * and skills. Every path and every byte read here is untrusted.
  *
  * The module imports no `node:fs`: stat and realpath go through the seam's
  * `candidate` handle and reads through its rooted `open` (INV-2). It never
@@ -15,16 +16,20 @@
 import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
+import { cleanLine, loadAgents, loadSkills, parseFrontmatter } from './agents-skills.js'
 import { registerCodes } from './codes.js'
 import { isCredentialName, isUserClaudeAllowed } from './paths.js'
 import { err, isErr, ok } from './result.js'
+import { loadSettings } from './settings.js'
 import { utf8ByteLength } from './text.js'
 
 registerCodes('instructions', {
   'cwd-unmapped': 'error',
   'cwd-missing': 'error',
   'cwd-not-allowed': 'error',
+  'pack-limit': 'error',
   'binary': 'warning',
+  'commands-not-supported': 'warning',
   'dsh-budget-dropped': 'warning',
   'import-credential': 'warning',
   'import-cycle': 'warning',
@@ -394,7 +399,7 @@ export async function createGate({ config, projectRoot, floor }, seam) {
       const bytes = await readBounded(fd, stat.size, cap, seam)
       if (isErr(bytes)) return bytes
       const text = decodeText(bytes.value)
-      return text === null ? err('binary', 'not a text file') : ok({ text, warnings })
+      return text === null ? err('binary', 'not a text file') : ok({ text, real, warnings })
     } finally {
       await seam.close(fd)
     }
@@ -624,6 +629,18 @@ export function dshRenderedFiles(files, maxBytes) {
 const SECTION_ORDER = ['user-claude-md', 'ancestor', 'claude-md', 'import', 'rule']
 const omissionText = (count) => `[${count} instruction section(s) omitted: the instruction size budget was reached]`
 
+const MAX_RULE_PATHS_CHARS = 300
+
+/**
+ * The text of a rule file. The condition of a `paths:` header becomes a line for
+ * the model, because nothing here enforces it; without one the text is unchanged.
+ */
+function ruleText(text) {
+  const header = parseFrontmatter(text, ['paths'])
+  const paths = cleanLine([header?.data.paths ?? ''].flat().join(', '), MAX_RULE_PATHS_CHARS)
+  return paths === '' ? text : `applies to: ${paths}\n\n${header.body}`
+}
+
 /** Order, de-duplicate by content and cut the sections to the pack budget. */
 function assembleSections(collected, budget, count) {
   const seen = new Set()
@@ -720,7 +737,7 @@ export async function loadSections({ cwdLocal, projectRoot, floor, config }, sea
     reached.add(real.value)
     const text = await readCounted(real.value, scope)
     if (text === null) return
-    deliver(kind, origin, real.value, text)
+    deliver(kind, origin, real.value, kind === 'rule' ? ruleText(text) : text)
     importers.push({ real: real.value, text, scope: importScope(real.value) })
   }
 
@@ -849,4 +866,99 @@ export async function loadSections({ cwdLocal, projectRoot, floor, config }, sea
     skippedDsh,
     warnings: [...counts].map(([code, total]) => ({ code, count: total })),
   })
+}
+
+// ---------------------------------------------------------------------------
+// The instruction pack (sections 2 and 5 to 6)
+// ---------------------------------------------------------------------------
+
+/**
+ * Open the project of a Session's header cwd. The directory was chosen at
+ * import and may lie outside the configured roots, but the places that are never
+ * a working directory are refused again, because a header can be forged.
+ *
+ * @param {{cwdLocal: string, config: Record<string, unknown>, home?: string}} input
+ * @param {object} seam - the read seam.
+ * @returns {Promise<{ok: true, value: {cwdLocal: string, projectRoot: string, floor: string, gate: object}}
+ *   | {ok: false, code: string, message: string}>}
+ */
+export async function openProject({ cwdLocal, config, home = homedir() }, seam) {
+  const places = await refusedPlaces({ home, userDir: config['instructions.userClaudeDir'], storeRoot: config['store.dir'] }, seam)
+  const path = normalizePosix(cwdLocal)
+  const checked = await checkCandidate({ how: 'user', path }, { places, roots: [], lexicalRoots: [] }, seam)
+  if (checked.code !== undefined) return cwdFailure([{ code: checked.code, path }])
+  const located = await locateProject(checked.real, allowedCwdRoots(config['roots.allowedCwd'], config['instructions.fallbackCwd']), seam)
+  if (isErr(located)) return located
+  const gate = await createGate({ config, ...located.value }, seam)
+  return ok({ cwdLocal: checked.real, ...located.value, gate })
+}
+
+/**
+ * Everything a continued Session needs from its project, as plain data. No file
+ * problem fails the call; only a working directory that cannot be used does.
+ *
+ * @param {{cwdLocal: string, config: Record<string, unknown>, home?: string}} input
+ *   `cwdLocal` is the cwd of the Session header; it is never mapped again.
+ * @param {object} seam - the read seam.
+ * @returns {Promise<{ok: true, value: {
+ *   cwdLocal: string, projectRoot: string, sections: object[], skippedDsh: object[],
+ *   permissions: {deny: object[], ask: object[], allowIgnored: number},
+ *   ignored: {source: string, key: string, reason: string, count?: number}[],
+ *   agents: object[], skills: object[], warnings: {code: string, count: number}[]}}
+ *   | {ok: false, code: string, message: string}>}
+ */
+export async function loadPack({ cwdLocal, config, home }, seam) {
+  const opened = await openProject({ cwdLocal, config, home }, seam)
+  if (isErr(opened)) return opened
+  const { gate, ...project } = opened.value
+  const counts = new Map()
+  const count = (code, by = 1) => counts.set(code, (counts.get(code) ?? 0) + by)
+
+  const { value: instructions } = await loadSections({ ...project, config }, seam)
+  const { value: settings } = await loadSettings(gate)
+  for (const warning of [...instructions.warnings, ...settings.warnings]) count(warning.code, warning.count)
+  const { agents, hooksIgnored } = config['agents.catalog'] ? await loadAgents(gate, count) : { agents: [], hooksIgnored: false }
+  const skills = config['skills.expose'] === 'off' ? [] : await loadSkills(gate, count)
+  const commands = await seam.candidate.stat(join(project.projectRoot, '.claude', 'commands'))
+  if (!isErr(commands)) count('commands-not-supported')
+
+  return ok({
+    cwdLocal: project.cwdLocal,
+    projectRoot: project.projectRoot,
+    sections: instructions.sections,
+    skippedDsh: instructions.skippedDsh,
+    permissions: settings.permissions,
+    // Without a count, so that it does not add to the hooks of the settings.
+    ignored: hooksIgnored ? [...settings.ignored, { source: 'agents', key: 'hooks', reason: 'hooks-not-executed' }] : settings.ignored,
+    agents,
+    skills,
+    warnings: [...counts].map(([code, total]) => ({ code, count: total })),
+  })
+}
+
+/**
+ * Load the pack of every member of a tree: once for each real directory, each
+ * from its own project. A directory that fails does not stop the others.
+ *
+ * @param {string[]} cwds - header cwds; members may share one.
+ * @param {Record<string, unknown>} config
+ * @param {object} seam
+ * @param {{signal?: AbortSignal, home?: string}} [options]
+ * @returns {Promise<{ok: true, value: Map<string, object>} | {ok: false, code: string, message: string}>}
+ *   the result of `loadPack` for each given cwd; members of one directory share it.
+ */
+export async function loadPackMany(cwds, config, seam, { signal, home } = {}) {
+  const byReal = new Map()
+  const results = new Map()
+  for (const cwd of cwds) {
+    if (signal?.aborted) return err('aborted', 'loading was cancelled')
+    const real = await realOrSelf(cwd, seam)
+    if (!byReal.has(real)) {
+      byReal.set(real, byReal.size < config['links.maxNodes']
+        ? await loadPack({ cwdLocal: cwd, config, home }, seam)
+        : err('pack-limit', 'too many different working directories in one tree'))
+    }
+    results.set(cwd, byReal.get(real))
+  }
+  return ok(results)
 }

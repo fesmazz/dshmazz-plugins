@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createGate } from '../src/instructions.js'
+import { createGate, loadPack } from '../src/instructions.js'
 import { loadSettings } from '../src/settings.js'
 import { makeProject } from './helpers/project.js'
 
@@ -14,7 +14,7 @@ const DROPPED = [
 ]
 
 /** A settings file whose every dropped part holds `sentinel-`. */
-export function sentinelSettings() {
+function sentinelSettings() {
   const dropped = Object.fromEntries(DROPPED.map((key) => [key, { [`sentinel-name-${key}`]: [`sentinel-value-${key}`] }]))
   return JSON.stringify({
     ...dropped,
@@ -22,7 +22,7 @@ export function sentinelSettings() {
   })
 }
 
-test('no name or value of a dropped key is in the settings result', async (t) => {
+test('no name or value of a dropped key is in the settings result or the pack', async (t) => {
   const settings = sentinelSettings()
   const tree = makeProject(t, {
     files: { 'owner/.claude/settings.json': settings, 'work/app/.claude/settings.json': settings, 'work/app/.claude/settings.local.json': settings },
@@ -32,6 +32,9 @@ test('no name or value of a dropped key is in the settings result', async (t) =>
   assert.equal(value.permissions.deny.length, 3)
   assert.ok(!JSON.stringify(value).includes('sentinel'))
   assert.deepEqual(JSON.parse(JSON.stringify(value)), value)
+  const pack = await loadPack({ cwdLocal: tree.project, config: tree.config, home: tree.home }, tree.seam)
+  assert.equal(pack.value.permissions.deny.length, 3)
+  assert.ok(!JSON.stringify(pack).includes('sentinel'))
 })
 
 test('a refused rule is counted without its text', async (t) => {
