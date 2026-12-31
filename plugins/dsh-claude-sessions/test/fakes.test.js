@@ -350,10 +350,11 @@ test('agent exposes session events, a settable marker and steer', () => {
 
   agent.steer({ id: 'm', role: 'user', content: [], source: { kind: 'system-prompt' } })
   agent.ctx.tools.restrict({ allow: ['Read'] })
-  agent.ctx.skills.register('skill', () => {})
+  agent.ctx.skills.register({ name: 'skill', description: 'd', content: 'c', source: 'x' })
+  assert.throws(() => agent.ctx.skills.register('skill', () => {}))
   assert.equal(agent.steerLog.length, 1)
   assert.equal(agent.restrictions.length, 1)
-  assert.equal(agent.skills.length, 1)
+  assert.deepEqual(agent.skills.map(({ name }) => name), ['skill'])
 })
 
 test('session lookup walks the parentSession chain and stops at a cycle', () => {

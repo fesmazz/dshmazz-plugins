@@ -375,14 +375,14 @@ Test file names that carry a threat-model acceptance criterion are fixed by the 
 | 4 | Peer, summary and unclassified text can never be a user-source message (AC-08 seed side) | `seed-hostile.test.js`, `seed.test.js` (G24) | Passing |
 | 5 | Import is idempotent and never overwrites; duplicate ids are impossible; ids are valid (AC-28, AC-30) | `import-idempotent.test.js`, `import-failure.test.js`, `session-id.test.js` | Passing |
 | 6 | Failures at each step give the typed codes; no write before validation (AC-30) | `import-failure.test.js` | Passing |
-| 7 | Rules and instruction delta reach every request and survive resume; no output without marker; pack root equals the header cwd | `delivery.test.js`; live check | Pending; Verify: SI-V13, SI-V14, SI-V15 |
+| 7 | Rules and instruction delta reach every request and survive resume; no output without marker; pack root equals the header cwd | `delivery.test.js`; live check | Passing; Verify: SI-V13, SI-V14, SI-V15 |
 | 8 | Title is pinned and at most 80 bytes | `seed-title-pin.test.js` (rules: the title test of `text.js`) | Passing |
 | 9 | Peak memory at the caps stays under 512 MiB | `node test/scale.js` | Pending; Verify: SI-V11 |
 | 10 | A custom `source.kind` is accepted on reopen | live check: write, restart DSH, open | Verify: SI-V2 |
 | 11 | `stat` is store-wide and the id guard works | `import-idempotent.test.js` (fake `stat` across directories); live check | Passing; Verify: SI-V6, SI-V8, SI-V10 |
 | 12 | Token estimate within 25% of the provider's count | live check | Verify: SI-V12 |
 | 13 | No-assistant first step and trailing notices are accepted by the loop | live check | Verify: SI-V3 |
-| 14 | Only the previewed skills (name, source and path) are exposed, per agent, only in Sessions with the marker (AC-21, seed and delivery side) | `seed-notice.test.js`, `delivery.test.js` | Pending; Verify: `agent.ctx.skills.register` from plain JS (instructions-and-settings 6) |
+| 14 | Only the previewed skills (name, source and path) are exposed, per agent, only in Sessions with the marker (AC-21, seed and delivery side) | `seed-notice.test.js`, `delivery.test.js` | Passing; Verify: `agent.ctx.skills.register` from plain JS (instructions-and-settings 6) |
 | 15 | The continuation ledger is the only file the plugin writes, it lives outside the Claude store, the user Claude folder and every repository, mode 600, atomic, bounded, closed schema (AC-44) | `ledger-file.test.js`, `ledger-path.test.js` | Passing; Verify: SI-V16 |
 | 16 | The ledger is only a hint verified against the Session marker and never redirects an import (AC-45) | `ledger-hint.test.js` | Passing (ledger side; the import side follows with its package) |
 | 17 | The ledger holds no transcript content and is rebuilt from the markers (AC-46) | `ledger-rebuild.test.js` | Passing |
@@ -391,8 +391,8 @@ Test file names that carry a threat-model acceptance criterion are fixed by the 
 | 20 | The charge, lock and abort listener are held until `close` returns and released on every path; concurrent imports of one id are refused (AC-31) | `import-lock.test.js` | Pending |
 | 21 | The seed uses only allowlisted event types and the standard header fields (AC-11) | `seed.test.js`, `no-new-events.test.js` | Passing |
 | 22 | The `prepare` canary at `apply` detects event-shape drift; a header-version failure at `create` maps to `unsupported-dsh` | `import-failure.test.js` (fake `prepare` and `create` failing) | Passing (import side; the `apply` canary follows with WP-40); Verify: SI-V1 (a plain-JS plugin cannot read DSH's format-version constant, so the canary plus the declared DSH range is the probe; whether it detects a header-only version change is unconfirmed) |
-| 23 | The continuation context and the guide are never interpolated; project text with `{{...}}` reaches the prompt verbatim (AC-47) | `delivery-interpolation.test.js` | Pending |
-| 24 | The `agent/created` listener never fails agent creation and never delays an unmarked Session beyond its cap (AC-51) | `listener-failsafe.test.js` | Pending |
+| 23 | The continuation context and the guide are never interpolated; project text with `{{...}}` reaches the prompt verbatim (AC-47) | `delivery-interpolation.test.js` | Passing (continuation context; the guide follows with WP-44) |
+| 24 | The `agent/created` listener never fails agent creation and never delays an unmarked Session beyond its cap (AC-51) | `listener-failsafe.test.js` | Passing |
 | 25 | Imported human prompts are recall-form plugin messages, never `source.kind:'user'` (AC-54) | `seed-recall.test.js` | Passing; Verify: SI-V17 |
 | 26 | An unreadable or degraded marker fails closed: gates and rules keep protecting the Session, a persistent warning is shown (AC-55) | `marker-failclosed.test.js` | Pending; Verify: SI-V14 |
 | 27 | The gate holds the lock, the scan charge and the tree reservation, so an approval answered while the file changed gives `stale-preview` and an earlier allowing listener removes no approval (the approval clause itself is owned by ui.md) | `import-lock.test.js` | Pending; Verify: SI-V18 |
