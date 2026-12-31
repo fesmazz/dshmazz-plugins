@@ -289,6 +289,9 @@ export function noticeTextOf(events) {
 export const MAX_REBUILD_HEADERS = 20000
 /** Continuations shown per transcript, the newest first. */
 export const MAX_SHOWN = 10
+/** Entries checked per transcript to find those: false ones are skipped, and
+ * without a bound a forged file could make one look read every Session. */
+export const MAX_CHECKED = 100
 /** The longest delay a timer takes. */
 const MAX_TIMER_MS = 2 ** 31 - 1
 
@@ -356,8 +359,15 @@ export function createLedger({ config, env, files, now, deadline = (ms) => Abort
   const place = ledgerPathFor(config, env)
   /** Set once the path is refused: the ledger then stays off for this run. */
   let refused = isErr(place) ? place : undefined
-  /** Sessions seen to be missing; the next write leaves them out. */
-  const gone = new Set()
+  /** Sessions whose entry was seen to be false (no such Session, or another
+   * transcript); the next write leaves the entry out. */
+  const disproved = new Set()
+  /** The number of the last record of each Session: a look that began before it
+   * has judged an older state. */
+  const recordedAs = new Map()
+  let records = 0
+  /** The same for the last rebuild, which judged every Session anew. */
+  let rebuiltAs = 0
   /** Entries recorded while a rebuild scans, which it may not have seen. */
   let recent
   let queue = Promise.resolve()
@@ -378,35 +388,40 @@ export function createLedger({ config, env, files, now, deadline = (ms) => Abort
     return turn
   }
 
-  /** Read the file and say in what state it is; `isBad` files may be set aside. */
+  /** Read the file and say in what state it is; `isBad` files may be set aside.
+   * An `unreadable` file may be healthy: it is left alone. */
   async function load() {
     const empty = { entries: [], discarded: 0, warnings: [], isBad: false }
     const read = await onFile((access) => files.readLedger(place.value, access))
     if (isErr(read)) {
       if (refused !== undefined) return { ...empty, state: 'off', warnings: [read.code] }
+      if (read.code === 'io-error') return { ...empty, state: 'unreadable', warnings: [read.code] }
       const warnings = read.code === 'ledger-untrusted' ? [read.code, 'ledger-corrupt'] : ['ledger-corrupt']
-      return { ...empty, state: 'corrupt', warnings, isBad: read.code !== 'io-error', isUnreadable: read.code === 'io-error' }
+      return { ...empty, state: 'corrupt', warnings, isBad: true }
     }
     if (read.value === null) return { ...empty, state: 'missing' }
-    const { entries, discarded, corrupt } = parseLedger(read.value, { maxEntries })
+    const { entries, discarded, corrupt } = parseLedger(read.value, { maxEntries, nowMs: now() })
     if (corrupt) return { ...empty, state: 'corrupt', warnings: ['ledger-corrupt'], isBad: true }
     return { ...empty, state: 'ok', entries, discarded, warnings: discarded > 0 ? ['ledger-discarded'] : [] }
   }
 
-  /** Replace the file with `change(current entries)`. Runs inside the queue. */
+  /** Replace the file with `change(current entries that were not disproved)`. Runs
+   * inside the queue. */
   async function rewrite(change) {
     const current = await load()
     if (refused !== undefined) return refused
-    // A read that failed for another reason says nothing about the content.
-    if (current.isUnreadable) return err('ledger-write-failed', 'the ledger could not be read')
+    if (current.state === 'unreadable') return err('ledger-write-failed', 'the ledger could not be read')
     if (current.isBad && isErr(await onFile((access) => files.setAside(place.value, access)))) {
       return refused ?? err('ledger-write-failed', 'the damaged ledger could not be set aside')
     }
-    const { text, entries, dropped } = serializeLedger(change(current.entries), { maxEntries, maxBytes, nowMs: now() })
-    if (isErr(await onFile((access) => files.writeLedgerAtomic(place.value, text, access)))) {
+    const nowMs = now()
+    const isLeftOut = new Set(disproved)
+    const next = change(current.entries.filter(({ session }) => !isLeftOut.has(session)))
+    const { text, entries, dropped } = serializeLedger(next, { maxEntries, maxBytes, nowMs })
+    if (isErr(await onFile((access) => files.writeLedgerAtomic(place.value, text, { ...access, nowMs })))) {
       return refused ?? err('ledger-write-failed', 'the ledger could not be written')
     }
-    gone.clear()
+    for (const session of isLeftOut) disproved.delete(session)
     return ok({ entries, dropped, discarded: current.discarded, warnings: current.warnings })
   }
 
@@ -431,15 +446,20 @@ export function createLedger({ config, env, files, now, deadline = (ms) => Abort
     const clean = cleanEntry(entry)
     if (clean === undefined) return err('ledger-write-failed', 'the ledger entry is not valid')
     recent?.push(clean)
+    recordedAs.set(clean.session, ++records)
+    disproved.delete(clean.session)
     try {
-      const written = await enqueue(() => rewrite((entries) => [...entries.filter(({ session }) => !gone.has(session)), clean]))
+      const written = await enqueue(() => rewrite((entries) => [...entries, clean]))
       return isErr(written) ? written : ok({ recorded: true, ...written.value })
     } catch {
       return failed()
     }
   }
 
-  /** The entries that the stored Sessions prove. A Session is read one at a time. */
+  /**
+   * The entries that the stored Sessions prove. A Session is read one at a time.
+   * `unscanned` holds the Sessions that a bound left out.
+   */
   async function scanSessions(persistence, signal) {
     const all = await until(persistence.list({ signal }), signal)
     const candidates = all.map(({ header }) => header)
@@ -448,19 +468,17 @@ export function createLedger({ config, env, files, now, deadline = (ms) => Abort
       .sort((a, b) => b.createdAt - a.createdAt)
     const found = []
     let skipped = 0
-    let isTruncated = candidates.length > MAX_REBUILD_HEADERS
+    let scanned = 0
     for (const header of candidates.slice(0, MAX_REBUILD_HEADERS)) {
       const marker = await until(storedMarker(persistence, header.id, signal), signal).catch(() => undefined)
-      if (signal.aborted) {
-        isTruncated = true
-        break
-      }
+      if (signal.aborted) break
+      scanned++
       const entry = marker !== undefined && isOwnMarker(marker, header) ? cleanEntry(ledgerEntryOf(marker, header.id)) : undefined
       if (entry === undefined) skipped++
       else found.push({ entry, parent: header.parentSession })
     }
     const entries = withoutForks(found).map(({ entry }) => entry)
-    return { entries, skipped: skipped + found.length - entries.length, isTruncated }
+    return { entries, skipped: skipped + found.length - entries.length, unscanned: new Set(candidates.slice(scanned).map(({ id }) => id)) }
   }
 
   /**
@@ -469,9 +487,9 @@ export function createLedger({ config, env, files, now, deadline = (ms) => Abort
    * @param {{persistence: object}} services - DSH's `sessionPersistence`.
    * @param {{signal?: AbortSignal}} [options] - an abort writes nothing.
    * @returns {Promise<object>} Result of `{ entries, skipped, dropped, discarded,
-   *   truncated, warnings }`; `truncated` when a bound cut the scan and the ledger
-   *   holds the newest Sessions only; or `busy`, `aborted`, `ledger-path-refused`
-   *   or `ledger-write-failed`.
+   *   truncated, warnings }`; `truncated` when a bound cut the scan: the
+   *   entries that the ledger had for the Sessions not reached then stay; or
+   *   `busy`, `aborted`, `ledger-path-refused` or `ledger-write-failed`.
    */
   async function rebuildLedger({ persistence }, { signal } = {}) {
     if (refused !== undefined) return refused
@@ -482,8 +500,12 @@ export function createLedger({ config, env, files, now, deadline = (ms) => Abort
       const limit = deadline(Math.min(config['ledger.rebuildTimeMs'], MAX_TIMER_MS))
       const scan = await scanSessions(persistence, signal === undefined ? limit : AbortSignal.any([signal, limit]))
       if (signal?.aborted) return err('aborted', 'the rebuild was cancelled')
-      const written = await enqueue(() => rewrite(() => [...scan.entries, ...recent]))
-      return isErr(written) ? written : ok({ ...written.value, skipped: scan.skipped, truncated: scan.isTruncated })
+      const written = await enqueue(() => rewrite((entries) => [
+        ...entries.filter(({ session }) => scan.unscanned.has(session)), ...scan.entries, ...recent,
+      ]))
+      if (isErr(written)) return written
+      rebuiltAs = ++records
+      return ok({ ...written.value, skipped: scan.skipped, truncated: scan.unscanned.size > 0 })
     } catch {
       return signal?.aborted ? err('aborted', 'the rebuild was cancelled') : failed()
     } finally {
@@ -491,21 +513,32 @@ export function createLedger({ config, env, files, now, deadline = (ms) => Abort
     }
   }
 
-  /** Check the entries of one transcript; the values shown come from the marker when there is one. */
-  async function verified(entries, persistence, signal) {
+  /**
+   * The true rows among the entries of one transcript, given newest first. The
+   * values shown come from the marker when there is one. A false entry takes no
+   * place and is left out of the next write, unless it was recorded again after
+   * record number `since`, or by a rebuild.
+   */
+  async function verified(entries, persistence, since, signal) {
     const rows = []
     let mismatched = 0
-    for (const entry of entries) {
+    for (const entry of entries.slice(0, MAX_CHECKED)) {
+      if (rows.length === MAX_SHOWN) break
       let marker
       const state = await verifyEntry(entry, {
         stat: (session) => until(persistence.stat(session, { signal }), signal),
         readMarker: async (session) => (marker = await until(storedMarker(persistence, session, signal), signal)),
+        isOwn: (own, { header }) => isOwnMarker(own, header),
       })
-      if (state === 'gone' && gone.size < maxEntries) gone.add(entry.session)
       if (state === 'mismatch') mismatched++
       if (state === 'ok' || state === 'unverified') {
-        const { session, importedAtMs, role } = marker === undefined ? entry : ledgerEntryOf(marker, entry.session)
+        // Without a marker the date is a claim of the file, and no import is in the future.
+        const { session, importedAtMs, role } = marker === undefined
+          ? { ...entry, importedAtMs: Math.min(entry.importedAtMs, now()) }
+          : ledgerEntryOf(marker, entry.session)
         rows.push({ session, importedAtMs, role, state })
+      } else if (Math.max(recordedAs.get(entry.session) ?? 0, rebuiltAs) <= since && disproved.size < maxEntries) {
+        disproved.add(entry.session)
       }
     }
     return { rows, mismatched }
@@ -518,19 +551,20 @@ export function createLedger({ config, env, files, now, deadline = (ms) => Abort
    * @param {{persistence: object}} services
    * @param {string[]} transcripts - the ids of one page.
    * @param {{signal?: AbortSignal}} [options]
-   * @returns {Promise<{state: 'ok'|'missing'|'corrupt'|'off', discarded: number,
-   *   mismatched: number, warnings: string[], continued: Record<string,
+   * @returns {Promise<{state: 'ok'|'missing'|'corrupt'|'unreadable'|'off',
+   *   discarded: number, mismatched: number, warnings: string[], continued: Record<string,
    *   {session: string, importedAtMs: number, role: string, state: 'ok'|'unverified'}[]>}>}
    */
   async function continuedIn({ persistence }, transcripts, { signal } = {}) {
     const off = { state: 'off', discarded: 0, mismatched: 0, warnings: refused === undefined ? [] : [refused.code], continued: {} }
     if (isOff()) return off
+    const since = records
     const { state, entries, discarded, warnings } = await load()
     const continued = {}
     let mismatched = 0
     for (const transcript of new Set(transcripts)) {
-      const own = entries.filter((entry) => entry.transcript === transcript).slice(-MAX_SHOWN).reverse()
-      const checked = await verified(own, persistence, signal)
+      const own = entries.filter((entry) => entry.transcript === transcript).reverse()
+      const checked = await verified(own, persistence, since, signal)
       mismatched += checked.mismatched
       if (checked.rows.length > 0) continued[transcript] = checked.rows
     }

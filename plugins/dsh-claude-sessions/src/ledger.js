@@ -131,15 +131,19 @@ export function ledgerEntryOf(marker, sessionId) {
   return { transcript, session: sessionId, importedAtMs, role, root, counts: { entries, dropped, bytes }, rules }
 }
 
-/** Oldest first; the Session id makes the order total. */
-function byAge(a, b) {
-  return a.importedAtMs - b.importedAtMs || (a.session < b.session ? -1 : 1)
+/**
+ * Oldest first; the Session id makes the order total. A date in the future is
+ * false, so it counts as the oldest: such an entry never pushes out a new one.
+ */
+function byAge(nowMs) {
+  const isFalse = ({ importedAtMs }) => importedAtMs > nowMs
+  return (a, b) => isFalse(b) - isFalse(a) || a.importedAtMs - b.importedAtMs || (a.session < b.session ? -1 : 1)
 }
 
 /** One entry per Session, the last one wins, oldest first, at most `maxEntries`. */
-function arrange(entries, maxEntries) {
+function arrange(entries, maxEntries, nowMs) {
   const bySession = new Map(entries.map((entry) => [entry.session, entry]))
-  const sorted = [...bySession.values()].sort(byAge)
+  const sorted = [...bySession.values()].sort(byAge(nowMs))
   return sorted.slice(Math.max(0, sorted.length - maxEntries))
 }
 
@@ -150,12 +154,13 @@ const FILE_KEYS = ['v', 'updatedAtMs', 'entries']
 /**
  * Read the text of a ledger file.
  * @param {string} text - untrusted.
- * @param {{maxEntries?: number}} [options]
+ * @param {{maxEntries?: number, nowMs?: number}} [options] - `nowMs` tells which
+ *   dates lie in the future.
  * @returns {{entries: LedgerEntry[], discarded: number, corrupt: boolean}}
  *   `corrupt` when the text is no ledger at all; `discarded` counts the entries
  *   that were invalid, repeated or over the cap.
  */
-export function parseLedger(text, { maxEntries = DEFAULT_MAX_ENTRIES } = {}) {
+export function parseLedger(text, { maxEntries = DEFAULT_MAX_ENTRIES, nowMs = Infinity } = {}) {
   let raw
   try {
     raw = JSON.parse(text)
@@ -165,7 +170,7 @@ export function parseLedger(text, { maxEntries = DEFAULT_MAX_ENTRIES } = {}) {
   if (!hasExactly(raw, FILE_KEYS) || raw.v !== 1 || !isCount(raw.updatedAtMs) || !Array.isArray(raw.entries)) {
     return { entries: [], discarded: 0, corrupt: true }
   }
-  const entries = arrange(raw.entries.map(cleanEntry).filter(Boolean), maxEntries)
+  const entries = arrange(raw.entries.map(cleanEntry).filter(Boolean), maxEntries, nowMs)
   return { entries, discarded: raw.entries.length - entries.length, corrupt: false }
 }
 
@@ -177,7 +182,7 @@ export function parseLedger(text, { maxEntries = DEFAULT_MAX_ENTRIES } = {}) {
  * @returns {{text: string, entries: number, dropped: number}}
  */
 export function serializeLedger(entries, { maxEntries = DEFAULT_MAX_ENTRIES, maxBytes = DEFAULT_MAX_BYTES, nowMs }) {
-  const kept = arrange(entries, maxEntries).map((entry) => JSON.stringify(entry))
+  const kept = arrange(entries, maxEntries, nowMs).map((entry) => JSON.stringify(entry))
   const head = `{"v":1,"updatedAtMs":${nowMs},"entries":[`
   const tail = ']}\n'
   // Entries are ASCII by schema, so characters are bytes; one more for each comma.
@@ -194,17 +199,20 @@ export function serializeLedger(entries, { maxEntries = DEFAULT_MAX_ENTRIES, max
  * Check one entry against its Session.
  * @param {LedgerEntry} entry
  * @param {{stat: (session: string) => Promise<unknown>,
- *   readMarker: (session: string) => Promise<object|undefined>}} session - `stat`
- *   answers undefined when there is no such Session.
+ *   readMarker: (session: string) => Promise<object|undefined>,
+ *   isOwn?: (marker: object, stat: unknown) => boolean}} session - `stat` answers
+ *   undefined when there is no such Session; `isOwn` is false for a marker that the
+ *   Session only copied.
  * @returns {Promise<'ok'|'gone'|'mismatch'|'unverified'>} a Session that cannot
  *   be asked is `unverified`, never `gone`.
  */
-export async function verifyEntry(entry, { stat, readMarker }) {
+export async function verifyEntry(entry, { stat, readMarker, isOwn = () => true }) {
   try {
-    if (await stat(entry.session) === undefined) return 'gone'
+    const found = await stat(entry.session)
+    if (found === undefined) return 'gone'
     const marker = await readMarker(entry.session)
     if (marker === undefined) return 'unverified'
-    return marker.transcript === entry.transcript ? 'ok' : 'mismatch'
+    return marker.transcript === entry.transcript && isOwn(marker, found) ? 'ok' : 'mismatch'
   } catch {
     return 'unverified'
   }

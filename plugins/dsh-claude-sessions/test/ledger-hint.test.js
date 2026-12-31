@@ -1,11 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
-import { MAX_SHOWN, markerLine, sessionIdFor } from '../src/continuation.js'
+import { MAX_CHECKED, MAX_SHOWN, markerLine, sessionIdFor } from '../src/continuation.js'
 import { verifyEntry } from '../src/ledger.js'
 import { uuidOf } from './fixtures/make-links.js'
 import { modelOf, prompt, seedOf } from './helpers/seed.js'
-import { NOW, entryFor, makeHome, markerFor, openLedger, persistenceOf, readFile } from './helpers/ledger.js'
+import { CLOCK, NOW, entryFor, makeHome, markerFor, openLedger, persistenceOf, readFile } from './helpers/ledger.js'
 
 // AC-45, T-52: the ledger is a hint. What it claims is shown only after the
 // Session confirmed it, and nothing that imports or decides reads it.
@@ -117,4 +117,75 @@ test('recording is all an import can do, and its answer holds nothing from the f
   assert.deepEqual(result, { ok: true, value: { recorded: true, entries: 2, dropped: 0, discarded: 0, warnings: [] } })
   assert.ok(Object.isFrozen(ledger))
   assert.deepEqual(Object.keys(ledger).sort(), ['continuedIn', 'rebuildLedger', 'recordContinuation'])
+})
+
+test('mismatches take no place of a true row, and the next write drops them', async (t) => {
+  const forged = Array.from({ length: MAX_SHOWN + 5 }, (_, i) => ({ ...entryFor(1), session: entryFor(20 + i).session, importedAtMs: NOW + 100 + i }))
+  const { at, ledger } = await ledgerWith(t, [entryFor(1), ...forged])
+  const persistence = await persistenceOf([sessionFor(1), ...forged.map((_, i) => sessionFor(20 + i))])
+  const view = await ledger.continuedIn({ persistence }, [uuidOf(1)])
+  assert.deepEqual(view.continued[uuidOf(1)].map(({ session, state }) => [session, state]), [[entryFor(1).session, 'ok']])
+  assert.equal(view.mismatched, forged.length)
+  assert.equal(readFile(at).entries.length, forged.length + 1, 'the view wrote to the file')
+  await ledger.recordContinuation(entryFor(2))
+  assert.deepEqual(readFile(at).entries, [entryFor(1), entryFor(2)])
+})
+
+test('one look checks a bounded number of false entries', async (t) => {
+  const forged = Array.from({ length: MAX_CHECKED + 5 }, (_, i) => ({ ...entryFor(1), session: `forged-${i}`, importedAtMs: NOW + 100 + i }))
+  const { ledger } = await ledgerWith(t, [])
+  await ledger.recordContinuation(entryFor(1))
+  for (const entry of forged) await ledger.recordContinuation(entry)
+  const persistence = await persistenceOf(forged.map(({ session }) => ({ ...sessionFor(2), header: { ...sessionFor(2).header, id: session } })))
+  assert.equal((await ledger.continuedIn({ persistence }, [uuidOf(1)])).mismatched, MAX_CHECKED)
+  assert.equal(persistence.reads.length, MAX_CHECKED)
+})
+
+test('a fork with a copied marker is a mismatch', async (t) => {
+  const { ledger } = await ledgerWith(t, [entryFor(1), { ...entryFor(1), session: 'fork-of-root' }])
+  const root = sessionFor(1)
+  const fork = { header: { ...root.header, id: 'fork-of-root', origin: 'subagent', parentSession: root.header.id }, events: root.events }
+  const { continued, mismatched } = await ledger.continuedIn({ persistence: await persistenceOf([root, fork]) }, [uuidOf(1)])
+  assert.deepEqual(continued[uuidOf(1)].map(({ session }) => session), [entryFor(1).session])
+  assert.equal(mismatched, 1)
+})
+
+test('an unverified row never shows a date in the future', async (t) => {
+  const { ledger } = await ledgerWith(t, [{ ...entryFor(1), importedAtMs: 8e15 }])
+  const { continued } = await ledger.continuedIn({ persistence: await persistenceOf([{ header: { id: entryFor(1).session }, events: [] }]) }, [uuidOf(1)])
+  assert.equal(continued[uuidOf(1)][0].importedAtMs, CLOCK)
+})
+
+test('an entry recorded again while a look calls it gone is kept', async (t) => {
+  for (const order of ['record, answer', 'answer, record']) {
+    const { at, ledger } = await ledgerWith(t, [entryFor(1)])
+    let answer
+    let isAsked
+    const asked = new Promise((resolve) => { isAsked = resolve })
+    const persistence = { stat: () => { isAsked(); return new Promise((resolve) => { answer = resolve }) } }
+    const look = ledger.continuedIn({ persistence }, [uuidOf(1)])
+    await asked
+    if (order === 'answer, record') { answer(undefined); await look }
+    assert.ok((await ledger.recordContinuation(entryFor(1))).ok)
+    if (order === 'record, answer') { answer(undefined); await look }
+    await ledger.recordContinuation(entryFor(2))
+    assert.deepEqual(readFile(at).entries, [entryFor(1), entryFor(2)], order)
+  }
+})
+
+test('a look that began before a rebuild drops nothing the rebuild proved', async (t) => {
+  const { at, ledger } = await ledgerWith(t, [{ ...entryFor(2), session: entryFor(1).session }])
+  const persistence = await persistenceOf([sessionFor(1)])
+  let answer
+  let isAsked
+  const asked = new Promise((resolve) => { isAsked = resolve })
+  const slow = { ...persistence, stat: async (id) => { isAsked(); await new Promise((resolve) => { answer = resolve }); return persistence.stat(id) } }
+  const look = ledger.continuedIn({ persistence: slow }, [uuidOf(2)])
+  await asked
+  assert.ok((await ledger.rebuildLedger({ persistence })).ok)
+  const rebuilt = readFile(at).entries
+  answer()
+  assert.equal((await look).mismatched, 1)
+  await ledger.recordContinuation(entryFor(3))
+  assert.deepEqual(readFile(at).entries, [...rebuilt, entryFor(3)])
 })

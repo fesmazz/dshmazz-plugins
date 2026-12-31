@@ -111,7 +111,8 @@ test('a place that cannot be checked is refused', async (t) => {
   const at = makeHome(t)
   const denied = () => Promise.reject(Object.assign(new Error('no'), { code: 'EACCES' }))
   const spy = spyFs({ lstat: (real, path) => (path.endsWith('.git') ? denied() : real(path)) })
-  assert.equal((await writeLedgerAtomic(at.file, 'x', { regions: at.regions, fs: spy.fs })).code, 'ledger-path-refused')
+  assert.equal((await writeLedgerAtomic(at.file, 'x', { regions: at.regions, fs: spy.fs })).code, 'io-error')
+  assert.deepEqual(spy.named('mkdir', 'open'), [])
   for (const options of [undefined, {}, { regions: [] }]) assert.equal((await writeLedgerAtomic(at.file, 'x', options)).code, 'ledger-path-refused')
   for (const path of [undefined, 'ledger.json', join(at.dir, 'other.json'), `${at.dir}/../claude-sessions/ledger.json`, `${at.dir}//ledger.json`]) {
     await assertRefused(at, path)
@@ -149,6 +150,20 @@ test('a repository that appears later stops the next write', async (t) => {
   const view = await ledger.continuedIn({ persistence: await persistenceOf([]) }, [])
   assert.deepEqual([view.state, view.warnings], ['off', ['ledger-path-refused']])
   assert.ok((await openLedger(at).recordContinuation(entryFor(2))).ok)
+})
+
+test('a place that cannot be checked now is refused now, not for the run', async (t) => {
+  const at = makeHome(t)
+  let isBroken = true
+  const denied = () => Promise.reject(Object.assign(new Error('no'), { code: 'EIO' }))
+  const spy = spyFs({ lstat: (real, path) => (isBroken && path.endsWith('.git') ? denied() : real(path)) })
+  const ledger = openLedger(at, { backend: spy.fs })
+  assert.equal((await ledger.recordContinuation(entryFor(1))).code, 'ledger-write-failed')
+  const view = await ledger.continuedIn({ persistence: await persistenceOf([]) }, [])
+  assert.deepEqual([view.state, view.warnings], ['unreadable', ['io-error']])
+  assert.ok(!existsSync(at.dir))
+  isBroken = false
+  assert.ok((await ledger.recordContinuation(entryFor(1))).ok)
 })
 
 test('a directory swapped for a link during the write gets no ledger', async (t) => {

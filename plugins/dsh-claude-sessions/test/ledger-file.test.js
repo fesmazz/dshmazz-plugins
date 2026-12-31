@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import {
-  chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync,
+  chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync,
 } from 'node:fs'
 import { constants } from 'node:fs'
 import { join } from 'node:path'
@@ -10,7 +10,7 @@ import { readLedger, setAside, writeLedgerAtomic } from '../src/ledger-fs.js'
 import * as ledgerFs from '../src/ledger-fs.js'
 import { hasCode } from '../src/codes.js'
 import { parseLedger, serializeLedger } from '../src/ledger.js'
-import { NOW, bendStats, entryFor, makeHome, openLedger, readFile, spyFs } from './helpers/ledger.js'
+import { CLOCK, NOW, bendStats, entryFor, makeHome, openLedger, persistenceOf, readFile, spyFs } from './helpers/ledger.js'
 
 // AC-44, T-51: the file is private, bounded and replaced as a whole; a file that
 // is not plainly ours is refused, set aside and never followed.
@@ -26,7 +26,7 @@ function withFile(t, text) {
   return at
 }
 
-const ledgerText = (...entries) => serializeLedger(entries, { nowMs: NOW }).text
+const ledgerText = (...entries) => serializeLedger(entries, { nowMs: CLOCK }).text
 
 // ---- write ----
 
@@ -44,7 +44,7 @@ test('the first record creates a private directory and file', async (t) => {
   assert.equal(modeOf(at.dir), 0o700)
   assert.equal(modeOf(at.file), 0o600)
   assert.deepEqual(readdirSync(at.dir), ['ledger.json'])
-  assert.deepEqual(readFile(at), { v: 1, updatedAtMs: NOW, entries: [entryFor(1)] })
+  assert.deepEqual(readFile(at), { v: 1, updatedAtMs: CLOCK, entries: [entryFor(1)] })
 })
 
 test('a write opens a new random temp file exclusively, syncs it and renames it', async (t) => {
@@ -91,9 +91,10 @@ test('every file call names the ledger directory or only looks', async (t) => {
   const at = withFile(t, '{torn')
   const spy = spyFs()
   assert.ok((await openLedger(at, { backend: spy.fs }).recordContinuation(entryFor(1))).ok)
-  const looks = new Set(['realpath', 'lstat', 'stat'])
+  const looks = new Set(['realpath', 'lstat', 'stat', 'readdir'])
   const acts = spy.calls.filter(({ name }) => !looks.has(name))
   assert.deepEqual([...new Set(acts.map(({ name }) => name))].sort(), ['open', 'rename'])
+  assert.ok(spy.named('readdir').every(({ args }) => args[0] === at.dir))
   for (const { args } of acts) {
     for (const path of args.filter((arg) => typeof arg === 'string')) {
       assert.match(path.slice(at.dir.length), /^\/ledger\.json(\.corrupt|\.[0-9a-f]{16}\.tmp)?$/, path)
@@ -172,6 +173,11 @@ test('a data root that a stranger can change is refused', async (t) => {
   const at = makeHome(t)
   chmodSync(at.root, 0o777)
   assert.equal((await writeLedgerAtomic(at.file, 'x', { regions: at.regions })).code, 'ledger-untrusted')
+  for (const mode of [0o770, 0o775, 0o720]) {
+    chmodSync(at.root, mode)
+    assert.equal((await writeLedgerAtomic(at.file, 'x', { regions: at.regions })).code, 'ledger-untrusted', mode.toString(8))
+  }
+  assert.ok(!existsSync(at.dir))
   chmodSync(at.root, 0o755)
   const spy = spyFs({ stat: bendStats(at.root, () => ({ uid: 12345 })) })
   assert.equal((await writeLedgerAtomic(at.file, 'x', { regions: at.regions, fs: spy.fs })).code, 'ledger-untrusted')
@@ -253,12 +259,12 @@ test('the entry cap drops the oldest', async (t) => {
 test('the byte cap holds for a write, so the next read accepts the file', () => {
   const entries = Array.from({ length: 20 }, (_, n) => entryFor(n))
   for (const maxBytes of [500, 1000, 3000, ledgerText(...entries).length + 1]) {
-    const { text, entries: kept, dropped } = serializeLedger(entries, { maxBytes, nowMs: NOW })
+    const { text, entries: kept, dropped } = serializeLedger(entries, { maxBytes, nowMs: CLOCK })
     assert.ok(text.length <= maxBytes)
     assert.equal(kept + dropped, 20)
     assert.deepEqual(parseLedger(text).entries, entries.slice(20 - kept))
   }
-  assert.equal(serializeLedger(entries, { maxBytes: ledgerText(...entries).length + 1, nowMs: NOW }).dropped, 0)
+  assert.equal(serializeLedger(entries, { maxBytes: ledgerText(...entries).length + 1, nowMs: CLOCK }).dropped, 0)
 })
 
 // ---- one writer, fail-soft ----
@@ -315,4 +321,177 @@ test('setting aside without a file, or without a directory, is no error', async 
   mkdirSync(at.dir, { mode: 0o700 })
   assert.deepEqual(await setAside(at.file, { regions: at.regions }), { ok: true, value: null })
   assert.equal(readdirSync(at.dir).length, 0)
+})
+
+// ---- a file that is replaced while it is read ----
+
+/** Another process replaces the ledger file, as `writeLedgerAtomic` does. */
+function replaceFile(at, text) {
+  writeFileSync(join(at.dir, 'next'), text, { mode: 0o600 })
+  renameSync(join(at.dir, 'next'), at.file)
+}
+
+/** A file API that replaces the ledger around its first `times` opens. */
+function replacingFs(at, text, when, times = 1) {
+  let left = times
+  return spyFs({
+    open: async (real, path, ...rest) => {
+      const isNow = path === at.file && left-- > 0
+      if (isNow && when === 'before') replaceFile(at, text)
+      const handle = await real(path, ...rest)
+      if (isNow && when === 'after') replaceFile(at, text)
+      return handle
+    },
+  })
+}
+
+test('a file replaced around the open is read again, and no entry is lost', async (t) => {
+  for (const when of ['before', 'after']) {
+    const at = withFile(t, ledgerText(entryFor(1)))
+    const newer = ledgerText(entryFor(1), entryFor(2))
+    assert.deepEqual(await readLedger(at.file, { regions: at.regions, fs: replacingFs(at, newer, when).fs }), { ok: true, value: newer }, when)
+
+    const result = await openLedger(at, { backend: replacingFs(at, newer, when).fs }).recordContinuation(entryFor(3))
+    assert.deepEqual(result.value?.warnings, [], when)
+    assert.deepEqual(sessionsIn(at), [1, 2, 3].map((n) => entryFor(n).session), when)
+    assert.deepEqual(readdirSync(at.dir), ['ledger.json'], when)
+  }
+})
+
+test('a file moved away between the check and the open is a missing file', async (t) => {
+  const at = withFile(t, ledgerText(entryFor(1)))
+  const spy = spyFs({ open: (real, ...args) => { rmSync(at.file, { force: true }); return real(...args) } })
+  assert.deepEqual(await readLedger(at.file, { regions: at.regions, fs: spy.fs }), { ok: true, value: null })
+})
+
+test('a file that never stops changing is neither set aside nor called corrupt', async (t) => {
+  for (const when of ['before', 'after']) {
+    const at = withFile(t, ledgerText(entryFor(1)))
+    const text = ledgerText(entryFor(1), entryFor(2))
+    const spy = replacingFs(at, text, when, Infinity)
+    const ledger = openLedger(at, { backend: spy.fs })
+    assert.equal((await ledger.recordContinuation(entryFor(3))).code, 'ledger-write-failed', when)
+    assert.equal(spy.named('open').length, 5, 'the tries are bounded')
+    const view = await ledger.continuedIn({ persistence: await persistenceOf([]) }, [entryFor(1).transcript])
+    assert.deepEqual([view.state, view.warnings], ['unreadable', ['io-error']], when)
+    assert.equal(readFileSync(at.file, 'utf8'), text, when)
+    assert.deepEqual(readdirSync(at.dir), ['ledger.json'], when)
+  }
+})
+
+test('a read error that passes never replaces the ledger with one entry', async (t) => {
+  const failure = () => Promise.reject(Object.assign(new Error('no'), { code: 'EIO' }))
+  const failing = {
+    realpath: { realpath: failure },
+    stat: { stat: failure },
+    'lstat of the directory': { lstat: (real, path) => (path.endsWith('claude-sessions') ? failure() : real(path)) },
+    'lstat of the file': { lstat: (real, path) => (path.endsWith('ledger.json') ? failure() : real(path)) },
+    open: { open: (real, path, ...rest) => (path.endsWith('.tmp') ? real(path, ...rest) : failure()) },
+    'stat of the handle': { open: async (real, path, ...rest) => Object.assign(await real(path, ...rest), path.endsWith('.tmp') ? {} : { stat: failure }) },
+    read: { open: async (real, path, ...rest) => Object.assign(await real(path, ...rest), { read: failure }) },
+  }
+  for (const [name, changes] of Object.entries(failing)) {
+    const at = withFile(t, ledgerText(entryFor(1), entryFor(2)))
+    let isBroken = true
+    const passing = Object.fromEntries(Object.entries(changes).map(([call, change]) => [
+      call, (real, ...args) => (isBroken ? change(real, ...args) : real(...args)),
+    ]))
+    const ledger = openLedger(at, { backend: spyFs(passing).fs })
+    assert.equal((await ledger.recordContinuation(entryFor(3))).code, 'ledger-write-failed', name)
+    assert.deepEqual(sessionsIn(at), [1, 2].map((n) => entryFor(n).session), name)
+    assert.deepEqual(readdirSync(at.dir), ['ledger.json'], name)
+    isBroken = false
+    assert.ok((await ledger.recordContinuation(entryFor(3))).ok, name)
+    assert.deepEqual(sessionsIn(at), [1, 2, 3].map((n) => entryFor(n).session), name)
+  }
+})
+
+// ---- setting aside, left temp files ----
+
+test('something in the way of the set-aside name does not block the ledger', async (t) => {
+  const blocks = {
+    'a filled directory': (path) => { mkdirSync(path); writeFileSync(join(path, 'x'), 'x') },
+    'an empty directory': (path) => mkdirSync(path),
+    'a file': (path) => writeFileSync(path, 'x'),
+  }
+  const bad = {
+    'a torn file': (path) => writeFileSync(path, '{torn', { mode: 0o600 }),
+    'a filled directory': (path) => { mkdirSync(path, { mode: 0o700 }); writeFileSync(join(path, 'y'), 'y') },
+  }
+  for (const [blockName, block] of Object.entries(blocks)) {
+    for (const [badName, make] of Object.entries(bad)) {
+      const at = withFile(t)
+      const name = `${badName} against ${blockName}`
+      block(`${at.file}.corrupt`)
+      make(at.file)
+      assert.deepEqual((await openLedger(at).recordContinuation(entryFor(1))).value?.entries, 1, name)
+      assert.deepEqual(sessionsIn(at), [entryFor(1).session], name)
+      assert.ok(readdirSync(at.dir).every((file) => /^ledger\.json(\.corrupt(\.[0-9a-f]{16})?)?$/.test(file)), name)
+    }
+  }
+})
+
+test('a set-aside that did not happen is never reported as done', async (t) => {
+  const at = withFile(t, '{torn')
+  const spy = spyFs({ rename: () => { throw Object.assign(new Error('no'), { code: 'ENOTDIR' }) } })
+  assert.equal((await setAside(at.file, { regions: at.regions, fs: spy.fs })).ok, false)
+})
+
+test('old temp files of the plugin are removed by the next write, others stay', async (t) => {
+  const at = withFile(t)
+  const DAY_MS = 24 * 60 * 60 * 1000
+  const put = (name, ageMs, make = (path) => writeFileSync(path, 'x', { mode: 0o600 })) => {
+    make(join(at.dir, name))
+    utimesSync(join(at.dir, name), new Date(CLOCK - ageMs), new Date(CLOCK - ageMs))
+  }
+  const stale = 'ledger.json.00000000000000aa.tmp'
+  const foreign = 'ledger.json.00000000000000ee.tmp'
+  put(stale, DAY_MS + 1000)
+  put(foreign, DAY_MS + 1000)
+  put('ledger.json.00000000000000bb.tmp', DAY_MS - 1000)
+  put('ledger.json.00000000000000cc.tmp', DAY_MS * 2, (path) => mkdirSync(path))
+  for (const name of ['ledger.json.1.tmp', 'ledger.json.00000000000000AA.tmp', 'ledger.json.00000000000000aa.tmp.x', 'x.ledger.json.00000000000000aa.tmp', 'ledger.json.corrupt', 'notes.tmp']) {
+    put(name, DAY_MS * 2)
+  }
+  symlinkSync(join(at.dir, 'notes.tmp'), join(at.dir, 'ledger.json.00000000000000dd.tmp'))
+  const before = readdirSync(at.dir)
+
+  const uid = bendStats(join(at.dir, foreign), (stats) => ({ uid: stats.uid + 1 }))
+  const failing = spyFs({ lstat: uid, rename: () => { throw new Error('no') } })
+  assert.ok(!(await openLedger(at, { backend: failing.fs }).recordContinuation(entryFor(1))).ok)
+  assert.deepEqual(readdirSync(at.dir), before, 'a failed write removed a file')
+
+  assert.ok((await openLedger(at, { backend: spyFs({ lstat: uid }).fs }).recordContinuation(entryFor(1))).ok)
+  assert.deepEqual(readdirSync(at.dir).sort(), [...before.filter((name) => name !== stale), 'ledger.json'].sort())
+})
+
+test('a failure to remove old temp files does not fail the write', async (t) => {
+  for (const name of ['readdir', 'unlink']) {
+    const at = withFile(t)
+    const left = join(at.dir, 'ledger.json.00000000000000aa.tmp')
+    writeFileSync(left, 'x', { mode: 0o600 })
+    utimesSync(left, 1, 1)
+    const spy = spyFs({ [name]: () => { throw new Error('no') } })
+    assert.ok((await openLedger(at, { backend: spy.fs }).recordContinuation(entryFor(1))).ok, name)
+    assert.equal(spy.named(name).length, 1, name)
+    assert.deepEqual(sessionsIn(at), [entryFor(1).session])
+  }
+})
+
+// ---- dates in the future ----
+
+test('entries dated in the future go first at a cap, never a new record', async (t) => {
+  const far = 8e15
+  const forged = Array.from({ length: 3 }, (_, i) => ({ ...entryFor(50 + i), importedAtMs: far + i }))
+  const byEntries = { 'ledger.maxEntries': 3 }
+  const byBytes = { 'ledger.maxBytes': ledgerText(...forged).length + 20 }
+  for (const config of [byEntries, byBytes]) {
+    const at = withFile(t, ledgerText(...forged))
+    const ledger = openLedger(at, { config })
+    for (const n of [1, 2, 3]) {
+      assert.ok((await ledger.recordContinuation(entryFor(n))).ok)
+      const own = sessionsIn(at).filter((session) => forged.every((entry) => entry.session !== session))
+      assert.deepEqual(own, Array.from({ length: n }, (_, i) => entryFor(i + 1).session), JSON.stringify(config))
+    }
+  }
 })

@@ -3,7 +3,8 @@
  * model T-51, INV-3, AC-44).
  *
  * It touches three names in one directory: `ledger.json`, a temporary
- * `ledger.json.<random>.tmp` and `ledger.json.corrupt`. The directory is its own
+ * `ledger.json.<random>.tmp` and `ledger.json.corrupt` (with a random end when
+ * something else is in the way). The directory is its own
  * (mode 0700) and the only one the plugin ever creates; the parent, the DSH data
  * root, must exist.
  *
@@ -21,6 +22,13 @@ import { randomBytes } from 'node:crypto'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { DEFAULT_MAX_BYTES, LEDGER_FILE, isInside } from './ledger.js'
 import { err, ok } from './result.js'
+
+/** Reads of a file that is replaced meanwhile. */
+const MAX_READ_TRIES = 5
+/** A temporary file this old belongs to no running write. */
+const STALE_TEMP_MS = 24 * 60 * 60 * 1000
+/** Exactly the names that `writeLedgerAtomic` makes. */
+const TEMP_RE = /^ledger\.json\.[0-9a-f]{16}\.tmp$/
 
 /** A refusal with its code; any other error becomes `io-error`. */
 class Refusal extends Error {
@@ -92,8 +100,8 @@ async function assertOutside(api, dir, regions) {
       }
     }
   } catch (error) {
-    // What cannot be checked is not used.
-    throw error instanceof Refusal ? error : refusePath('the place of the ledger could not be checked')
+    // What cannot be checked is not used now; the next call may be able to check.
+    throw error instanceof Refusal ? error : new Refusal('io-error', 'the place of the ledger could not be checked')
   }
 }
 
@@ -104,8 +112,9 @@ const isPrivate = (stats) => (stats.mode & 0o077) === 0
  * replace a folder in it. */
 function assertRoot(stats) {
   if (!stats.isDirectory()) throw refusePath('the ledger has no data directory')
-  const isOpenToAll = (stats.mode & 0o002) !== 0 && (stats.mode & 0o1000) === 0
-  if (isOpenToAll || !(isMine(stats) || stats.uid === 0)) throw distrust('another user can change the data directory')
+  // The sticky bit keeps others from replacing what is not theirs.
+  const isOpenToOthers = (stats.mode & 0o022) !== 0 && (stats.mode & 0o1000) === 0
+  if (isOpenToOthers || !(isMine(stats) || stats.uid === 0)) throw distrust('another user can change the data directory')
 }
 
 function assertDirectory(stats) {
@@ -165,6 +174,34 @@ async function readBounded(handle, maxBytes) {
 }
 
 /**
+ * One try to read the file.
+ * @returns {Promise<{text: string|null}|undefined>} undefined when the file was
+ *   replaced meanwhile: what was seen then says nothing about the ledger.
+ */
+async function tryRead({ promises: api, constants }, file, maxBytes) {
+  const found = await ifPresent(api.lstat(file))
+  if (found === undefined) return { text: null }
+  assertFile(found, maxBytes)
+  let handle
+  try {
+    handle = await api.open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  } catch (error) {
+    // Moved away, or a link now: the next try judges what is there.
+    if (error?.code === 'ENOENT' || error?.code === 'ELOOP') return undefined
+    throw error
+  }
+  try {
+    const opened = await handle.stat()
+    // Without a name the open file is the one that a rename has just replaced.
+    if (!isSameFile(found, opened) || opened.nlink === 0) return undefined
+    assertFile(opened, maxBytes)
+    return { text: await readBounded(handle, maxBytes) }
+  } finally {
+    await handle.close()
+  }
+}
+
+/**
  * Read the ledger file. It changes nothing.
  * @param {string} path - of `ledgerPathFor`.
  * @param {{regions: string[], maxBytes?: number, fs?: object}} options -
@@ -172,39 +209,46 @@ async function readBounded(handle, maxBytes) {
  *   in tests.
  * @returns {Promise<object>} Result of the text, null when there is no file; or
  *   `ledger-path-refused`, `ledger-untrusted` (link, special file, foreign owner,
- *   loose mode), `ledger-corrupt` (too large) or `io-error`.
+ *   loose mode), `ledger-corrupt` (too large) or `io-error`, which says nothing
+ *   about the content; a file that is replaced during every try is one.
  */
 export function readLedger(path, { regions, maxBytes = DEFAULT_MAX_BYTES, fs: backend = fs } = {}) {
-  const { promises: api, constants } = backend
   return settle(async () => {
-    const place = await locate(api, path, regions)
+    const place = await locate(backend.promises, path, regions)
     if (place === undefined) return null
-    const file = join(place.dir, LEDGER_FILE)
-    const found = await ifPresent(api.lstat(file))
-    if (found === undefined) return null
-    assertFile(found, maxBytes)
-    const handle = await api.open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-    try {
-      const opened = await handle.stat()
-      if (!isSameFile(found, opened)) throw new Refusal('io-error', 'the ledger file changed while it was opened')
-      assertFile(opened, maxBytes)
-      return await readBounded(handle, maxBytes)
-    } finally {
-      await handle.close()
+    for (let i = 0; i < MAX_READ_TRIES; i++) {
+      const read = await tryRead(backend, join(place.dir, LEDGER_FILE), maxBytes)
+      if (read !== undefined) return read.text
     }
+    throw new Refusal('io-error', 'the ledger file changed while it was opened')
   })
+}
+
+/** Remove a temporary file of this module; what stays does no harm. */
+const removeTemp = (api, temp) => api.unlink(temp).catch(() => {})
+
+/** Remove the temporary files that crashed writes left. Best effort. */
+async function removeStaleTemps(api, dir, nowMs) {
+  const names = await api.readdir(dir).catch(() => [])
+  for (const name of names.filter((candidate) => TEMP_RE.test(candidate))) {
+    const temp = join(dir, name)
+    const stats = await api.lstat(temp).catch(() => undefined)
+    if (stats?.isFile() && isMine(stats) && nowMs - stats.mtimeMs > STALE_TEMP_MS) await removeTemp(api, temp)
+  }
 }
 
 /**
  * Replace the ledger file: a crash leaves the old file or the new one. The
- * caller serializes its writes.
+ * caller serializes its writes. A write that worked also removes temporary files
+ * older than a day.
  * @param {string} path - of `ledgerPathFor`.
  * @param {string} text
- * @param {{regions: string[], fs?: object}} options - as for `readLedger`.
+ * @param {{regions: string[], nowMs?: number, fs?: object}} options - as for
+ *   `readLedger`; without the time `nowMs` no temporary file counts as old.
  * @returns {Promise<object>} Result of null, or `ledger-path-refused`,
  *   `ledger-untrusted` or `io-error`.
  */
-export function writeLedgerAtomic(path, text, { regions, fs: backend = fs } = {}) {
+export function writeLedgerAtomic(path, text, { regions, nowMs = 0, fs: backend = fs } = {}) {
   const { promises: api, constants } = backend
   return settle(async () => {
     const place = await locate(api, path, regions, { create: true })
@@ -225,17 +269,28 @@ export function writeLedgerAtomic(path, text, { regions, fs: backend = fs } = {}
         throw refusePath('the ledger directory changed during the write')
       }
       await api.rename(temp, join(place.dir, LEDGER_FILE))
-      return null
     } catch (error) {
-      await api.unlink(temp).catch(() => {})
+      await removeTemp(api, temp)
       throw error
     }
+    await removeStaleTemps(api, place.dir, nowMs)
+    return null
   })
+}
+
+/** A rename that fails because of what stands at the target. */
+const isInTheWay = (error) => ['EISDIR', 'ENOTDIR', 'ENOTEMPTY', 'EEXIST'].includes(error?.code)
+
+/** Move the ledger file to `name`. Only a missing file is no error. */
+async function moveAside(api, place, name) {
+  await api.rename(join(place.dir, LEDGER_FILE), join(place.dir, name)).catch((error) => { if (error?.code !== 'ENOENT') throw error })
 }
 
 /**
  * Move a bad ledger file to `ledger.json.corrupt`, over an earlier one. A link is
- * moved itself; its target is not touched.
+ * moved itself; its target is not touched. When a directory is in the way (or the
+ * bad "file" is one), the name gets a random end, so that nothing there can block
+ * the ledger for good and nothing is deleted.
  * @param {string} path - of `ledgerPathFor`.
  * @param {{regions: string[], fs?: object}} options - as for `readLedger`.
  * @returns {Promise<object>} Result of null, also when there is no file.
@@ -244,7 +299,12 @@ export function setAside(path, { regions, fs: backend = fs } = {}) {
   const api = backend.promises
   return settle(async () => {
     const place = await locate(api, path, regions)
-    if (place !== undefined) await ifPresent(api.rename(join(place.dir, LEDGER_FILE), join(place.dir, `${LEDGER_FILE}.corrupt`)))
+    if (place === undefined) return null
+    const name = `${LEDGER_FILE}.corrupt`
+    await moveAside(api, place, name).catch((error) => {
+      if (!isInTheWay(error)) throw error
+      return moveAside(api, place, `${name}.${randomBytes(8).toString('hex')}`)
+    })
     return null
   })
 }

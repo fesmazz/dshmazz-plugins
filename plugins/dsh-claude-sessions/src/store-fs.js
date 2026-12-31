@@ -2,7 +2,7 @@
  * store-fs.js — the single read seam (transcript-reader.md 1, INV-2/INV-3).
  *
  * The only module under `src/` that imports `node:fs` for reading (the second
- * importer, `ledger-fs.js` for the continuation ledger alone, lands in WP-34).
+ * importer, `ledger-fs.js`, serves the continuation ledger alone).
  * It is read-only and rooted: fixed roots `store` and `userClaude`, a `project`
  * root registered only after its working directory was mapped and allowed, and
  * a stat/realpath-only `candidate` handle. Every call takes a root and a
