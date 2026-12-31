@@ -208,10 +208,10 @@ Fixtures are synthetic: `test/fixtures/make-links.js` generates parent and child
 
 | # | Criterion | Proven by | Status |
 |---|---|---|---|
-| 1 | Both id forms are extracted and merged; coverage equals the synthetic fixture | `links-extract.test.js`, `links-graph.test.js` | Pending |
-| 2 | Ambiguity on resume is a chain, never a silent pick; unresolved links are reported with a reason; the reverse index is used by its exact names | `links-graph.test.js` | Pending |
+| 1 | Both id forms are extracted and merged; coverage equals the synthetic fixture | `links-extract.test.js`, `links-graph.test.js` | Passing |
+| 2 | Ambiguity on resume is a chain, never a silent pick; unresolved links are reported with a reason; the reverse index is used by its exact names | `links-graph.test.js` | Passing |
 | 3 | The tree preview names every transcript, the total and the route; one confirmation covers a named list under a total size cap; child count, depth, bytes and probes are bounded; one global reservation covers the tree until the last start (AC-41) | `links-tree-budget.test.js` | Pending |
-| 4 | Forged link text in tool results or prompts has no effect in the builder (AC-40; the extraction side is the reader's) | `links-hostile.test.js` | Pending |
+| 4 | Forged link text in tool results or prompts has no effect in the builder (AC-40; the extraction side is the reader's) | `links-hostile.test.js` | Passing |
 | 5 | Teammate names are valid DSH names and stable | `links-names.test.js` | Pending |
 | 6 | Restore touches only the confirmed list, is sequential and idempotent (AC-43) | `links-restore.test.js` | Pending |
 | 7 | A restored child can receive `send_message` and survives a restart | live check | Verify: LS-V3, LS-V6 |
@@ -224,7 +224,7 @@ Fixtures are synthetic: `test/fixtures/make-links.js` generates parent and child
 | 14 | Restore uses exactly the confirmed transcript, cwd and fingerprint; a planted newer transcript never replaces a confirmed child (AC-49) | `links-confirmed-binding.test.js` | Pending; Verify: LS-V8 |
 | 15 | `claude_sessions_links_read` reads only confirmed children, masked, within the per-turn, per-tree and time budgets (AC-52) | `links-read-budget.test.js` | Pending |
 | 16 | A child's tool restriction is applied at its `agent/created` and fails closed: a child that cannot be restricted is blocked (AC-59) | `links-restrict-failclosed.test.js` | Pending; Verify: LS-V5 |
-| 17 | Link names, notes and mapped history calls are rendered as specified | `links-notes.test.js` | Pending |
+| 17 | Link names, notes and mapped history calls are rendered as specified | `links-notes.test.js` | Passing |
 | 18 | `claude_sessions_links_read` pages, searches and caps | `links-read.test.js` | Pending |
 
 ## 14. Agreements with other specifications
