@@ -1,0 +1,211 @@
+/**
+ * Enforcement of the imported project rules (C8; hooks-policy.md 5; threat
+ * model TB4, T-28, T-55, T-62).
+ *
+ * The `deny` and `ask` rules of a continued Session restrict that Session and
+ * its subagents. They never grant anything: the listener returns `deny`, `ask` or
+ * what the other listeners decided, and the guard can only deny.
+ *
+ * DSH runs the `tools/pre-execute` listeners, then asks the user when they say
+ * `ask`, and runs the guards only on a call that is allowed. The first listener
+ * that does not call `next()` decides, so another plugin can answer `allow`
+ * before this listener is reached. The guard therefore checks the rules again,
+ * and denies a call that an `ask` rule covers and that this listener did not ask about.
+ *
+ * A guard is synchronous and cannot resolve links. It uses the real paths that the
+ * listener found for the same call. Without them a path rule cannot be excluded, so
+ * a call that it could be about is denied.
+ *
+ * Rule text comes from a repository. No message, log or code holds any of it.
+ */
+
+import { posix } from 'node:path'
+import { registerCodes } from './codes.js'
+import { isOk } from './result.js'
+import { matchPermissions, pathArguments } from './settings.js'
+
+registerCodes('policy', {
+  'rule-ask': 'info',
+  'rule-ask-bypassed': 'warning',
+  'rule-deny': 'info',
+})
+
+/** Paths of one call that are resolved; a call with more is not followed. */
+export const MAX_PATHS = 256
+const MAX_PATH_CHARS = 8192
+/** Missing directories above a new file that are followed. */
+const MAX_MISSING_LEVELS = 64
+
+const TEXTS = Object.freeze({
+  deny: (number, tool) => `Blocked by project rule #${number} (${tool}) imported from the Claude settings. Imported rules can only restrict. Choose another approach or ask the user.`,
+  ask: (number, tool) => `Project rule #${number} imported from the Claude settings asks for confirmation for ${tool}.`,
+  bypassed: (number) => `Project rule #${number} asks for confirmation and no confirmation was requested; action stopped.`,
+  failed: 'Project rules could not be evaluated; action stopped.',
+})
+
+const denial = (code, reason) => ({ reason, info: { name: 'ClaudeSessionsPolicyError', code } })
+
+// ---- paths ----
+
+/**
+ * The real path, or null when it is not known. A file that does not exist yet has
+ * the real path of the directory above it. A link to a missing target is unknown:
+ * a write through it would create the target.
+ */
+async function realPathOf(path, { realpath, lstat }) {
+  let missing = ''
+  let current = path
+  for (let level = 0; level <= MAX_MISSING_LEVELS; level++) {
+    const real = await realpath(current)
+    if (isOk(real)) return posix.join(real.value, missing)
+    if (real.code !== 'not-found') return null
+    const itself = await lstat(current)
+    if (isOk(itself) || itself.code !== 'not-found') return null
+    missing = posix.join(posix.basename(current), missing)
+    current = posix.dirname(current)
+  }
+  return null
+}
+
+function absolutePath(path, base) {
+  if (path.length > MAX_PATH_CHARS || path.includes('\0') || path.startsWith('~')) return null
+  if (path.startsWith('/')) return posix.resolve(path)
+  return typeof base === 'string' && base.startsWith('/') ? posix.resolve(base, path) : null
+}
+
+/** The lexical absolute paths a call names, `null` for what cannot be read. */
+function lexicalPaths(call, bases) {
+  const named = pathArguments(call)
+  if (named === null || named.length > MAX_PATHS) return [null]
+  return [...new Set(named.flatMap((path) => bases.map((base) => absolutePath(path, base))))]
+}
+
+// ---- decision ----
+
+/** The entries whose rules apply: those of a joined entry, without the ones switched off. */
+function activeSources(entry) {
+  const sources = entry === undefined ? [] : entry.sources ?? [entry]
+  return sources.filter(({ marker, rules }) => marker?.rules !== 'off' && rules.deny.length + rules.ask.length > 0)
+}
+
+/**
+ * @param {object} services
+ * @param {(agent: object) => object|undefined} services.governedBy - from deliver.js.
+ * @param {{candidate: {realpath: Function, lstat: Function}}} services.seam
+ * @param {string} services.home
+ * @param {{get: (session: object) => string}} [services.workingDirectory] - `ctx.workingDirectory`.
+ * @param {(code: string) => void} services.report
+ * @returns {{onPreExecute: Function, guard: Function}}
+ */
+export function createRulePolicy({ governedBy, seam, home, workingDirectory, report }) {
+  /**
+   * What the listener found out about a call, for the guard. Both are keyed by the
+   * execution itself, which DSH hands to the listener and to the guard: a call id
+   * comes from the model and can repeat in another Session.
+   */
+  const resolutions = new WeakMap()
+  const asked = new WeakSet()
+  let realHome
+
+  /**
+   * The directories a relative path can start from: where the tools of the agent
+   * work now, which can change during the Session, and the directory of the import.
+   */
+  function basesOf(exec, source) {
+    const session = exec.agent?.session
+    const current = workingDirectory === undefined ? session?.header?.cwd : workingDirectory.get(session)
+    return [...new Set([current ?? source.cwdLocal, source.cwdLocal])]
+  }
+
+  async function resolve(exec, sources) {
+    realHome ??= seam.candidate.realpath(home).then((real) => (isOk(real) ? real.value : home))
+    const paths = new Set(sources.flatMap((source) => lexicalPaths(exec, basesOf(exec, source))))
+    paths.delete(null)
+    const reals = new Map()
+    for (const path of paths) reals.set(path, await realPathOf(path, seam.candidate))
+    return { reals, home: await realHome }
+  }
+
+  /**
+   * The first rule that applies, any `deny` before any `ask`. `number` is the place
+   * in the list of its own pack, as the preview counts it.
+   * @param {boolean} isStrict - take a real path that nobody looked up as unknown,
+   *   which every path rule matches, instead of leaving it out.
+   * @returns {{found: object|null, isPartial: boolean}} `isPartial` when one was left out.
+   */
+  function match(exec, sources, { reals, home: base }, isStrict = true) {
+    let ask = null
+    let isPartial = false
+    for (const source of sources) {
+      const resolvedPaths = lexicalPaths(exec, basesOf(exec, source)).flatMap((path) => {
+        if (path === null) return [null]
+        const isLeftOut = !isStrict && !reals.has(path)
+        isPartial ||= isLeftOut
+        return isLeftOut ? [path] : [path, reals.get(path) ?? null]
+      })
+      const call = { name: exec.name, arguments: exec.arguments, resolvedPaths }
+      const found = matchPermissions(source.rules, call, { cwd: source.cwdLocal, projectRoot: source.projectRoot, home: base })
+      if (found?.decision === 'deny') return { found, isPartial }
+      ask ??= found
+    }
+    return { found: ask, isPartial }
+  }
+
+  /** The restriction the rules put on a call, or undefined. */
+  async function decide(exec) {
+    try {
+      const sources = activeSources(governedBy(exec.agent))
+      if (sources.length === 0) return undefined
+      const resolution = await resolve(exec, sources)
+      resolutions.set(exec, resolution)
+      const { found } = match(exec, sources, resolution)
+      if (found === null) return undefined
+      const { decision, number, rule: { tool } } = found
+      report(`rule-${decision}`)
+      if (decision === 'deny') return { kind: 'deny', ...denial('rule-deny', TEXTS.deny(number, tool)) }
+      const reason = TEXTS.ask(number, tool)
+      return { kind: 'ask', reason, displayReason: { en: reason } }
+    } catch {
+      report('hook-error')
+      return { kind: 'deny', ...denial('hook-error', TEXTS.failed) }
+    }
+  }
+
+  async function onPreExecute(exec, next) {
+    const decision = await decide(exec)
+    if (decision === undefined) return next()
+    if (decision.kind === 'deny') return decision
+    // A confirmation must not hide that a later listener refuses the call.
+    const other = await next()
+    if (other?.kind === 'deny' || other?.kind === 'cancel') return other
+    asked.add(exec)
+    return decision
+  }
+
+  function guard(exec) {
+    try {
+      const wasAsked = asked.delete(exec)
+      const sources = activeSources(governedBy(exec.agent))
+      if (sources.length === 0) return undefined
+      const resolution = resolutions.get(exec) ?? { reals: new Map(), home }
+      const { found, isPartial } = match(exec, sources, resolution, false)
+      if (found?.decision === 'deny') {
+        report('rule-deny')
+        return denial('rule-deny', TEXTS.deny(found.number, found.rule.tool))
+      }
+      if (found !== null && !wasAsked) {
+        report('rule-ask-bypassed')
+        return denial('rule-ask-bypassed', TEXTS.bypassed(found.number))
+      }
+      if (!isPartial) return undefined
+      const { found: possible } = match(exec, sources, resolution)
+      if (possible === null || (possible.decision === 'ask' && wasAsked)) return undefined
+    } catch {
+      // Falls through to the denial.
+    }
+    report('hook-error')
+    return denial('hook-error', TEXTS.failed)
+  }
+
+  return { onPreExecute, guard }
+}

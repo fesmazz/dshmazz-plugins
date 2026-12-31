@@ -1,14 +1,23 @@
 /**
- * Hook policy (C8; hooks-policy.md). This file holds the v1 manual fallback
- * text (section 4): what the hooks of the original project would have
- * enforced, said as work to do by hand, because no hook runs here.
+ * Hook policy (C8; hooks-policy.md): the v1 manual fallback text (section 4) and
+ * the registration of what restricts a continued Session. The project rules are
+ * in `policy.js`.
  *
- * The text is fixed plugin text around two numbers. Settings content (command
- * text, matchers, event names, paths) and hook messages of the transcript are
- * untrusted, so nothing else of the inputs is ever read into the text.
+ * The fallback text says as work to do by hand what the hooks of the original
+ * project would have enforced, because no hook runs here. It is fixed plugin text
+ * around two numbers. Settings content (command text, matchers, event names,
+ * paths) and hook messages of the transcript are untrusted, so nothing else of the
+ * inputs is ever read into the text.
  *
- * The module is pure: it performs no I/O and starts no process.
+ * The module performs no I/O and starts no process.
  */
+
+import { registerCodes } from './codes.js'
+import { createRulePolicy } from './policy.js'
+
+registerCodes('hooks', {
+  'hook-error': 'error',
+})
 
 const LABEL = 'Automated hooks: '
 
@@ -55,4 +64,50 @@ export function hookFallbackText({ ignored = [], warnings = [] } = {}) {
     (declared === undefined ? '' : declaredSentence(declared)) +
     MANUAL_STEPS +
     (blocked ? blockedSentence(blocked) : '')
+}
+
+// ---- registration ----
+
+/** Counts each code; an error is also logged, once, because it can repeat on every call. */
+function createReport(ctx, count) {
+  const logged = new Set()
+  return (code) => {
+    count?.(code)
+    if (code !== 'hook-error' || logged.has(code)) return
+    logged.add(code)
+    ctx.logger?.warn?.(`claude-sessions: ${code}`)
+  }
+}
+
+/**
+ * Register everything that restricts tool calls. Call it once in `apply`, right
+ * after `registerDelivery` and before anything that other listeners could delay.
+ *
+ * The listeners go in front of those that are there already, so that a listener
+ * that does not call `next()` cannot skip them.
+ *
+ * @param {object} ctx - the Cordis context: `on`, `tools.guard`, `logger`.
+ * @param {object} services
+ * @param {Record<string, unknown>} services.config - the normalized configuration.
+ * @param {(agent: object) => object|undefined} services.governedBy - of deliver.js.
+ *   A parameter, because deliver.js itself needs the text of this module.
+ * @param {object} services.seam - the read seam; only its `candidate` handle is used.
+ * @param {string} services.home - the home directory, for rules that start with `~/`.
+ * @param {{get: (session: object) => string}} [services.workingDirectory] -
+ *   `ctx.workingDirectory`: the directory the tools of a Session work in now.
+ * @param {(code: string) => void} [services.count] - receives each diagnostic code.
+ * @returns {{dispose: () => void}}
+ */
+export function registerHooks(ctx, services) {
+  const { config, count } = services
+  if (typeof services.governedBy !== 'function') throw new TypeError('registerHooks needs governedBy')
+  const report = createReport(ctx, count)
+  const disposers = []
+  if (config['policy.enforceProjectRules']) {
+    const { onPreExecute, guard } = createRulePolicy({ ...services, report })
+    disposers.push(ctx.on('tools/pre-execute', onPreExecute, { prepend: true }), ctx.tools.guard(guard))
+  }
+  return {
+    dispose() { for (const dispose of disposers.splice(0)) dispose?.() },
+  }
 }

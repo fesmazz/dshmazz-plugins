@@ -204,12 +204,12 @@ All with fakes (`ctx.tools.guard` and `ctx.on` captured; fake agent Sessions car
 |---|---|---|---|
 | 1 | No hook script or settings command is executed or reachable; gate configuration comes only from the plugin row, `hooks.execute` accepts only `"never"`, the reset path is human-only, deny texts hold no transcript, pattern or command text (AC-38) | `hooks-no-exec.test.js`, `hooks-gates-defaults.test.js` | Pending |
 | 2 | v1 fallback text is generic and contains no settings content; `{n}` and `{count}` come from the named sources | `hooks-fallback.test.js` | Passing |
-| 3 | Project `deny` and `ask` rules restrict only the marked Session with the header cwd, never `allow`; bounded cost (AC-24, AC-25) | `policy.test.js` | Pending; Verify: HP-V7, HP-V8 |
+| 3 | Project `deny` and `ask` rules restrict only the marked Session with the header cwd, never `allow`; bounded cost (AC-24, AC-25) | `policy.test.js` | Passing; Verify: HP-V7, HP-V8 |
 | 4 | The gate and policy listeners return only deny, ask, steer with fixed text, or pass-through, never allow; a guard that throws denies the guarded tools only and logs one code; patterns that fail to compile or match the empty string disable their gate with a counted code (AC-37) | `hooks-deny-only.test.js`, `hooks-errors.test.js` | Pending; Verify: HP-V7 |
 | 5 | Each gate behaves as specified on its default tool lists (`subagent` and `subagent_fork`), including hostile cases (backtracking pattern within a fixed time, a forged justification line accepted only if it matches the configured pattern, an unlisted tool not counted, a restart resets the counter) and is inert when disabled; the stop gate's turn-end steer happens once per turn (AC-39) | `hooks-stop-gate.test.js`, `hooks-cost-justification.test.js`, `hooks-model-policy.test.js` | Pending |
 | 6 | Rules and gates cover a marked Session and its subagent descendants; an unmarked Session with no marked ancestor is unaffected (AC-48) | `policy-descendants.test.js` | Pending; Verify: HP-V9 |
 | 7 | Gate matching is linear (no regular expressions), bounded, and an invalid enabled gate refuses to start and blocks its tools (AC-53) | `hooks-pattern-limits.test.js` | Pending |
-| 8 | An `ask` rule cannot be lost to an earlier `allow`: the final guard denies a call with no ask record (AC-55) | `policy-ask-guard.test.js` | Pending |
+| 8 | An `ask` rule cannot be lost to an earlier `allow`: the final guard denies a call with no ask record (AC-55) | `policy-ask-guard.test.js` | Passing |
 | 9 | Gate configuration and counters cannot be changed by the model, imported text or another listener; gates survive listener order and apply inside restored children (T-49, T-50) | `hooks-tamper.test.js` | Pending |
 | 10 | The event mapping table is true on the installed DSH | `Event.listEvents` per event, source read | Verify: HP-V2, HP-V3 |
 | 11 | `workflow` is guardable | live check | Verify: HP-V6 |
