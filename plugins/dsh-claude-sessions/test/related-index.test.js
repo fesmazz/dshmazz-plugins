@@ -1,7 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createSeam } from '../src/store-fs.js'
@@ -88,6 +89,12 @@ test('probeHeads returns the head fingerprint (LS-V8) and child-head hints', asy
     assert.equal(probe.ref.transcriptId, link.uuid)
     assert.match(probe.head, /^[0-9a-f]{32}$/)
     assert.equal(typeof probe.bytes, 'number')
+    // The same file seen as it was when it had fewer bytes.
+    const text = readFileSync(join(storeDir, generated.folderKey, `${link.uuid}.jsonl`))
+    const headAt = async (headBytes) => (await store.probeHeads([ref], { headBytes })).value[0].head
+    const sha = (bytes) => createHash('sha256').update(bytes).digest('hex').slice(0, 32)
+    assert.equal(await headAt(100), sha(text.subarray(0, 100)))
+    assert.equal(await headAt(text.length + 5), probe.head)
     const localHints = probe.hints.filter((h) => h.localId === link.localId)
     // Both the environment attachment and the first queue-operation claim it.
     assert.equal(localHints.length, 2)

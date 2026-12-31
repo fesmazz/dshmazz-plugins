@@ -57,6 +57,25 @@ test('a transcript that only grew is accepted and read as it is now', async (t) 
   assert.ok(JSON.stringify(events).includes('said later'))
 })
 
+test('a transcript smaller than the head window may grow, and its first bytes stay bound', async (t) => {
+  const setup = await makeRestore(t)
+  const [first, second] = [1, 2].map((n) => setup.files[n])
+  assert.ok(statSync(first).size < setup.tree.config['limits.probeHeadBytes'])
+  const last = (file) => JSON.parse(readFileSync(file, 'utf8').trim().split('\n').at(-1))
+  const added = (file, n) => `${JSON.stringify({ ...last(file), uuid: uuidOf(n), parentUuid: last(file).uuid, message: { role: 'user', content: 'said later' } })}\n`
+  appendFileSync(first, added(first, 30))
+  writeFileSync(second, readFileSync(second, 'utf8').replace('start', 'STArt') + added(second, 31))
+  assert.deepEqual(statusOf(await setup.restore()).sort(), [[localOf(1), 'restored'], [localOf(2), 'failed:child-changed']])
+  const [{ events }] = setup.subagents.records.values()
+  assert.ok(JSON.stringify(events).includes('said later'))
+})
+
+test('a small transcript that grew past the head window is still the confirmed one', async (t) => {
+  const setup = await makeRestore(t)
+  appendFileSync(setup.files[1], line('x'.repeat(setup.tree.config['limits.probeHeadBytes'])))
+  assert.equal((await setup.restore({ linkedIds: [localOf(1)] })).children[0].status, 'restored')
+})
+
 test('a transcript that is not the confirmed one is refused and nothing starts', async (t) => {
   const swap = (file, text) => { rmSync(file); writeFileSync(file, text) }
   const changes = {
@@ -127,11 +146,36 @@ test('a directory that is no longer allowed is refused', async (t) => {
   assert.deepEqual(outside.subagents.activations, [])
 })
 
-test('a changed list of allowed roots is seen at the restore', async (t) => {
+test('a confirmed directory needs no allowed root', async (t) => {
+  // The default: no root is configured, so the user chose every directory.
+  const args = { cwds: {} }
+  const setup = await makeRestore(t, { children: [1], args, config: { 'roots.allowedCwd': [] }, transcripts: (at) => {
+    Object.assign(args, { cwd: at.project, cwds: { [localOf(1)]: at.nested } })
+    return treeOf(1)(at)
+  } })
+  assert.deepEqual(statusOf(await setup.restore()), [[localOf(1), 'restored']])
+  assert.equal(setup.subagents.activations[0].cwd, setup.tree.nested)
+})
+
+test('a list of allowed roots that changed does not undo what the user confirmed', async (t) => {
   const setup = await makeRestore(t, { children: [1] })
   const root = await setup.restart({ 'roots.allowedCwd': [join(setup.tree.root, 'elsewhere')] })
-  assert.equal((await setup.restore({}, { agent: root })).children[0].status, 'failed:cwd-not-allowed')
-  assert.deepEqual(setup.subagents.activations, [])
+  assert.equal((await setup.restore({}, { agent: root })).children[0].status, 'restored')
+})
+
+test('a confirmed directory that became a refused place is refused without any root', async (t) => {
+  for (const place of ['home', 'userClaude', 'store']) {
+    const setup = await makeRestoreWithCwd(t)
+    // The configuration names the place now, and the path did not move.
+    const root = await setup.restart(place === 'home' ? {} : { 'roots.allowedCwd': [], [place === 'store' ? 'store.dir' : 'instructions.userClaudeDir']: setup.tree.nested })
+    if (place === 'home') {
+      rmSync(setup.tree.nested, { recursive: true })
+      symlinkSync(setup.tree.home, setup.tree.nested)
+    }
+    const [{ status }] = (await setup.restore({}, { agent: root })).children
+    assert.equal(status, 'failed:cwd-not-allowed', place)
+    assert.deepEqual(setup.subagents.activations, [])
+  }
 })
 
 test('a list in a prompt or a tool result of the transcript is no list', async (t) => {

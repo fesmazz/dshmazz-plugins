@@ -163,9 +163,10 @@ function parseWindowObjects({ buffer, windowStart, windowEnd, size, head, limit 
 /**
  * Read the head window of `ref` (at most `probeHeadBytes`), returning its
  * bytes, size, mtime, fingerprint and the parsed objects. `head` fingerprints
- * use the full window with `PROBE_FINGERPRINT_CHARS` characters (LS-V8).
+ * use the full window with `PROBE_FINGERPRINT_CHARS` characters (LS-V8), or only
+ * its first `headBytes` bytes.
  */
-async function readHeadWindow(seam, segments, limits) {
+async function readHeadWindow(seam, segments, limits, headBytes) {
   const opened = await seam.open('store', segments)
   if (isErr(opened)) return opened
   const fd = opened.value.fd
@@ -183,7 +184,7 @@ async function readHeadWindow(seam, segments, limits) {
     return ok({
       size,
       mtimeMs: opened.value.stat.mtimeMs,
-      head: fingerprint(view, PROBE_FINGERPRINT_CHARS),
+      head: fingerprint(view.subarray(0, headBytes), PROBE_FINGERPRINT_CHARS),
       parsed: parseWindowObjects({ buffer: view, windowStart: 0, windowEnd: bytesRead, size, head: true, limit: MAX_PROBE_LINES }),
     })
   } finally {
@@ -581,14 +582,16 @@ export async function readLine(seam, ref, node, limits) {
  * and `bytes` is the file size, so a confirmed child list can bind to the exact
  * transcript. Hints come only from an `environment` attachment and the first
  * `queue-operation` line; a window with no complete line is `partial: true`.
+ * `headBytes` takes the fingerprint over that many bytes at most: a transcript that
+ * was smaller than the window when it was confirmed can then be compared after it grew.
  */
-export async function probeHeads(seam, refs, { signal, limits } = {}) {
+export async function probeHeads(seam, refs, { signal, limits, headBytes } = {}) {
   const results = []
   for (const ref of refs) {
     if (signal !== undefined && signal !== null && signal.aborted) return err('aborted', 'probe was cancelled')
     const segments = refSegments(ref)
     if (isErr(segments)) return segments
-    const head = await readHeadWindow(seam, segments.value, limits)
+    const head = await readHeadWindow(seam, segments.value, limits, headBytes)
     if (isErr(head)) {
       // An unreadable ref is reported as partial/unclaimed, never an error here.
       results.push({ ref, firstAtMs: null, cwdRecorded: null, hints: [], partial: true, bytes: 0, head: null })

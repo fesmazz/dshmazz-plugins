@@ -142,28 +142,32 @@ function startFailure(error) {
 
 // ---- one child ----
 
-/** The transcript of an entry, when it is the one that was confirmed. It may have grown. */
+/**
+ * The transcript of an entry, when it is the one that was confirmed. It may have
+ * grown, so only the bytes that were there at the confirmation are compared: the
+ * recorded fingerprint covers all of a file that was smaller than the head window.
+ */
 export async function confirmedFile({ store }, { uuid, folderKey, bytes, head }, signal) {
   const ref = { folderKey, transcriptId: uuid }
   const stat = await store.stat(ref)
-  const probed = await store.probeHeads([ref], { signal })
+  const probed = await store.probeHeads([ref], { signal, headBytes: bytes })
   if (signal.aborted) return aborted()
   if (isErr(stat) || isErr(probed) || probed.value[0].head !== head || Math.min(stat.value.size, probed.value[0].bytes) < bytes) return changed()
   return ok({ ref, ...stat.value })
 }
 
 /**
- * Check the confirmed directory against the allowed roots of now. At the import an
- * explicit choice of the user could lie outside of them; a restore comes from the
- * model, so there the roots decide.
+ * Check the confirmed directory again. The user confirmed exactly this path, so it
+ * is checked as their explicit choice and needs no allowed root, as at the import.
+ * It comes from the notice of the plugin: neither the model nor a transcript can
+ * give another one.
  */
 async function confirmedCwd({ seam, config, home }, { cwd }) {
   const mapped = await mapCwd({
-    recorded: cwd, pathMap: [], allowedRoots: config['roots.allowedCwd'], fallbackCwd: config['instructions.fallbackCwd'],
-    userDir: config['instructions.userClaudeDir'], storeRoot: config['store.dir'], home,
+    userChoice: cwd, allowedRoots: config['roots.allowedCwd'], userDir: config['instructions.userClaudeDir'], storeRoot: config['store.dir'], home,
   }, seam)
   if (isErr(mapped)) return mapped
-  return mapped.value.cwdLocal === cwd ? ok(cwd) : err('cwd-not-allowed', 'The confirmed directory is not in the allowed roots, or leads to another place now.')
+  return mapped.value.cwdLocal === cwd ? ok(cwd) : err('cwd-not-allowed', 'The confirmed directory leads to another place now.')
 }
 
 /** Check and scan one child. Its lines are not read for their text yet. */

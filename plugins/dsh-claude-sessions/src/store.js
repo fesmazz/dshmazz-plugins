@@ -322,8 +322,8 @@ export function createStore({ seam, config, now = Date.now }) {
     return readLineFile(seam, ref, node, limits)
   }
 
-  async function probeHeads(refs, { signal } = {}) {
-    return probeHeadsFile(seam, refs, { signal, limits })
+  async function probeHeads(refs, { signal, headBytes } = {}) {
+    return probeHeadsFile(seam, refs, { signal, limits, headBytes })
   }
 
   async function relatedIndex({ folderKeys, signal } = {}) {
