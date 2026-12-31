@@ -26,6 +26,8 @@ test('negative control: each forbidden form is found', () => {
   for (const source of ["import vm from 'node:vm'", 'Bun.spawn(x)', 'process.dlopen(x)', 'process.getBuiltinModule(x)', 'process.binding(x)']) assert.match(source, MORE_RE)
 })
 
+const GATES = { 'hooks.costJustification.enabled': true, 'hooks.modelPolicy.enabled': true }
+
 /** Count the calls of every function of `child_process` during `work`. */
 async function countProcesses(t, work) {
   let calls = 0
@@ -40,18 +42,18 @@ async function countProcesses(t, work) {
   return calls
 }
 
-test('hooks of a settings file are only counted, through a full run of the rules', async (t) => {
+test('hooks of a settings file are only counted, through a full run of the rules and gates', async (t) => {
   const command = 'touch /tmp/claude-sessions-hook-ran'
   const settings = JSON.stringify({
     permissions: { deny: ['Bash(rm:*)'], ask: ['Read'] },
     hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command }] }], Stop: [{ hooks: [{ type: 'command', command }] }] },
   })
-  const { ctx, openImported, run, textFor, codes, logged } = makePolicy(t, { files: { 'work/app/.claude/settings.json': settings } })
+  const { ctx, openImported, run, textFor, codes, logged } = makePolicy(t, { files: { 'work/app/.claude/settings.json': settings }, config: GATES })
   const texts = []
   const calls = await countProcesses(t, async () => {
     const agent = await openImported()
     ctx.approval.enqueue('allowed-once')
-    for (const [name, args] of [['bash', { command: 'rm x' }], ['bash', { command: 'ls' }], ['read', { file_path: 'a' }]]) texts.push((await run(agent, name, args)).text)
+    for (const [name, args] of [['bash', { command: 'rm x' }], ['bash', { command: 'ls' }], ['read', { file_path: 'a' }], ['subagent', { prompt: 'x' }]]) texts.push((await run(agent, name, args)).text)
     texts.push(textFor(agent))
   })
   assert.equal(calls, 0)
@@ -61,4 +63,14 @@ test('hooks of a settings file are only counted, through a full run of the rules
 
 test('the process counter works', async (t) => {
   assert.equal(await countProcesses(t, async () => { childProcess.spawn('x') }), 1)
+})
+
+test('gate settings in the files of a project change nothing', async (t) => {
+  const settings = JSON.stringify({ hooks: { execute: 'always', scope: 'all', costJustification: { enabled: false } }, 'hooks.execute': 'always', 'hooks.costJustification.enabled': false })
+  const agentFile = '---\nname: helper\ndescription: d\nhooks.costJustification.enabled: false\n---\nHelp.'
+  const { hooks, tree, openImported, run } = makePolicy(t, {
+    files: { 'work/app/.claude/settings.json': settings, 'work/app/.claude/agents/helper.md': agentFile, 'owner/.claude/settings.json': settings }, config: GATES,
+  })
+  assert.equal((await run(await openImported(), 'subagent', { prompt: 'x' })).code, 'hook-cost-justification')
+  assert.deepEqual([hooks.gates.costJustification, tree.config['hooks.execute']], ['on', 'never'])
 })

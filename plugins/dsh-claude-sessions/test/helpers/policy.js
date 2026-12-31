@@ -94,7 +94,7 @@ export function makePolicy(t, { rules, before = () => {}, hooks: services = {}, 
   const { ctx, tree, codes, open } = delivery
   completeContext(ctx)
   before(ctx)
-  const hooks = registerHooks(ctx, { config: tree.config, governedBy, seam: tree.seam, home: tree.home, count: (code) => codes.push(code), ...services })
+  const hooks = registerHooks(ctx, { config: tree.config, rowConfig: options.config, governedBy, seam: tree.seam, home: tree.home, count: (code) => codes.push(code), ...services })
   return {
     ...delivery,
     hooks,
