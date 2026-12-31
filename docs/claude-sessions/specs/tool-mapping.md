@@ -284,11 +284,11 @@ No question is open. Settled with the architecture and the other specs:
 | # | Criterion | Proven by | Status |
 |---|---|---|---|
 | 1 | Every tool in the VF inventory has a table row with a disposition | `toolmap.test.js` (inventory list fixture) | Passing |
-| 2 | Each mapped call validates against the live DSH schema fixture | `toolmap-schema.test.js` (c) | Pending |
+| 2 | Each mapped call validates against the live DSH schema fixture | `toolmap-schema.test.js` (c) | Pending: passes against schemas written from the published source of 0.2.2-rc.5; the live capture of 3.8 is still to do |
 | 3 | Alias drift (all keys of 3.2) is accepted; `new_string: ""` survives | `toolmap-drift.test.js` | Passing |
-| 4 | No `map` result carries a key that is not in the DSH schema | `toolmap-schema.test.js` | Pending |
-| 5 | Unsupported and unknown tools produce the exact texts of 3.7 and appear in `unavailable()` | `toolmap-notes.test.js` | Pending |
-| 6 | All result part types become `Text` or `Image` with the rules of section 4 | `toolmap-results.test.js` | Pending |
+| 4 | No `map` result carries a key that is not in the DSH schema | `toolmap-schema.test.js` | Pending: passes against schemas written from the published source of 0.2.2-rc.5; the live capture of 3.8 is still to do |
+| 5 | Unsupported and unknown tools produce the exact texts of 3.7 and appear in `unavailable()` | `toolmap-notes.test.js` | Passing |
+| 6 | All result part types become `Text` or `Image` with the rules of section 4 | `toolmap-results.test.js` | Passing |
 | 7 | The module is pure and never throws on hostile input | `toolmap-pure.test.js`, `toolmap-hostile.test.js` | Passing |
 | 8 | No call from a transcript is ever executed by this module (it is pure); the seed-level proof (AC-10, INV-4) is owned by session-import | `toolmap-pure.test.js` (module), the seed-level replay test of session-import (one owner) | Pending |
 | 9 | `update_plan` becomes `todo_write` with coerced statuses; status vocabulary | `toolmap.test.js` | Verify: TM-V2 (`advance`, `done`, `start` semantics; statuses), needs key census |

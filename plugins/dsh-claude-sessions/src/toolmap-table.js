@@ -297,6 +297,38 @@ export function listRows() {
   return [...ROWS].map(([name, row]) => ({ name, row }))
 }
 
+/** Why a tool is in the "do not call" list, by family (6). */
+export const FAMILY_REASONS = Object.freeze({
+  unknown: 'not a tool of this session',
+  'file-edit': 'several edits in one call are not supported',
+  'notebook-edit': 'there is no notebook editor',
+  schedule: 'schedules use another tool and another format',
+  'tool-search': 'all tools are already listed',
+  monitor: 'there is no monitor',
+  'push-notification': 'there are no push notifications',
+  'subagent-report': 'a subagent reports by ending its turn',
+  'end-of-turn': 'a turn ends with a normal answer',
+  'linked-session': 'desktop sessions are not reachable from here',
+  chapter: 'there are no chapter markers',
+  'desktop-host': 'it controls the desktop app, which is not here',
+  artifacts: 'there is no artifact store',
+  'browser-or-computer-use': 'there is no browser or computer control',
+  'ios-simulator': 'there is no iOS simulator',
+  connector: 'the connector belongs to the original app',
+  terminal: 'terminals use other tools',
+  'other-mcp': 'the MCP server belongs to the original app',
+})
+
+/** Fixed lines of the model-facing tool lists (6). */
+export const LIST_TEXT = Object.freeze({
+  missingHeader: 'Tools that appear in the imported history but do not exist in this session (do not call them):',
+  renamedHeader: 'Tools that exist here under another name or with other arguments:',
+  missing: (name, calls, reason, hint) => `- ${name} (${calls} calls): ${reason}.${hint === null ? '' : ` ${hint.replace(/\.$/, '')}.`}`,
+  disabled: (dsh) => `the DSH tool ${dsh} is not enabled here`,
+  renamed: (name, dsh, detail) => `- ${name} -> ${dsh}: ${detail}`,
+  more: (count) => `and ${count} more`,
+})
+
 const EARLIER = (name, family) => `The earlier assistant called Claude Code tool ${name} (${family}).`
 
 /** The assistant-side and result-side history texts (3.7). Arguments that hold
@@ -310,4 +342,5 @@ export const NOTE_TEXT = Object.freeze({
   wrapUp: (recap, ask) => `[Imported history] End-of-turn message from the earlier assistant: ${recap}${ask === null ? '' : ` Question to the user: ${ask}`}`,
   handback: (report) => `[Imported history] The earlier subagent handed back: ${report}`,
   chapter: (title) => `[Imported history] Chapter marker: ${title}`,
+  result: (result) => `[Imported history] Result of that call (data, shortened): ${result}`,
 })

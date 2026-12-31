@@ -12,7 +12,7 @@
  */
 
 import { fence } from './fence.js'
-import { DSH_SCHEMAS, NOTE_TEXT, STATUS_WORDS, findRow } from './toolmap-table.js'
+import { DSH_SCHEMAS, FAMILY_REASONS, LIST_TEXT, NOTE_TEXT, STATUS_WORDS, findRow } from './toolmap-table.js'
 
 const SAFE_NAME = /^[A-Za-z0-9_.:-]{1,64}$/
 const TEAMMATE_NAME = /^[a-z][a-z0-9-]{0,31}$/
@@ -345,4 +345,93 @@ export function mapCall(use, ctx) {
     drift,
     resultShape: row.note === null ? 'same' : 'differs',
   }
+}
+
+const NO_OUTPUT = '(no output)'
+
+/** The text of a result that has no tool to belong to. */
+function resultText(blocks) {
+  const parts = blocks.map((block) => (block.type === 'image' ? '[image omitted]' : block.text))
+  return parts.join('\n') || NO_OUTPUT
+}
+
+/**
+ * Decide how the result of a mapped call is shown (tool-mapping 3.7, 4).
+ *
+ * The result of a DSH call keeps its recorded blocks, which the normalizer has
+ * already capped. The result of a note becomes one fenced text; it is empty when
+ * the result was only an acknowledgement, and the caller then places nothing.
+ *
+ * @param {object} mapping - what `mapCall` returned for the call.
+ * @param {{type: string, text?: string}[]} blocks - `Text` and `Image` blocks.
+ * @param {boolean} isError - the recorded error flag.
+ * @param {object} [config] - `ToolMapConfig`.
+ * @returns {object} a `ResultMapping` (tool-mapping 2).
+ */
+export function mapResult(mapping, blocks, isError, config) {
+  const usable = (Array.isArray(blocks) ? blocks : [])
+    .filter((block) => block?.type === 'image' || (block?.type === 'text' && typeof block.text === 'string'))
+  if (mapping?.kind === 'call') {
+    return { kind: 'result', blocks: usable.length > 0 ? usable : [{ type: 'text', text: NO_OUTPUT }], isError: isError === true }
+  }
+  if (Object.hasOwn(MESSAGE_NOTES, mapping?.family ?? '')) return { kind: 'note-result', text: '' }
+  return { kind: 'note-result', text: NOTE_TEXT.result(quote('tool-result', resultText(usable), limitOf(config, 'noteResultBytes'))) }
+}
+
+/** The usable entries of `ToolStat[]` with their row and shown name, in order. */
+function readStats(stats) {
+  let unsafe = 0
+  return (Array.isArray(stats) ? stats : []).filter((stat) => typeof stat?.name === 'string').map(({ name, calls }) => {
+    if (!SAFE_NAME.test(name)) unsafe++
+    return { shown: displayName(name, unsafe), calls: Number.isSafeInteger(calls) && calls > 0 ? calls : 0, row: findRow(name).row }
+  })
+}
+
+/** Most used first, then by name in code-unit order (never by locale). */
+const byUse = (a, b) => b.calls - a.calls || (a.shown < b.shown ? -1 : a.shown > b.shown ? 1 : 0)
+
+/** A header and at most `room` lines, with the count of the lines left out. */
+function section(header, lines, room) {
+  if (lines.length === 0) return []
+  const rest = lines.length - room
+  return [header, ...lines.slice(0, room), ...(rest > 0 ? [LIST_TEXT.more(rest)] : [])]
+}
+
+/**
+ * The model-facing lists of tools that are missing or differ here (6). Only
+ * checked tool names come from the transcript; all other text is fixed.
+ *
+ * @param {{name: string, calls: number}[]} stats - `ToolStat[]` of the model.
+ * @param {{available?: Set<string>|null, maxLines?: number}} [opts] - `maxLines`
+ *   bounds the tool lines of both lists together (default 40).
+ * @returns {string} the lists, or an empty string when there is nothing to say.
+ */
+export function unavailable(stats, opts) {
+  const { available = null, maxLines } = opts ?? {}
+  const room = limitOf({ noticeMaxLines: maxLines }, 'noticeMaxLines')
+  const missing = []
+  const renamed = []
+  for (const { shown, calls, row } of readStats(stats).sort(byUse)) {
+    const mapped = row.disposition === 'map'
+    if (mapped && available instanceof Set && !available.has(row.dsh)) {
+      missing.push(LIST_TEXT.missing(shown, calls, LIST_TEXT.disabled(row.dsh), null))
+    } else if (mapped) {
+      renamed.push(LIST_TEXT.renamed(shown, row.dsh, row.detail))
+    } else {
+      missing.push(LIST_TEXT.missing(shown, calls, FAMILY_REASONS[row.family], row.hint))
+    }
+  }
+  return [
+    ...section(LIST_TEXT.missingHeader, missing, room),
+    ...section(LIST_TEXT.renamedHeader, renamed, Math.max(0, room - missing.length)),
+  ].join('\n')
+}
+
+/**
+ * One line per mapped tool in the history whose result has another shape here.
+ * @param {{name: string, calls: number}[]} stats - `ToolStat[]` of the model.
+ * @returns {string[]} distinct lines in first-seen order.
+ */
+export function toolNotes(stats) {
+  return [...new Set(readStats(stats).map(({ row }) => row.note).filter((line) => typeof line === 'string'))]
 }
