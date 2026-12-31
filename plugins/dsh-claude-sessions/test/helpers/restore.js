@@ -9,7 +9,9 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { ancestryOf, governedBy, registerDelivery, rootIdOf } from '../../src/deliver.js'
 import { registerHooks } from '../../src/hooks.js'
+import { createLinkBoard } from '../../src/links-board.js'
 import { createChildLimits } from '../../src/links-limit.js'
+import { createMessageBound } from '../../src/links-messages.js'
 import { createTeammates } from '../../src/links-restore.js'
 import { createService } from '../../src/service.js'
 import { createStore } from '../../src/store.js'
@@ -26,15 +28,19 @@ export const treeOf = (count, options) => (at) => family(at.project, count, opti
 
 /** Register the delivery, the rules, the tool limit and the teammates on `ctx`. */
 export function wire(ctx, { config, seam, home, rowConfig, count = () => {} }) {
-  registerDelivery(ctx, { config, seam, home, count, sessions: ctx.sessions, persistence: ctx.sessionPersistence, subagents: ctx.subagents, agents: ctx.agents, tools: ctx.tools })
+  const board = createLinkBoard()
+  registerDelivery(ctx, { config, seam, home, count, linkText: board.textFor, sessions: ctx.sessions, persistence: ctx.sessionPersistence, subagents: ctx.subagents, agents: ctx.agents, tools: ctx.tools })
   const limits = createChildLimits({ tools: ctx.tools, ancestryOf, namesOf: ctx.subagents.namesOf })
   const teammates = createTeammates({ subagents: ctx.subagents, agents: ctx.agents, limits })
   ctx.on('agent/created', limits.onCreated)
   ctx.tools.guard(limits.guard)
   ctx.on('agent/pre-step', teammates.onPreStep, { prepend: true })
   ctx.subagents.registerProvider(teammates.provider)
+  const bound = createMessageBound({ config, subagents: ctx.subagents, ancestryOf, rootIdOf })
+  ctx.on('tools/pre-execute', bound.onPreExecute, { prepend: true })
+  ctx.tools.guard(bound.guard)
   const hooks = registerHooks(ctx, { config, rowConfig, governedBy, rootIdOf, seam, home, subagents: ctx.subagents, agents: ctx.agents })
-  return { limits, teammates, hooks }
+  return { limits, teammates, hooks, bound, board }
 }
 
 /**
@@ -51,8 +57,8 @@ export async function makeRestore(t, { count = 2, children = [1, 2], args = {}, 
   for (const name of TOOL_NAMES) if (ctx.tools.get(name) === undefined) ctx.tools.register({ name })
   // The parts that need the project come with the first call.
   let parts
-  const teammates = new Proxy({}, { get: (_, key) => parts.teammates[key] })
-  const setup = makeService(t, { transcripts, config, files, ctx, ...(watchStore && { watchStore }), deps: { teammates, ...deps } })
+  const late = (part) => new Proxy({}, { get: (_, key) => parts[part][key] })
+  const setup = makeService(t, { transcripts, config, files, ctx, ...(watchStore && { watchStore }), deps: { teammates: late('teammates'), board: late('board'), ...deps } })
   const { tree } = setup
   parts = wire(ctx, { config: tree.config, seam: tree.seam, home: tree.home, rowConfig: config })
 
@@ -89,7 +95,7 @@ export async function makeRestore(t, { count = 2, children = [1, 2], args = {}, 
       ctx.systemPrompt.contexts.length = 0
       const newConfig = { ...tree.config, ...change }
       parts = wire(ctx, { config: newConfig, seam: tree.seam, home: tree.home, rowConfig: { ...config, ...change } })
-      const service = createService(ctx, newConfig, { seam: tree.seam, home: tree.home, env: { DSH_HOME: join(tree.root, 'dsh') }, teammates: parts.teammates, store: watch(createStore({ seam: tree.seam, config: newConfig })) })
+      const service = createService(ctx, newConfig, { seam: tree.seam, home: tree.home, env: { DSH_HOME: join(tree.root, 'dsh') }, teammates: parts.teammates, board: parts.board, store: watch(createStore({ seam: tree.seam, config: newConfig })) })
       for (const definition of toolDefinitions(service)) setup.tools.set(definition.name, definition)
       return open()
     },

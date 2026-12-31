@@ -41,6 +41,9 @@ const failed = (message) => err('child-failed', message)
 
 // ---- teammates ----
 
+/** True for the row of `listDescendants` of a child that this plugin restored. */
+export const isRestoredRow = ({ depth, label }) => depth === 1 && typeof label === 'string' && label.startsWith(LABEL)
+
 const isStandby = ({ source, content }) => source?.kind === 'user' && content?.[0]?.text === STANDBY_TEXT
 /** Notices of DSH, such as that of the directory, are no work for the child. */
 const isWork = (message) => ['user', 'agent-message'].includes(message.source?.kind) && !isStandby(message)
@@ -140,7 +143,7 @@ function startFailure(error) {
 // ---- one child ----
 
 /** The transcript of an entry, when it is the one that was confirmed. It may have grown. */
-async function confirmedFile({ store }, { uuid, folderKey, bytes, head }, signal) {
+export async function confirmedFile({ store }, { uuid, folderKey, bytes, head }, signal) {
   const ref = { folderKey, transcriptId: uuid }
   const stat = await store.stat(ref)
   const probed = await store.probeHeads([ref], { signal })
@@ -174,7 +177,7 @@ async function openChild(services, [localId, entry], admission) {
 }
 
 /** True when the file still starts as confirmed and was only added to since `file`. */
-async function isSameFile(services, entry, { size, mtimeMs, ctimeMs }, signal) {
+export async function isSameFile(services, entry, { size, mtimeMs, ctimeMs }, signal) {
   const now = await confirmedFile(services, entry, signal)
   if (isErr(now) || now.value.size < size) return false
   return now.value.size > size || (now.value.mtimeMs === mtimeMs && now.value.ctimeMs === ctimeMs)
@@ -254,7 +257,7 @@ export async function restoreLinked(services, { agent, marker, entries }, admiss
     return signal.aborted ? aborted() : err('unsupported-dsh', 'DSH could not list the teammates of this Session. Nothing was restored.')
   }
   const fresh = entries.filter(([, { name }]) => !existing.has(name))
-  const restoredBefore = [...existing.values()].filter(({ label }) => label?.startsWith(LABEL)).length
+  const restoredBefore = [...existing.values()].filter(isRestoredRow).length
   if (restoredBefore + fresh.length > config['links.maxChildren']) return err('too-large', 'This Session would have more restored linked sessions than links.maxChildren.')
 
   const request = { agent, marker, allow: visibleTools(teammates, agent) }

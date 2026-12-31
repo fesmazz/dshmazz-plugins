@@ -11,15 +11,16 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { approvalText, askApproval, restoreApprovalText } from './approval.js'
-import { readArguments } from './arguments.js'
+import { READ_ARGUMENTS, readArguments } from './arguments.js'
 import { registerCodes } from './codes.js'
 import { MAX_IMPORTS, NOTICE_WINDOW, createLedger, noticeTextOf, readLinked, sessionIdFor } from './continuation.js'
-import { isContinued } from './deliver.js'
+import { isContinued, rootIdOf } from './deliver.js'
 import { cleanPath, cleanTitle, cleanWarnings, isoTime } from './display.js'
 import { createGate, readCharge } from './gate.js'
 import { availableTools, routeOf, routeOfAgent, serviceOf } from './host.js'
 import { earlierImport, importSession } from './import.js'
 import * as ledgerFiles from './ledger-fs.js'
+import { createReadBudget, quotedBytes, readPage, searchLinked } from './links-read.js'
 import { restoreLinked } from './links-restore.js'
 import { createListings, createPreviews } from './references.js'
 import { err, isErr, ok } from './result.js'
@@ -67,6 +68,7 @@ function partsOf(config, { seam, now = Date.now, env = process.env, ...rest }) {
     ledger: createLedger({ config, env, files: ledgerFiles, now }),
     random: () => randomBytes(2).toString('hex'),
     newId: randomUUID,
+    deadline: (ms) => AbortSignal.timeout(ms),
     ...rest,
   }
 }
@@ -114,14 +116,16 @@ const namesOf = (children) => children.map(({ localId, name }) => ({ localId, na
  *   `registerHooks`, for the texts; default all off.
  * @param {AbortSignal} [deps.unload] - aborts running work when the plugin ends.
  * @param {object} [deps.teammates] - of `createTeammates`; without it nothing can be restored.
- *   The other parts (`seam`, `store`, `ledger`, `now`, `random`, `newId`, `home`,
- *   `env`, `loadPack`) have defaults.
- * @returns {{list: Function, preview: Function, import: Function, links: Function, restore: Function}}
+ * @param {object} [deps.board] - of `createLinkBoard`; it gets what a restore and a
+ *   links report found out, for the text of the instruction provider.
+ *   The other parts (`seam`, `store`, `ledger`, `now`, `random`, `newId`,
+ *   `deadline`, `home`, `env`, `loadPack`) have defaults.
+ * @returns {{list: Function, preview: Function, import: Function, links: Function, restore: Function, read: Function}}
  *   each takes one request `{agent, channel, args, signal}` and returns a `Result`.
  *   `channel` is `tool` (default) or `command`; `args` are the unchecked arguments.
  *   `import` and `restore` also take `toolName` and `callId`, for the question to the user.
  */
-export function createService(ctx, config, { isSupported = true, unload, gates = GATES_OFF, teammates, ...deps } = {}) {
+export function createService(ctx, config, { isSupported = true, unload, gates = GATES_OFF, teammates, board, ...deps } = {}) {
   const parts = isSupported ? partsOf(config, deps) : undefined
   const services = { ...parts, config, gates }
   const { store, ledger, now, random } = services
@@ -371,6 +375,7 @@ export function createService(ctx, config, { isSupported = true, unload, gates =
         const stat = activeId === null || folderKey === null ? undefined : await store.stat({ folderKey, transcriptId: activeId })
         if (stat?.ok) sizes[key] = stat.value.size
       }
+      if (request.args.session === undefined) board?.setGraph(request.session.id, graph.value)
       const nodes = graph.value.nodes.map((node) => ({ ...node, cwdRecorded: cleanPath(node.cwdRecorded) }))
       return ok({ transcriptId: target.value.transcriptId, graph: { ...graph.value, nodes }, sizes, warnings: [] })
     })
@@ -418,11 +423,21 @@ export function createService(ctx, config, { isSupported = true, unload, gates =
         const now = await recheckTree(services, { ref, options, children }, admission)
         if (isErr(now)) return now
         if (now.value.token !== token || !sameOptions(route, routeOfAgent(agent))) return stalePreview()
-        return restoreLinked({ ...writingServices(), teammates }, { agent, marker, entries: [[localId, entry]] }, admission)
+        return restoreEntries({ agent, marker, entries: [[localId, entry]] }, admission)
       })
     } finally {
       asked.delete(entry.uuid)
     }
+  }
+
+  /** The confirmed list, read from the Session each time and never from a cache or a link. */
+  const confirmedList = (session) => readLinked(noticeTextOf(session.snapshotEvents(0, NOTICE_WINDOW)), { maxChildren: config['links.maxChildren'] })
+
+  /** Restore entries of a list and keep the outcome for the provider text. */
+  async function restoreEntries({ agent, marker, entries }, admission) {
+    const restored = await restoreLinked({ ...writingServices(), teammates }, { agent, marker, entries }, admission)
+    if (!isErr(restored)) board?.setRows(agent.session.id, restored.value.children)
+    return restored
   }
 
   const restore = method(RESTORE_ARGUMENTS, async (request) => {
@@ -432,16 +447,50 @@ export function createService(ctx, config, { isSupported = true, unload, gates =
     const marker = isContinued(agent)
     if (marker === undefined || marker.role !== 'root') return err('not-continued', 'This Session continues no Claude Code session, so it has no linked session to restore.')
     if (teammates === undefined || typeof serviceOf(ctx, 'subagents')?.startActivation !== 'function') return unsupported()
-    // The list is read from the Session each time and never from a cache or a link.
-    const linked = readLinked(noticeTextOf(session.snapshotEvents(0, NOTICE_WINDOW)), { maxChildren: config['links.maxChildren'] })
+    const linked = confirmedList(session)
     const ids = args.linkedIds ?? Object.keys(linked)
     const unlisted = ids.filter((id) => !Object.hasOwn(linked, id))
     if (unlisted.length > 0) {
       return ids.length === 1 ? restoreUnlisted(request, { marker, linked }, ids[0])
         : notOnList('A linked session of this call was not confirmed at the import. Restore it in a call of its own, so that the user can be asked about it.')
     }
-    return gate.run({ signal }, (admission) => restoreLinked({ ...writingServices(), teammates }, { agent, marker, entries: ids.map((id) => [id, linked[id]]) }, admission))
+    return gate.run({ signal }, (admission) => restoreEntries({ agent, marker, entries: ids.map((id) => [id, linked[id]]) }, admission))
   })
 
-  return Object.freeze({ list, preview, import: importOne, links, restore })
+  const budget = createReadBudget(config)
+
+  /** The number of the open turn; undefined when DSH does not tell it. */
+  function turnOf(session) {
+    try {
+      return serviceOf(ctx, 'agents').turnBoundaryOf(session).lastTurn
+    } catch {
+      return undefined
+    }
+  }
+
+  const read = method(READ_ARGUMENTS, async ({ agent, session, args, signal }) => {
+    const { linkedId, before, limit, query } = args
+    if (isContinued(agent)?.role !== 'root') return err('not-continued', 'This Session continues no Claude Code session, so it has no linked session to read.')
+    if (query === undefined && linkedId === undefined) return err('bad-arguments', 'Name the linked session in `linkedId`, or give a `query`.')
+    if (query !== undefined && (before !== undefined || limit !== undefined)) return err('bad-arguments', '`before` and `limit` are for a page and not for a search with `query`.')
+    const linked = confirmedList(session)
+    if (linkedId === undefined ? Object.keys(linked).length === 0 : !Object.hasOwn(linked, linkedId)) return notOnList('Only a linked session that the user confirmed at the import can be read.')
+    const counted = budget.countCall(session.id, turnOf(session))
+    if (isErr(counted)) return counted
+
+    const entry = linked[linkedId]
+    const found = await gate.run({ signal }, async (admission) => {
+      if (query !== undefined) {
+        const entries = linkedId === undefined ? Object.entries(linked) : [[linkedId, entry]]
+        return searchLinked(services, { entries, query, deadline: services.deadline(config['links.searchTimeMs']) }, admission)
+      }
+      const locked = admission.lock(entry.uuid)
+      return isErr(locked) ? locked : readPage(services, { entry, before, limit: Math.min(limit ?? Infinity, config['links.readLines']) }, admission)
+    })
+    if (isErr(found)) return found
+    const taken = budget.take(rootIdOf(agent), quotedBytes(found.value.hits ?? found.value.messages))
+    return isErr(taken) ? taken : ok({ ...(query === undefined ? { linkedId, name: entry.name } : { query }), ...found.value, warnings: [] })
+  })
+
+  return Object.freeze({ list, preview, import: importOne, links, restore, read })
 }

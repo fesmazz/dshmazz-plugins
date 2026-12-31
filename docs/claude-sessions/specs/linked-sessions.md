@@ -220,13 +220,13 @@ Fixtures are synthetic: `test/fixtures/make-links.js` generates parent and child
 | 9 | Id length range and reminder wording | probe | Verify: LS-V1 |
 | 10 | Registry location (a later resolver) | owner | Verify: LS-V4 |
 | 11 | A historic message is never executed or turned into a live message; a child has at most the root's tools, its own checked cwd, the root's route and the default preset; an id off the list is refused (T-38, T-48, AC-43) | `linked-confused-deputy.test.js` | Passing; Verify: LS-V5 |
-| 12 | Restore starts no agent and sends no message; active children and messages are capped per child and per tree; a loop stops at the tree cap (T-47, AC-42; the cap keys are `links.maxMessagesPerChild` and `links.maxMessagesPerTree`) | `links-amplification.test.js` | Pending |
+| 12 | Restore starts no agent and sends no message; active children and messages are capped per child and per tree; a loop stops at the tree cap (T-47, AC-42; the cap keys are `links.maxMessagesPerChild` and `links.maxMessagesPerTree`) | `links-amplification.test.js` | Passing |
 | 13 | The `start_session` / `hand_off_to_session` mapped call matches the real input keys | key census (tool-mapping 8.2) | Verify: LS-V7 |
 | 14 | Restore uses exactly the confirmed transcript, cwd and fingerprint; a planted newer transcript never replaces a confirmed child (AC-49) | `links-confirmed-binding.test.js` | Passing; Verify: LS-V8 |
-| 15 | `claude_sessions_links_read` reads only confirmed children, masked, within the per-turn, per-tree and time budgets (AC-52) | `links-read-budget.test.js` | Pending |
+| 15 | `claude_sessions_links_read` reads only confirmed children, masked, within the per-turn, per-tree and time budgets (AC-52) | `links-read-budget.test.js` | Passing |
 | 16 | A child's tool restriction is applied at its `agent/created` and fails closed: a child that cannot be restricted is blocked (AC-59) | `links-restrict-failclosed.test.js` | Passing; Verify: LS-V5 |
 | 17 | Link names, notes and mapped history calls are rendered as specified | `links-notes.test.js` | Passing |
-| 18 | `claude_sessions_links_read` pages, searches and caps | `links-read.test.js` | Pending |
+| 18 | `claude_sessions_links_read` pages, searches and caps | `links-read.test.js` | Passing |
 
 ## 14. Agreements with other specifications
 

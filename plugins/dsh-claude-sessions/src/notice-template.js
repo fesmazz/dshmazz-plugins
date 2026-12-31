@@ -15,7 +15,7 @@ import { linkedLine, markerLine, skillsLine } from './continuation.js'
 import { fence } from './fence.js'
 import { KNOWN_TYPES } from './format.js'
 import { hookFallbackText } from './hooks.js'
-import { peerMessageText } from './links.js'
+import { graphLines, peerMessageText } from './links.js'
 import { truncateUtf8, utf8ByteLength } from './text.js'
 import { LIST_TEXT, listRows } from './toolmap-table.js'
 import { toolNotes, unavailable } from './toolmap.js'
@@ -283,6 +283,35 @@ export function missingToolLines(isVisible) {
     .map(({ name, row }) => `- ${name}: ${LIST_TEXT.disabled(row.dsh)}.`)
 }
 
+/** Lines on unresolved links and on relations, each. */
+const MAX_LINK_LINES = 40
+
+const capped = (lines) => (lines.length > MAX_LINK_LINES ? [...lines.slice(0, MAX_LINK_LINES), LIST_TEXT.more(lines.length - MAX_LINK_LINES)] : lines)
+
+/**
+ * The linked sessions as the provider text names them (linked-sessions 7): ids,
+ * teammate names and states, and no text of a transcript.
+ * @param {Record<string, {name: string, status: string}>} rows - by local id.
+ * @param {object} [graph] - the last `LinkGraph` of the transcript, when there is one.
+ * @returns {string} '' when there is nothing to say.
+ */
+export function linkedText(rows, graph) {
+  const named = Object.entries(rows).map(([localId, { name, status }]) => `${localId} = teammate ${name} (${status})`)
+  const others = (graph?.nodes ?? []).filter(({ localId, status }) => localId !== null && status !== 'resolved' && !Object.hasOwn(rows, localId))
+    .map(({ localId }) => `${localId} = no teammate (unresolved)`)
+  const relations = graph === undefined ? [] : graphLines(graph)
+  if (named.length + others.length + relations.length === 0) return ''
+  return [
+    'Linked sessions of the imported session:',
+    ...named,
+    ...capped(others),
+    ...sentence(named.length > 0, 'To message a linked session use `send_message` with the teammate name; to read its transcript use `claude_sessions_links_read`.'),
+    ...sentence(Object.values(rows).some(({ status }) => status !== 'restored'), 'One that is pending or failed cannot work until `claude_sessions_restore_links` has restored it.'),
+    ...sentence(relations.length > 0, 'What they did in the original session:'),
+    ...capped(relations),
+  ].join('\n')
+}
+
 const sectionName = ({ origin, relPath }) => (relPath === '' ? origin : `${origin}, ${relPath}`)
 const sectionBlock = (section, text = section.text) => `Instructions from ${sectionName(section)}:\n${fence('instructions', text)}`
 
@@ -316,18 +345,20 @@ function cutBlock(section, maxBytes, fits) {
 
 /**
  * The provider text of a marked Session (6.2): the rules, the hook paragraph, the
- * instruction sections that DSH does not render, and the tools missing here.
+ * instruction sections that DSH does not render, the tools missing here and the
+ * linked sessions.
  *
  * Over the limit the broadest sections go first, each with the files it imports;
  * the last one left is cut. The rules are never cut, so a limit that is too small
  * for them is exceeded. The same input gives the same text.
  *
  * @param {{sections: object[], ignored: object[]}} pack - an `InstructionPack`.
- * @param {{maxBytes?: number, toolLines?: string[], maxToolLines?: number}} [options]
- *   - `delivery.maxBytes`, the lines of `missingToolLines` and `toolMap.noticeMaxLines`.
+ * @param {{maxBytes?: number, toolLines?: string[], maxToolLines?: number, links?: string}} [options]
+ *   - `delivery.maxBytes`, the lines of `missingToolLines` and `toolMap.noticeMaxLines`;
+ *     `links` is the text of `linkedText`.
  * @returns {string}
  */
-export function instructionText(pack, { maxBytes = DEFAULT_DELIVERY_BYTES, toolLines = [], maxToolLines = DEFAULT_TOOL_LINES } = {}) {
+export function instructionText(pack, { maxBytes = DEFAULT_DELIVERY_BYTES, toolLines = [], maxToolLines = DEFAULT_TOOL_LINES, links = '' } = {}) {
   const head = [RULES, hookFallbackText({ ignored: pack.ignored })]
   // The note of the loader about its own budget is plugin text, not a section.
   const notes = pack.sections.filter(({ kind }) => kind === 'marker').map(({ text }) => text)
@@ -341,7 +372,7 @@ export function instructionText(pack, { maxBytes = DEFAULT_DELIVERY_BYTES, toolL
   const blocks = new Map(kept.map((section) => [section, sectionBlock(section)]))
   const sizes = new Map([...blocks].map(([section, block]) => [section, utf8ByteLength(block) + 2]))
 
-  const render = (parts) => [...head, ...parts, ...notes, omittedLine(omitted), tools].filter((part) => part !== '').join('\n\n')
+  const render = (parts) => [...head, ...parts, ...notes, omittedLine(omitted), tools, links].filter((part) => part !== '').join('\n\n')
   const size = () => utf8ByteLength(render([])) + kept.reduce((sum, section) => sum + sizes.get(section), 0)
   while (kept.length > 1 && size() > maxBytes) {
     const unit = withImports(kept)

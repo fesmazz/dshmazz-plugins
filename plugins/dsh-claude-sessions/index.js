@@ -14,7 +14,9 @@ import { ancestryOf, governedBy, registerDelivery, rootIdOf } from './src/delive
 import { registerHooks } from './src/hooks.js'
 import { isSupportedHost, serviceOf } from './src/host.js'
 import { openProject } from './src/instructions.js'
+import { createLinkBoard } from './src/links-board.js'
 import { createChildLimits } from './src/links-limit.js'
+import { createMessageBound } from './src/links-messages.js'
 import { createTeammates } from './src/links-restore.js'
 import { createService } from './src/service.js'
 import { createSeam } from './src/store-fs.js'
@@ -48,6 +50,7 @@ export function apply(ctx, rawConfig) {
   // Rules and instructions first: they protect Sessions that were imported before,
   // also on a DSH version that this plugin cannot import into.
   const exposure = createSkillExposure({ config, openProject: (cwdLocal) => openProject({ cwdLocal, config, home }, seam) })
+  const board = createLinkBoard()
   registerDelivery(ctx, {
     config, seam, home,
     sessions: serviceOf(ctx, 'sessions'),
@@ -56,6 +59,7 @@ export function apply(ctx, rawConfig) {
     agents,
     subagents,
     exposeSkills: exposure.exposeSkills,
+    linkText: board.textFor,
   })
 
   // The raw row is passed too: normalizing replaces an invalid gate setting with its
@@ -71,6 +75,9 @@ export function apply(ctx, rawConfig) {
   ctx.on('agent/created', limits.onCreated)
   ctx.tools.guard(limits.guard)
   ctx.on('agent/pre-step', teammates.onPreStep, { prepend: true })
+  const messages = createMessageBound({ config, subagents, ancestryOf, rootIdOf })
+  ctx.on('tools/pre-execute', messages.onPreExecute, { prepend: true })
+  ctx.tools.guard(messages.guard)
   ctx.inject(['subagents'], (scope) => { scope.subagents.registerProvider(teammates.provider) })
 
   if (config['skills.expose'] === 'always') {
@@ -81,6 +88,6 @@ export function apply(ctx, rawConfig) {
   ctx.effect(() => () => unload.abort(), 'claude-sessions: stop running work')
   const isSupported = isSupportedHost(ctx)
   if (!isSupported) warn('unsupported-dsh')
-  const service = createService(ctx, config, { isSupported, seam, home, unload: unload.signal, gates: hooks.gates, teammates })
+  const service = createService(ctx, config, { isSupported, seam, home, unload: unload.signal, gates: hooks.gates, teammates, board })
   for (const definition of toolDefinitions(service)) ctx.tools.register(definition)
 }

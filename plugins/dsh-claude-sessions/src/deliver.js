@@ -358,7 +358,7 @@ function endsBefore(work, signal) {
 }
 
 function createLoader(services, count) {
-  const { config, seam, home, tools, persistence, loadPack = loadProjectPack, deadline = (ms) => AbortSignal.timeout(ms) } = services
+  const { config, seam, home, tools, persistence, linkText = () => '', loadPack = loadProjectPack, deadline = (ms) => AbortSignal.timeout(ms) } = services
   const { exposeSkills = createSkillExposure({ config, openProject: (cwdLocal) => openProject({ cwdLocal, config, home }, seam) }).exposeSkills } = services
   /** The running reads of stored parents by Session id, for siblings that are created together. */
   const parentReads = new Map()
@@ -524,15 +524,17 @@ function createLoader(services, count) {
   }
 
   /**
-   * The text for one prompt. Tools can come and go, so their lines are not cached
-   * with the pack. When DSH cannot say which tools there are, the lines are missing.
+   * The text for one prompt. Tools can come and go and linked sessions are restored
+   * later, so their lines are not cached with the pack. When DSH cannot say which
+   * tools there are, the lines are missing.
    */
   function textFor(node, agent) {
-    if (node.entry.state !== 'marked' || node.pack === undefined || typeof tools?.get !== 'function') return node.entry.text
+    if (node.entry.state !== 'marked' || node.pack === undefined) return node.entry.text
     try {
-      const toolLines = missingToolLines((name) => tools.get(name, agent) !== undefined)
-      const key = toolLines.join('\n')
-      if (node.rendered?.key !== key) node.rendered = { key, text: instructionText(node.pack, { ...limits, toolLines }) }
+      const toolLines = typeof tools?.get === 'function' ? missingToolLines((name) => tools.get(name, agent) !== undefined) : []
+      const links = linkText(node.session.id, node.entry.linked)
+      const key = [...toolLines, links].join('\n')
+      if (node.rendered?.key !== key) node.rendered = { key, text: instructionText(node.pack, { ...limits, toolLines, links }) }
       return node.rendered.text
     } catch {
       countOnce(node, 'listener-failed')
@@ -581,6 +583,8 @@ function canReadMarker(sessions) {
  * @param {object} [services.tools] - `ctx.tools`, for the lines on missing tools.
  * @param {object} [services.agents] - `ctx.agents`; agents that exist already are
  *   handled too, as after a reload of the plugin.
+ * @param {(sessionId: string, linked: object) => string} [services.linkText] - the
+ *   lines on the linked sessions, `textFor` of `createLinkBoard`.
  * @param {string} [services.home]
  * @param {Function} [services.loadPack] - default `loadPack` of instructions.js.
  * @param {Function} [services.exposeSkills] - default that of `createSkillExposure`.

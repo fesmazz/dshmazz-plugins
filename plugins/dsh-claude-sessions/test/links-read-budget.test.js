@@ -1,0 +1,146 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createReadBudget } from '../src/links-read.js'
+import { family } from './helpers/service.js'
+import { localOf, makeRestore, treeOf } from './helpers/restore.js'
+
+// AC-52, T-59: only confirmed linked sessions can be read, with secrets masked and
+// within a budget for each turn, each tree and each search. A breach has a code.
+
+const ID = { linkedId: localOf(1) }
+const read = (setup, args = ID, exec = {}) => setup.call('links_read', args, { agent: setup.root, ...exec })
+/** End the open turn of an agent and start the next one. */
+function nextTurn({ session: { events } }) {
+  const { turn } = events.findLast(({ type }) => type === 'turn/start').data
+  for (const [type, data] of [['turn/end', { turn, reason: { kind: 'completed' } }], ['turn/start', { turn: turn + 1 }]]) events.push({ type, seq: events.length, time: 0, data })
+}
+
+test('a turn has links.readsPerTurn reads, whatever they give', async (t) => {
+  const setup = await makeRestore(t, { config: { 'links.readsPerTurn': 3 } })
+  assert.equal((await read(setup)).ok, true)
+  assert.equal((await read(setup, { query: 'x' })).ok, true)
+  assert.equal((await read(setup, { ...ID, before: 'no such line' })).code, 'line-not-found')
+  const refused = await read(setup)
+  assert.deepEqual([refused.code, refused.messages], ['busy', undefined])
+  assert.equal((await read(setup, { linkedId: localOf(9) })).code, 'not-on-list', 'a refused id is not counted')
+  nextTurn(setup.root)
+  assert.equal((await read(setup)).ok, true)
+})
+
+test('without a turn from DSH one count holds for the whole Session', async (t) => {
+  const setup = await makeRestore(t, { config: { 'links.readsPerTurn': 2 } })
+  setup.ctx.agents.turnBoundaryOf = () => { throw new Error('x') }
+  for (const code of [undefined, undefined, 'busy']) {
+    assert.equal((await read(setup)).code, code)
+    nextTurn(setup.root)
+  }
+})
+
+test('the text that a tree may read has a limit, and an answer over it is not given in part', async (t) => {
+  const transcripts = (at) => {
+    const made = family(at.project, 2)
+    for (const one of made.children) for (let i = 0; i < 10; i++) one.prompt('y'.repeat(1000))
+    return made.all
+  }
+  const setup = await makeRestore(t, { transcripts, config: { 'links.readsPerTurn': 100, 'links.readBytesPerTree': 5000 } })
+  const refused = await read(setup)
+  assert.equal(refused.code, 'too-large')
+  assert.doesNotMatch(refused.text, /yyy/)
+  assert.equal((await read(setup, { ...ID, limit: 3 })).messages.length, 3)
+  assert.equal((await read(setup, { linkedId: localOf(2), limit: 3 })).code, 'too-large', 'one budget for all linked sessions')
+  assert.equal((await read(setup, { ...ID, limit: 1 })).ok, true, 'what is left can be used')
+  nextTurn(setup.root)
+  assert.equal((await read(setup, { ...ID, limit: 1 })).code, 'too-large', 'a new turn gives nothing back')
+})
+
+test('a search whose time is over has no answer', async (t) => {
+  for (const at of [0, 3]) {
+    const own = new AbortController()
+    let lines = 0
+    let isArmed = false
+    const setup = await makeRestore(t, {
+      deps: { deadline: () => own.signal },
+      watchStore: (store) => ({ ...store, readLine: (...args) => { if (isArmed && lines++ === at) own.abort(); return store.readLine(...args) } }),
+    })
+    isArmed = true
+    const refused = await read(setup, { query: 'start' })
+    assert.deepEqual([refused.code, refused.hits], ['too-large', undefined])
+    assert.match(refused.message, /links\.searchTimeMs/)
+  }
+  const cancelled = new AbortController()
+  let isArmed = false
+  const setup = await makeRestore(t, { watchStore: (store) => ({ ...store, readLine: (...args) => { if (isArmed) cancelled.abort(); return store.readLine(...args) } }) })
+  isArmed = true
+  assert.equal((await read(setup, { query: 'start' }, { signal: cancelled.signal })).code, 'aborted', 'a cancelled call is no slow search')
+})
+
+test('secrets are masked before the search and before the cut', async (t) => {
+  const token = `ghp_${'a1B2'.repeat(9)}`
+  const transcripts = (at) => {
+    const made = family(at.project, 1)
+    made.children[0].prompt(`the key is ${token} keep it`)
+    return made.all
+  }
+  const setup = await makeRestore(t, { children: [1], transcripts })
+  const page = await read(setup)
+  assert.ok(!JSON.stringify(page.value).includes(token.slice(4)))
+  assert.match(page.text, /\[redacted:/)
+  assert.deepEqual((await read(setup, { query: token.slice(0, 12) })).hits, [], 'a search tells nothing about a masked text')
+  assert.ok(!(await read(setup, { query: 'the key is' })).text.includes(token.slice(4)))
+})
+
+test('a transcript that is not the confirmed one is not read', async (t) => {
+  const setup = await makeRestore(t)
+  const text = readFileSync(setup.files[1], 'utf8')
+  writeFileSync(setup.files[1], text.replace('start', 'other'))
+  assert.equal((await read(setup)).code, 'child-changed')
+  assert.equal((await read(setup, { query: 'other' })).code, 'child-changed')
+  assert.equal((await read(setup, { query: 'other' })).child, localOf(1))
+  rmSync(setup.files[1])
+  assert.equal((await read(setup)).code, 'child-changed')
+})
+
+test('a transcript that is replaced while it is read gives nothing', async (t) => {
+  for (const args of [ID, { query: 'go on' }]) {
+    let isArmed = false
+    const setup = await makeRestore(t, { children: [1], watchStore: (store) => ({ ...store, readLine: async (...rest) => {
+      const line = await store.readLine(...rest)
+      if (isArmed) { isArmed = false; writeFileSync(setup.files[1], readFileSync(setup.files[1], 'utf8').replaceAll('go on', 'no go')) }
+      return line
+    } }) })
+    isArmed = true
+    assert.equal((await read(setup, args)).code, 'child-changed')
+  }
+})
+
+test('a read takes the lock and the budget of the gate and gives them back', async (t) => {
+  let release
+  const waiting = new Promise((resolve) => { release = resolve })
+  let entered
+  const started = new Promise((resolve) => { entered = resolve })
+  let isHeld = false
+  const setup = await makeRestore(t, { watchStore: (store) => ({ ...store, scan: async (...args) => {
+    if (isHeld) { isHeld = false; entered(); await waiting }
+    return store.scan(...args)
+  } }) })
+  isHeld = true
+  const first = read(setup)
+  await started
+  assert.equal((await read(setup)).code, 'busy')
+  assert.equal((await setup.restore(({ linkedIds: [localOf(1)] }))).code, 'busy')
+  release()
+  assert.equal((await first).ok, true)
+  assert.equal((await setup.restore()).ok, true)
+  const small = await makeRestore(t, { transcripts: treeOf(2), config: { 'limits.maxNodes': 1000 } })
+  const agent = await small.restart({ 'import.budgetBytes': 1024 * 1024 })
+  assert.equal((await read(small, ID, { agent })).code, 'too-large')
+})
+
+test('the counts of many Sessions stay bounded', () => {
+  const budget = createReadBudget({ 'links.readsPerTurn': 1, 'links.readBytesPerTree': 10 })
+  assert.deepEqual([budget.countCall('a', 1).ok, budget.countCall('a', 1).code, budget.countCall('a', 2).ok], [true, 'busy', true])
+  assert.deepEqual([budget.take('a', 10).ok, budget.take('a', 1).code, budget.take('b', 11).code], [true, 'too-large', 'too-large'])
+  for (let i = 0; i < 1024; i++) budget.take(`r${i}`, 1)
+  assert.equal(budget.take('a', 10).ok, true, 'the oldest was dropped')
+})
