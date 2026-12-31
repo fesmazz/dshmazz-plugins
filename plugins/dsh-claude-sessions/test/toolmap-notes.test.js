@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { fence } from '../src/fence.js'
 import { mapCall, mapResult, toolNotes, unavailable } from '../src/toolmap.js'
-import { FAMILY_REASONS, listRows } from '../src/toolmap-table.js'
+import { FAMILY_REASONS, NAMED_TOOLS, listRows } from '../src/toolmap-table.js'
 
 // Tool-mapping criterion 5: the exact history texts of 3.7 and the lists of 6.
 
@@ -74,7 +74,7 @@ const STATS = [
 ]
 
 test('unavailable() lists missing tools, then renamed ones, by use and name', () => {
-  assert.equal(unavailable(STATS, { available: new Set(['bash']), maxLines: 40 }), [
+  assert.equal(unavailable(STATS, { available: new Set(['bash', 'job_output']), maxLines: 40 }), [
     'Tools that appear in the imported history but do not exist in this session (do not call them):',
     '- unknown tool #2 (5 calls): not a tool of this session.',
     '- Monitor (3 calls): there is no monitor. Use `bash` with `run_in_background`, then `job_output` with `wait`.',
@@ -117,4 +117,37 @@ test('every family that a note can have has a reason text', () => {
   const listed = [...listRows().filter(({ row }) => row.disposition !== 'map').map(({ name }) => name), ...names]
   for (const line of unavailable(listed.map((name) => ({ name, calls: 1 })), { maxLines: 100 }).split('\n').slice(1)) assert.doesNotMatch(line, /undefined/)
   for (const reason of Object.values(FAMILY_REASONS)) assert.doesNotMatch(reason, /\.$/)
+})
+
+test('a hint is given only when every tool it names is available', () => {
+  const cases = [['Monitor', ['bash', 'job_output']], ['CronCreate', ['schedule_create']], ['MultiEdit', ['edit']], ['mcp__app__terminal', ['terminal_open', 'terminal_send', 'terminal_read']]]
+  for (const [name, tools] of cases) {
+    const stats = [{ name, calls: 1 }]
+    const { hint } = mapCall({ name, input }, { available: new Set(tools) })
+    assert.equal(typeof hint, 'string', name)
+    assert.ok(unavailable(stats, { available: new Set(tools) }).includes(hint.replace(/\.$/, '')), name)
+    for (const missing of tools) {
+      const available = new Set(tools.filter((tool) => tool !== missing))
+      const mapping = mapCall({ name, input }, { available })
+      assert.equal(mapping.hint, null, `${name} without ${missing}`)
+      assert.match(mapping.text, /It does not exist in this session\./)
+      for (const text of [mapping.text, unavailable(stats, { available })]) assert.equal(text.includes(`\`${missing}\``), false)
+    }
+  }
+  // A hint that names no tool does not depend on the list.
+  assert.equal(typeof mapCall({ name: 'mcp__ccd_session__spawn_task', input }, { available: new Set() }).hint, 'string')
+})
+
+test('toolNotes says nothing about a tool that is not available', () => {
+  const stats = [{ name: 'Agent', calls: 1 }, { name: 'Grep', calls: 1 }]
+  assert.equal(toolNotes(stats, { available: new Set(['grep']) }).length, 1)
+  assert.match(toolNotes(stats, { available: new Set(['grep']) })[0], /^`grep`/)
+  assert.deepEqual(toolNotes(stats, { available: new Set() }), [])
+  assert.equal(toolNotes(stats, { available: null }).length, 2)
+})
+
+test('NAMED_TOOLS lists every tool that a row or a hint can name', () => {
+  assert.equal(new Set(NAMED_TOOLS).size, NAMED_TOOLS.length)
+  for (const { row } of listRows()) if (row.dsh !== null) assert.ok(NAMED_TOOLS.includes(row.dsh), row.dsh)
+  for (const tool of ['schedule_create', 'terminal_open', 'terminal_send', 'terminal_read', 'job_output']) assert.ok(NAMED_TOOLS.includes(tool), tool)
 })

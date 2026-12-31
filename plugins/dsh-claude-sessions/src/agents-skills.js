@@ -2,8 +2,8 @@
  * Claude agent definitions and skills of a project (C3;
  * instructions-and-settings.md section 6).
  *
- * Agents are cataloged and never started. Skills are offered to DSH by the
- * names the user saw in the confirmed preview. `tools`, `model`, `hooks` and
+ * Agents are cataloged and never started. Skills are offered to DSH only when
+ * their name, source and file are those of the confirmed preview. `tools`, `model`, `hooks` and
  * `allowed-tools` are data for display and grant or restrict nothing, and no
  * text of a file is executed or expanded.
  *
@@ -276,8 +276,11 @@ export async function loadAgents(gate, count) {
   return { agents: [...agents.values()], hooksIgnored }
 }
 
+/** The spelling of a skill name under which it is offered to DSH; a skill rule is compared in it too. */
+export const normalizeSkillName = (name) => name.normalize('NFC').toLowerCase().replace(/[_ ]/g, '-')
+
 function skillName(value) {
-  const name = typeof value === 'string' ? value.toLowerCase().replace(/[_ ]/g, '-') : ''
+  const name = typeof value === 'string' ? normalizeSkillName(value) : ''
   return NAME_RE.test(name) && DSH_SKILL_NAME_RE.test(name) ? name : null
 }
 
@@ -295,7 +298,7 @@ async function readSkill(gate, { area, segments, labelBase, name: folder }, coun
   }
   return {
     definition: {
-      name, description, relPath: `${labelBase}/${folder}/SKILL.md`, bytes: file.bytes,
+      name, description, source: area, relPath: `${labelBase}/${folder}/SKILL.md`, bytes: file.bytes,
       ignoredKeys: IGNORED_SKILL_KEYS.filter((key) => Object.hasOwn(file.data, key)),
     },
     place: { area, segments, labelBase, name: folder },
@@ -308,11 +311,15 @@ async function readSkill(gate, { area, segments, labelBase, name: folder }, coun
   }
 }
 
-async function scanSkills(gate, count) {
+/**
+ * The skills of both areas; the first of a name wins. `isWanted` leaves a
+ * definition out before that, so that an unwanted file shadows nothing.
+ */
+async function scanSkills(gate, count, isWanted = () => true) {
   const skills = new Map()
   for (const place of await listPlaces(gate, 'skills', { accepts: isValidName, max: MAX_SKILLS, limitCode: 'skills-limit' }, count)) {
     const skill = await readSkill(gate, place, count)
-    if (skill === null) continue
+    if (skill === null || !isWanted(skill.definition)) continue
     if (skills.has(skill.definition.name)) count('skill-shadowed')
     else skills.set(skill.definition.name, skill)
   }
@@ -321,7 +328,8 @@ async function scanSkills(gate, count) {
 
 /**
  * The skills of a project and of the user Claude folder, without their bodies.
- * @returns {Promise<{name: string, description: string, relPath: string, bytes: number, ignoredKeys: string[]}[]>}
+ * @returns {Promise<{name: string, description: string, source: 'user'|'project', relPath: string,
+ *   bytes: number, ignoredKeys: string[]}[]>} `name`, `source` and `relPath` identify the skill in a preview.
  */
 export async function loadSkills(gate, count) {
   return (await scanSkills(gate, count)).map((skill) => skill.definition)
@@ -330,6 +338,23 @@ export async function loadSkills(gate, count) {
 // ---------------------------------------------------------------------------
 // Exposure to DSH
 // ---------------------------------------------------------------------------
+
+const SKILL_PATH_RE = /^(~\/)?\.claude\/skills\/([^/]+)\/SKILL\.md$/
+
+/**
+ * True for one entry of the confirmed skill list (session-import.md 5.1):
+ * exactly `{name, source, relPath}`, with a path that belongs to the source.
+ */
+export function isSkillEntry(entry) {
+  if (entry === null || typeof entry !== 'object' || Object.keys(entry).length !== 3) return false
+  const { name, source, relPath } = entry
+  if (typeof name !== 'string' || typeof relPath !== 'string' || skillName(name) !== name) return false
+  const path = SKILL_PATH_RE.exec(relPath)
+  if (path === null || !isValidName(path[2]) || path[2] === '.' || path[2] === '..') return false
+  return source === (path[1] === undefined ? 'project' : 'user')
+}
+
+const entryKey = ({ name, source, relPath }) => `${name}\n${source}\n${relPath}`
 
 const PROVIDER_NAME = 'claude-sessions'
 /** Below the project skills of DSH (100 and 200) and above its user skills (300 on). */
@@ -361,24 +386,26 @@ function skillEntry({ definition, place, path, invocation }) {
 export function createSkillExposure({ config, openProject }) {
   /**
    * Register the previewed skills in the agent's own context (mode `imported`).
-   * A name without a file is skipped and a skill that is not in `names` is
-   * never exposed. DSH takes the body at registration, so the file is read here
-   * and a later change of it does not reach the agent.
+   * A skill is exposed only when its name, source and file are all those of one
+   * entry, so a file added later under a previewed name stays out; an entry
+   * without a file is skipped. DSH takes the body at registration, so the file is
+   * read here and a later change of it does not reach the agent.
    *
    * @param {object} agent - the live DSH agent of a marked Session.
-   * @param {string[]} names - the skill names of the confirmed preview.
+   * @param {{name: string, source: 'user'|'project', relPath: string}[]} entries - the
+   *   skills of the confirmed preview; an entry that `isSkillEntry` refuses is ignored.
    * @param {string} cwdLocal - the cwd of the Session header.
    * @returns {Promise<{ok: true, value: {exposed: string[], warnings: {code: string, count: number}[]}}
    *   | {ok: false, code: string, message: string}>}
    */
-  async function exposeSkills(agent, names, cwdLocal) {
-    const wanted = new Set(Array.isArray(names) ? names.slice(0, MAX_SKILLS) : [])
+  async function exposeSkills(agent, entries, cwdLocal) {
+    const wanted = new Set((Array.isArray(entries) ? entries.slice(0, MAX_SKILLS) : []).filter(isSkillEntry).map(entryKey))
     if (config['skills.expose'] !== 'imported' || wanted.size === 0) return ok({ exposed: [], warnings: [] })
     const project = await openProject(cwdLocal)
     if (isErr(project)) return project
     const counts = new Map()
     const count = (code, by = 1) => counts.set(code, (counts.get(code) ?? 0) + by)
-    const skills = (await scanSkills(project.value.gate, () => {})).filter((skill) => wanted.has(skill.definition.name))
+    const skills = await scanSkills(project.value.gate, () => {}, (definition) => wanted.has(entryKey(definition)))
     const registry = await openRegistry(agent, cwdLocal)
     if (registry === null) return err('skills-unavailable', 'This DSH version offers no skill registration for one agent.')
     const exposed = []

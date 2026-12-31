@@ -191,7 +191,8 @@ class GraphBuilder {
 
   /** Add the evidence found in the transcript `holder`. Linked ids go first, so
    * a long list of related uuids cannot use up the node limit. A side note is
-   * what the holder says about itself, so it adds no link. */
+   * what the holder says about itself, so it adds no link. In v1 only the root
+   * adds links: the head probe of a child returns nothing but side notes. */
   addLinks(links, holder, folder, depth) {
     const kinds = links.map((link) => ({ link, kind: evidenceKind(link) }))
     for (const { link, kind } of kinds) if (kind === 'reminder') this.addReminder(link, folder, depth)
@@ -316,6 +317,7 @@ class GraphBuilder {
     if (this.isAmbiguous(node, ordered)) return this.settle(node, 'ambiguous', 'ambiguous-link')
 
     const active = ordered.at(-1)
+    if (this.onlyPartIndexed(node, active)) return this.settle(node, 'unresolved', this.index.problem)
     const [folderKey] = active.folders
     const head = await this.probe(folderKey, active.uuid)
     if (head === null) {
@@ -340,6 +342,12 @@ class GraphBuilder {
     return node.unclear || mayMissNewest || overlaps(ordered)
       || ordered.some((candidate) => candidate.folders.size > 1 || candidate.uuid === this.root.transcriptId
         || (candidate.asserted && candidate !== active))
+  }
+
+  /** True when only an index that was cut short names the answer: a newer
+   * transcript of the id may be among the heads that were not read. */
+  onlyPartIndexed(node, active) {
+    return node.localId !== null && this.index.problem !== null && !active.asserted
   }
 
   /** Two ids cannot be the same transcript: at least one of the links is wrong. */
@@ -473,6 +481,7 @@ const LOSSES = Object.freeze([
   'Sessions created after the last sync, or older than the sync window, are missing.',
   'A last activity is a snapshot of the transcript, not a live status.',
   'A parent is shown only when a recorded result named it.',
+  'Links inside a linked session are not followed: only the sessions that this transcript names are listed.',
 ])
 
 /** Keep at most 64 characters that cannot break a line, a table or a header. */

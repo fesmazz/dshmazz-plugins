@@ -116,7 +116,7 @@ test('tool results are shrunk to 2 KiB while over budget (result-cap)', async ()
   assert.ok(model.context.truncation.reasons.includes('result-cap'), 'result-cap reason missing')
   assert.ok(tr.truncated.originalBytes > 6000, 'the uncut size is not recorded')
   assert.equal(tr.blocks.length, 2)
-  assert.equal(tr.blocks[1].text, `[truncated: ${tr.truncated.originalBytes} bytes in the original; the first part is shown]`)
+  assert.equal(tr.blocks[1].text, `[truncated: ${tr.truncated.originalBytes} bytes in the original; the start and the end of each cut text are shown]`)
 })
 
 test('the entry cap drops oldest turns and records max-entries', async () => {
@@ -148,5 +148,5 @@ test('a result cut by several rules keeps its first size and one whole note', as
   const tr = result.value.entries.find((e) => e.kind === 'tool_result')
   assert.deepEqual(tr.truncated, { originalBytes: 9000 })
   assert.equal(tr.blocks.length, 2)
-  assert.equal(tr.blocks[1].text, '[truncated: 9000 bytes in the original; the first part is shown]')
+  assert.equal(tr.blocks[1].text, '[truncated: 9000 bytes in the original; the start and the end of each cut text are shown]')
 })

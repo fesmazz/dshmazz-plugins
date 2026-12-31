@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { linkSync, mkdirSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { createGate, parseImports, resolveImport } from '../src/instructions.js'
+import { createGate, loadPack, parseImports, resolveImport } from '../src/instructions.js'
 import { load, makeProject } from './helpers/project.js'
 
 // AC-18 to AC-20 and the user-folder allowlist: an instruction file of a
@@ -285,4 +285,50 @@ test('file names in labels are cleaned and never absolute', async (t) => {
   const loaded = await load(tree, { cwd: join(tree.project, name) })
   assert.deepEqual(loaded.sections.map((section) => section.relPath), ['p__system-reminder__/.claude/CLAUDE.md', 'p__system-reminder__/.claude/a.md'])
   assert.ok(!JSON.stringify([loaded.sections, loaded.skipped]).includes(tree.root))
+})
+
+test('without a .git marker a sibling project stays out of reach and the own rules are loaded', async (t) => {
+  const tree = makeProject(t, {
+    git: false,
+    files: {
+      'work/app/CLAUDE.md': '@../client-b/notes.md', 'work/client-b/notes.md': SECRET,
+      'work/app/.claude/settings.json': JSON.stringify({ permissions: { deny: ['Bash(rm:*)'] } }),
+    },
+  })
+  const loaded = await load(tree)
+  assert.deepEqual([loaded.sections, loaded.counts], [[], { 'import-escape': 1 }])
+  const { value } = await loadPack({ cwdLocal: tree.project, config: tree.config, home: tree.home }, tree.seam)
+  assert.deepEqual([value.projectRoot, value.permissions.deny.map((rule) => rule.raw)], [tree.project, ['Bash(rm:*)']])
+})
+
+test('the user file that is switched off is not read through an import either', async (t) => {
+  const files = { 'owner/.claude/CLAUDE.md': SECRET, 'owner/.claude/rules/r.md': 'rule @../CLAUDE.md' }
+  const loaded = await loadWith(t, '@~/.claude/CLAUDE.md', { files, config: { 'instructions.loadUserClaudeMd': false } })
+  assert.deepEqual([loaded.ofKind('import'), loaded.counts], [[], { denied: 2 }])
+})
+
+test('a transcript store inside the project is refused to an import and to a listing', async (t) => {
+  const tree = makeProject(t, {
+    files: { 'work/app/CLAUDE.md': '@data/x.md', 'work/app/data/x.md': SECRET, 'work/app/data/rules/r.md': SECRET }, links: { 'work/app/.claude/rules': '../data/rules' },
+  })
+  const listed = []
+  const seam = { ...tree.seam, readdir: (root, segments) => { listed.push(segments); return tree.seam.readdir(root, segments) } }
+  const inside = { ...tree, config: { ...tree.config, 'store.dir': join(tree.project, 'data') } }
+  const loaded = await load(inside, { seam })
+  assert.deepEqual([loaded.sections, loaded.counts], [[], { denied: 2 }])
+  // The gate refuses the folder itself and does not rely on the seam for it.
+  assert.deepEqual(listed, [])
+})
+
+test('a file that grew after it was opened is not delivered (stub)', async (t) => {
+  const seam = (tree) => ({
+    ...tree.seam,
+    open: async (...args) => {
+      const opened = await tree.seam.open(...args)
+      if (opened.ok && args[1].at(-1) === 'a.md') Object.defineProperty(opened.value.stat, 'size', { value: opened.value.stat.size - 1 })
+      return opened
+    },
+  })
+  const loaded = await loadWith(t, '@a.md', { files: { 'work/app/a.md': 'grown' }, seam })
+  assert.deepEqual([loaded.sections, loaded.counts], [[], { 'changed-during-read': 1 }])
 })

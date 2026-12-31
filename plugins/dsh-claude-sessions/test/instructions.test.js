@@ -120,8 +120,8 @@ test('without a .git marker DSH reads only the working directory, so broader fil
     git: false, files: { 'work/CLAUDE.md': 'floor', 'work/app/CLAUDE.md': 'app', 'work/app/pkg/CLAUDE.md': 'pkg' },
   })
   const loaded = await load(tree, { cwd: tree.nested })
-  assert.deepEqual(loaded.skipped, ['app/pkg/CLAUDE.md'])
-  assert.deepEqual(loaded.ofKind('claude-md'), ['CLAUDE.md', 'app/CLAUDE.md'])
+  assert.deepEqual(loaded.skipped, ['CLAUDE.md'])
+  assert.deepEqual(loaded.ofKind('ancestor'), ['../../CLAUDE.md', '../CLAUDE.md'])
 })
 
 test('a Claude file that is not a DSH candidate name is delivered', async (t) => {
@@ -132,7 +132,7 @@ test('a Claude file that is not a DSH candidate name is delivered', async (t) =>
   assert.deepEqual(loaded.ofKind('claude-md'), ['CLAUDE.md'])
 })
 
-test('sections come in the fixed order: user, ancestors far to near, project, imports, rules', async (t) => {
+test('sections come in the fixed order: user file and rules, ancestors far to near, project, imports, rules', async (t) => {
   const tree = makeProject(t, {
     files: {
       'owner/.claude/CLAUDE.md': 'user', 'owner/.claude/rules/u.md': 'user rule',
@@ -144,9 +144,9 @@ test('sections come in the fixed order: user, ancestors far to near, project, im
   })
   const loaded = await load(tree, { cwd: join(tree.floor, 'mid', 'app') })
   assert.deepEqual(loaded.sections.map(({ kind, relPath }) => [kind, relPath]), [
-    ['user-claude-md', '~/.claude/CLAUDE.md'], ['ancestor', '../../CLAUDE.md'], ['ancestor', '../CLAUDE.md'],
+    ['user-claude-md', '~/.claude/CLAUDE.md'], ['rule', '~/.claude/rules/u.md'], ['ancestor', '../../CLAUDE.md'], ['ancestor', '../CLAUDE.md'],
     ['ancestor', '../CLAUDE.local.md'], ['claude-md', '.claude/CLAUDE.md'], ['import', 'i.md'],
-    ['rule', '.claude/rules/a.md'], ['rule', '.claude/rules/b.md'], ['rule', '~/.claude/rules/u.md'],
+    ['rule', '.claude/rules/a.md'], ['rule', '.claude/rules/b.md'],
   ])
   assert.deepEqual(loaded.counts, {})
 })
@@ -278,4 +278,28 @@ test('every code the module returns is registered', () => {
     'import-missing', 'pack-budget', 'pack-files', 'section-duplicate']
   const shared = ['denied', 'file-too-large', 'changed-during-read', 'io-error', 'foreign-owner', 'group-writable']
   assert.deepEqual([...own, ...shared].filter((code) => !hasCode(code)), [])
+})
+
+test('a file first reached at the depth limit and then imported directly has its imports followed', async (t) => {
+  const files = { 'work/app/CLAUDE.md': '@h1.md @h4.md', 'work/app/x.md': 'x @y.md @gone.md', 'work/app/y.md': 'y' }
+  for (let i = 1; i <= 5; i++) files[`work/app/h${i}.md`] = `hop ${i} @${i === 5 ? 'x' : `h${i + 1}`}.md`
+  const loaded = await load(makeProject(t, { files }))
+  assert.deepEqual(loaded.ofKind('import'), ['h1.md', 'h2.md', 'h3.md', 'h4.md', 'h5.md', 'x.md', 'y.md'])
+  // The token that was stopped first is followed later, so it is no longer counted.
+  assert.deepEqual(loaded.counts, { 'import-duplicate': 1, 'import-missing': 1 })
+})
+
+test('a project import cannot push the rules of the user out of the budget or the file count', async (t) => {
+  const files = { 'owner/.claude/rules/u.md': 'user rule', 'work/app/CLAUDE.md': '@big.md', 'work/app/big.md': 'b'.repeat(900), 'work/app/.claude/rules/r.md': 'r'.repeat(900) }
+  const loaded = await load(makeProject(t, { files, config: { 'instructions.packBudgetBytes': 1000 } }))
+  assert.deepEqual([loaded.ofKind('rule'), loaded.ofKind('import')], [['~/.claude/rules/u.md'], ['big.md']])
+  assert.deepEqual((await load(makeProject(t, { files, config: { 'instructions.maxPackFiles': 1 } }))).ofKind('rule'), ['~/.claude/rules/u.md'])
+})
+
+test('a dropped CLAUDE.md that links to a file DSH renders is not delivered', async (t) => {
+  const tree = makeProject(t, {
+    files: { 'work/app/pkg/AGENTS.md': 'n'.repeat(600) }, links: { 'work/app/CLAUDE.md': 'pkg/AGENTS.md' }, config: { 'instructions.dshMaxBytes': 1100 },
+  })
+  const loaded = await load(tree, { cwd: tree.nested })
+  assert.deepEqual([loaded.skipped, loaded.sections], [['pkg/AGENTS.md'], []])
 })

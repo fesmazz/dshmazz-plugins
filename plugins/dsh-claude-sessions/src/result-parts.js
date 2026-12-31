@@ -15,7 +15,7 @@ import { registerCodes } from './codes.js'
 import { utf8ByteLength } from './text.js'
 import { displayName } from './toolmap.js'
 
-registerCodes('result-parts', { 'result-part-unknown': 'warning' })
+registerCodes('result-parts', { 'result-part-unknown': 'warning', 'result-parts-omitted': 'warning' })
 
 const MEDIA_TYPE = /^[A-Za-z0-9][A-Za-z0-9.+-]{0,40}\/[A-Za-z0-9][A-Za-z0-9.+-]{0,80}$/
 
@@ -106,17 +106,30 @@ export function convertResultContent(content, opts = {}) {
   if (typeof content === 'string') return { blocks: [text(state.clean(content))], imageState: state.imageState }
   const parts = Array.isArray(content) ? content : [content]
   const blocks = parts.slice(0, MAX_RESULT_PARTS).map((part) => convertPart(part, state))
-  if (parts.length > MAX_RESULT_PARTS) blocks.push(text(`[${parts.length - MAX_RESULT_PARTS} more result parts omitted]`))
+  if (parts.length > MAX_RESULT_PARTS) {
+    state.warn('result-parts-omitted')
+    blocks.push(text(`[${parts.length - MAX_RESULT_PARTS} more result parts omitted]`))
+  }
   return { blocks, imageState: state.imageState }
 }
 
 /**
- * The last `Text` block of a result that was cut. It never prints a path.
+ * The last `Text` block of a result that the size budget cut: each long text
+ * keeps its start and its end. It never prints a path.
  * @param {number} originalBytes - size of the uncut result.
  * @param {boolean} sidecarSkipped - true when the full output was in a file that
  *   the reader did not open.
  */
 export function truncationBlock(originalBytes, sidecarSkipped) {
-  const line = `[truncated: ${originalBytes} bytes in the original; the first part is shown]`
+  const line = `[truncated: ${originalBytes} bytes in the original; the start and the end of each cut text are shown]`
   return text(sidecarSkipped ? `${line} The full output was kept in a file that is not available here.` : line)
+}
+
+/**
+ * The last `Text` block of a result whose sidecar was longer than the read cap.
+ * The reader reports only that there was more, so the cap is a lower bound.
+ * @param {number} capBytes - the bytes that were read.
+ */
+export function sidecarCapBlock(capBytes) {
+  return text(`[truncated: more than ${capBytes} bytes in the original; only its beginning was read]`)
 }

@@ -111,7 +111,8 @@ test('locateProject takes the nearest .git at or above the directory and never l
   const candidate = { ...tree.seam.candidate, lstat: (path) => { looked.push(path); return tree.seam.candidate.lstat(path) } }
   mkdirSync(join(tree.floor, 'plain'))
   const plain = await locateProject(join(tree.floor, 'plain'), [tree.floor], { ...tree.seam, candidate })
-  assert.deepEqual(plain.value, { projectRoot: tree.floor, floor: tree.floor })
+  // Without a marker the directory itself is the project, never the allowed root.
+  assert.deepEqual(plain.value, { projectRoot: join(tree.floor, 'plain'), floor: tree.floor })
   assert.deepEqual(looked, [join(tree.floor, 'plain', '.git'), join(tree.floor, '.git')])
 })
 
@@ -120,7 +121,7 @@ test('the .git search stops after 40 levels', async (t) => {
   const at = (levels) => join(tree.project, ...Array.from({ length: levels }, () => 'd'))
   mkdirSync(at(40), { recursive: true })
   assert.equal((await locateProject(at(39), [tree.floor], tree.seam)).value.projectRoot, tree.project)
-  assert.equal((await locateProject(at(40), [tree.floor], tree.seam)).value.projectRoot, tree.floor)
+  assert.equal((await locateProject(at(40), [tree.floor], tree.seam)).value.projectRoot, at(40))
 })
 
 test('mapCwdMany maps every member on its own', async (t) => {
