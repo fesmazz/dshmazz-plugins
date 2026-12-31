@@ -87,3 +87,8 @@ export function isUserClaudeAllowed(segments, { topLevelMd = false } = {}) {
   const [dir, name, file] = segments
   return dir === 'skills' && isValidName(name) && file === 'SKILL.md'
 }
+
+/** The directories of the user Claude folder whose entry names may be listed. */
+export function isUserClaudeListable(segments) {
+  return Array.isArray(segments) && segments.length === 1 && ['rules', 'agents', 'skills'].includes(segments[0])
+}

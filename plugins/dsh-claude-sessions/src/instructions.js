@@ -384,7 +384,9 @@ export async function createGate({ config, projectRoot, floor }, seam) {
     if (isErr(before)) return before
     const target = await address(real, scope)
     if (isErr(target)) return target
-    const opened = await seam.open(target.value.root, target.value.segments)
+    // Only an import may name a top-level file of the user Claude folder.
+    const topLevelMd = scope.user === 'import' || scope.user === 'top-level'
+    const opened = await seam.open(target.value.root, target.value.segments, { topLevelMd })
     if (isErr(opened)) return opened
     const { fd, stat, warnings } = opened.value
     try {
@@ -419,6 +421,8 @@ export async function createGate({ config, projectRoot, floor }, seam) {
     const real = await seam.candidate.realpath(path)
     if (isErr(real)) return real
     if (!isInside(base, real.value)) return err('import-escape', 'outside the allowed roots')
+    // A project may contain the Claude folders; its links must not list them.
+    if (area !== 'user' && [userReal, storeReal].some((dir) => isInside(dir, real.value))) return err('denied', 'not allowed')
     const root = area === 'user' ? ok('userClaude') : await handleFor(projectRoot)
     if (isErr(root)) return root
     const names = await seam.readdir(root.value, segments)

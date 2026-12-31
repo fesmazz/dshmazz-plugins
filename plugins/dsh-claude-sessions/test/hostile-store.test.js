@@ -205,3 +205,61 @@ test('a symlinked store folder refuses reads that resolve outside the store', as
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+/** A user Claude folder and a registered project beside a directory outside both. */
+async function makeListingStore() {
+  const tree = makeStore()
+  const userClaude = join(tree.root, 'userClaude')
+  const floor = join(tree.root, 'work')
+  const project = join(floor, 'app')
+  for (const dir of [join(userClaude, 'plans'), join(project, '.claude', 'plans'), join(project, '.git'), join(project, 'shared'), join(floor, 'other'), join(tree.root, 'outside')]) {
+    mkdirSync(dir, { recursive: true })
+  }
+  const handle = (await tree.seam.registerProject({ projectRoot: project, floor })).value
+  return { ...tree, userClaude, project, handle }
+}
+
+test('a listed folder that links elsewhere is refused by its real path', async () => {
+  const { root, seam, userClaude, project, handle } = await makeListingStore()
+  try {
+    for (const [index, target] of ['../outside', 'plans', '.', '../store'].entries()) {
+      const name = ['rules', 'agents', 'skills'][index % 3]
+      rmSync(join(userClaude, name), { force: true })
+      symlinkSync(target, join(userClaude, name))
+      assert.equal((await seam.readdir('userClaude', [name])).code, 'denied', target)
+    }
+    // `../../other` is inside the floor but outside the project.
+    for (const target of ['../../../outside', '../../other', '../.git', 'plans', '../../../userClaude/plans']) {
+      const link = join(project, '.claude', 'rules')
+      rmSync(link, { force: true })
+      symlinkSync(target, link)
+      assert.equal((await seam.readdir(handle, ['.claude', 'rules'])).code, 'denied', target)
+    }
+    symlinkSync('../shared', join(project, '.claude', 'skills'))
+    assert.deepEqual((await seam.readdir(handle, ['.claude', 'skills'])).value, [])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('the top-level opt-in keeps every file check: links, hard links, FIFO and mode', async () => {
+  const { root, seam, userClaude } = await makeListingStore()
+  try {
+    writeFileSync(join(root, 'outside', 'x.md'), 'x')
+    writeFileSync(join(userClaude, 'plans', 'x.md'), 'x')
+    writeFileSync(join(userClaude, 'open.md'), 'x')
+    chmodSync(join(userClaude, 'open.md'), 0o666)
+    writeFileSync(join(userClaude, 'one.md'), 'x')
+    linkSync(join(userClaude, 'one.md'), join(userClaude, 'two.md'))
+    symlinkSync('../outside/x.md', join(userClaude, 'out.md'))
+    symlinkSync('plans/x.md', join(userClaude, 'plan.md'))
+    mkdirSync(join(userClaude, 'dir.md'))
+    execFileSync('mkfifo', [join(userClaude, 'pipe.md')])
+    for (const name of ['open.md', 'one.md', 'two.md', 'out.md', 'plan.md', 'dir.md', 'pipe.md']) {
+      const result = await withTimeout(seam.open('userClaude', [name], { topLevelMd: true }), 1000)
+      assert.equal(result.code, 'denied', name)
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

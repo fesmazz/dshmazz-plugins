@@ -6,7 +6,6 @@ import '../src/reader.js'
 import { hasCode } from '../src/codes.js'
 import { dshRenderedFiles, parseImports } from '../src/instructions.js'
 import { load, makeProject } from './helpers/project.js'
-import { withListing, withUserImports } from './helpers/seam-stubs.js'
 
 // instructions-and-settings.md sections 3 and 4: import syntax, the delta to
 // what DSH renders, the section order and the budget.
@@ -49,7 +48,7 @@ test('relative and absolute forms resolve; a scoped package name is only counted
 
 test('a home-relative import names a file of the user Claude folder', async (t) => {
   const tree = makeProject(t, { files: { 'work/app/CLAUDE.md': '@~/.claude/notes.md', 'owner/.claude/notes.md': 'notes' } })
-  assert.deepEqual((await load(tree, { seam: withUserImports(tree) })).ofKind('import'), ['~/.claude/notes.md'])
+  assert.deepEqual((await load(tree)).ofKind('import'), ['~/.claude/notes.md'])
 })
 
 test('five hops are followed and the sixth is counted', async (t) => {
@@ -143,7 +142,7 @@ test('sections come in the fixed order: user, ancestors far to near, project, im
       'work/mid/app/.claude/rules/a.md': 'a', 'work/mid/app/.claude/rules/skip.txt': 'no', 'work/mid/app/.claude/rules/sub/c.md': 'no',
     },
   })
-  const loaded = await load(tree, { cwd: join(tree.floor, 'mid', 'app'), seam: withListing(tree) })
+  const loaded = await load(tree, { cwd: join(tree.floor, 'mid', 'app') })
   assert.deepEqual(loaded.sections.map(({ kind, relPath }) => [kind, relPath]), [
     ['user-claude-md', '~/.claude/CLAUDE.md'], ['ancestor', '../../CLAUDE.md'], ['ancestor', '../CLAUDE.md'],
     ['ancestor', '../CLAUDE.local.md'], ['claude-md', '.claude/CLAUDE.md'], ['import', 'i.md'],
