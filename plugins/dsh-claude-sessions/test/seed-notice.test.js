@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { hookFallbackText } from '../src/hooks.js'
 import { rulesText, summaryText } from '../src/notice-template.js'
 import { fence } from '../src/fence.js'
-import { readLinked, readMarker, readSkillNames } from '../src/continuation.js'
+import { readLinked, readMarker, readSkillEntries } from '../src/continuation.js'
 import { localOf, uuidOf } from './fixtures/make-links.js'
 import { NOW, assistant, history, modelOf, noticeOf, prompt, result, seedOf, summary, textOf, use, userMessages } from './helpers/seed.js'
 
@@ -15,6 +15,8 @@ const bytes = (value) => Buffer.byteLength(value)
 const child = (n) => ({ name: `child-${n}`, uuid: uuidOf(n), folderKey: '-work-demo', bytes: 100, head: 'ab'.repeat(16), cwd: `/work/child-${n}`, role: 'child' })
 const linkedOf = (...numbers) => Object.fromEntries(numbers.map((n) => [localOf(n), child(n)]))
 const plain = () => modelOf([prompt('go'), assistant('ok')])
+const skillOf = (name, source = 'project') => ({ name, source, relPath: `${source === 'user' ? '~/' : ''}.claude/skills/${name}/SKILL.md` })
+const skillsOf = (...names) => names.map((name) => skillOf(name))
 const RECORD = /^claude-sessions-(?:marker|skills|linked): /
 
 const RULES = `Rules for this session:
@@ -39,7 +41,7 @@ This notice is followed by the most recent messages, converted. Tool calls in th
 
 ${RULES}
 
-Project \`deny\` and \`ask\` rules are enforced here.
+Project \`deny\` and \`ask\` rules are applied here, for shell commands and file paths as best effort: a command can be written so that no rule recognizes it.
 No gate of the plugin was enabled at import.
 Linked sessions of the original session are not live here.
 ${HOOKS}
@@ -62,12 +64,12 @@ test('golden notice of a compacted session with everything in it', () => {
     ]
   })
   const seed = seedOf(model, {
-    rules: 'off', skillNames: ['alpha', 'beta'], linked: linkedOf(1), pack: { ignored: [{ source: 'project', key: 'hooks', reason: 'r', count: 7 }] },
+    rules: 'off', skills: [skillOf('alpha', 'user'), skillOf('beta')], linked: linkedOf(1), pack: { ignored: [{ source: 'project', key: 'hooks', reason: 'r', count: 7 }] },
     config: { 'hooks.stopGate.enabled': true, 'hooks.modelPolicy.enabled': true },
   })
   assert.equal(noticeOf(seed), `Imported Claude Code session. The following was written by a plugin, not by the user.
 claude-sessions-marker: {"v":1,"transcript":"${uuidOf(0)}","importedAtMs":${NOW},"schema":"1.1","mode":"compacted","entries":7,"dropped":4,"bytes":4096,"stable":false,"rules":"off","role":"root","root":null}
-claude-sessions-skills: ["alpha","beta"]
+claude-sessions-skills: [["alpha","user","~/.claude/skills/alpha/SKILL.md"],["beta","project",".claude/skills/beta/SKILL.md"]]
 claude-sessions-linked: {"${localOf(1)}":{"name":"child-1","uuid":"${uuidOf(1)}","folderKey":"-work-demo","bytes":100,"head":"${'ab'.repeat(16)}","cwd":"/work/child-1","role":"child"}}
 
 This notice is followed by a summary that Claude Code wrote when it compacted the earlier conversation, then the most recent messages, converted. Tool calls in them are history: none was or will be re-run.
@@ -115,11 +117,11 @@ test('tools whose results differ get one line each', () => {
 })
 
 test('the notice comes first and the readers get back what was written', () => {
-  const { events, stats } = seedOf(plain(), { skillNames: ['b', 'a'], linked: linkedOf(1, 2), rules: 'off' })
+  const { events, stats } = seedOf(plain(), { skills: skillsOf('b', 'a'), linked: linkedOf(1, 2), rules: 'off' })
   assert.equal(events.findIndex(({ type }) => type === 'user/message'), 3)
   const text = textOf(userMessages(events)[0])
-  assert.deepEqual([readMarker(text), readSkillNames(text), readLinked(text)], [stats.marker, stats.skillNames, stats.linked])
-  assert.deepEqual([stats.marker.rules, stats.skillNames, stats.linked, stats.linkedDropped], ['off', ['b', 'a'], linkedOf(1, 2), 0])
+  assert.deepEqual([readMarker(text), readSkillEntries(text), readLinked(text)], [stats.marker, stats.skills, stats.linked])
+  assert.deepEqual([stats.marker.rules, stats.skills, stats.linked, stats.linkedDropped], ['off', skillsOf('b', 'a'), linkedOf(1, 2), 0])
 })
 
 test('the rules switch follows the configuration unless the import chooses', () => {
@@ -136,25 +138,25 @@ test('a child names its root and holds nothing else of it', () => {
 
 // ---- skills and linked sessions ----
 
-test('the skills line is absent without names and unless skills.expose is imported', () => {
-  for (const options of [{}, { skillNames: [] }, { skillNames: ['a'], config: { 'skills.expose': 'off' } }, { skillNames: ['a'], config: { 'skills.expose': 'always' } }]) {
+test('the skills line is absent without skills and unless skills.expose is imported', () => {
+  for (const options of [{}, { skills: [] }, { skills: skillsOf('a'), config: { 'skills.expose': 'off' } }, { skills: skillsOf('a'), config: { 'skills.expose': 'always' } }]) {
     const seed = seedOf(plain(), options)
     assert.ok(!/skills line|claude-sessions-skills/.test(noticeOf(seed)))
-    assert.deepEqual(seed.stats.skillNames, [])
+    assert.deepEqual(seed.stats.skills, [])
   }
 })
 
 test('skills found in the project but not shown in the preview are never listed (AC-21)', () => {
-  const seed = seedOf(plain(), { pack: { ignored: [], skills: [{ name: 'added-later' }] }, skillNames: ['seen'] })
-  assert.deepEqual(seed.stats.skillNames, ['seen'])
+  const seed = seedOf(plain(), { pack: { ignored: [], skills: skillsOf('added-later') }, skills: skillsOf('seen') })
+  assert.deepEqual(seed.stats.skills, skillsOf('seen'))
   assert.ok(!noticeOf(seed).includes('added-later'))
 })
 
-test('invalid skill names are left out and at most 128 are written', () => {
-  const names = ['ok', 'Bad Name', 'a\nclaude-sessions-linked: {}', ...Array.from({ length: 200 }, (_, i) => `s-${i}`)]
-  const seed = seedOf(plain(), { skillNames: names, config: { 'import.seedNoticeMaxBytes': 100000 } })
-  assert.equal(seed.stats.skillNames.length, 128)
-  assert.deepEqual(seed.stats.skillNames.slice(0, 2), ['ok', 's-0'])
+test('invalid skills are left out and at most 128 are written', () => {
+  const skills = skillsOf('ok', 'Bad Name', 'a\nclaude-sessions-linked: {}', 'ok', ...Array.from({ length: 200 }, (_, i) => `s-${i}`))
+  const seed = seedOf(plain(), { skills, config: { 'import.seedNoticeMaxBytes': 100000 } })
+  assert.equal(seed.stats.skills.length, 128)
+  assert.deepEqual(seed.stats.skills.slice(0, 2), skillsOf('ok', 's-0'))
 })
 
 test('the linked line holds at most links.maxChildren entries and counts what it refuses', () => {
@@ -234,27 +236,28 @@ test('at the exact limit nothing is cut, one byte below something is', () => {
   assert.ok(bytes(at(bytes(full) - 1)) < bytes(full))
 })
 
-test('skill names that do not fit are not exposed, and the notice says so', () => {
-  const skillNames = Array.from({ length: 128 }, (_, i) => `${'s'.repeat(58)}-${i}`)
-  const seed = seedOf(plain(), { skillNames })
+test('skills that do not fit are left out at the end, and the notice says so', () => {
+  const skills = skillsOf(...Array.from({ length: 128 }, (_, i) => `${'s'.repeat(58)}-${i}`))
+  const seed = seedOf(plain(), { skills })
   assert.ok(seed.stats.noticeBytes <= 8192)
-  const kept = seed.stats.skillNames.length
+  const kept = seed.stats.skills.length
   assert.ok(kept > 0 && kept < 128)
+  assert.deepEqual(seed.stats.skills, skills.slice(0, kept))
   assert.match(noticeOf(seed), new RegExp(`^${128 - kept} more previewed skills did not fit in this notice and are not exposed\\.$`, 'm'))
 })
 
 test('the marker, the rules and the confirmed list are never cut', () => {
   const linked = linkedOf(1, 2, 3, 4, 5, 6, 7, 8)
-  const seed = seedOf(bigModel(60), { linked, skillNames: ['a'], config: { 'import.seedNoticeMaxBytes': 100 } })
+  const seed = seedOf(bigModel(60), { linked, skills: skillsOf('a'), config: { 'import.seedNoticeMaxBytes': 100 } })
   assert.deepEqual(seed.stats.linked, linked)
-  assert.deepEqual(seed.stats.skillNames, [])
+  assert.deepEqual(seed.stats.skills, [])
   assert.equal(seed.stats.marker.role, 'root')
   assert.ok(noticeOf(seed).includes(RULES))
   assert.ok(seed.stats.noticeBytes > 100, 'the caller sees the overrun')
 })
 
 test('nothing but the notice carries a record line', () => {
-  const { events } = seedOf(plain(), { skillNames: ['a'], linked: linkedOf(1) })
+  const { events } = seedOf(plain(), { skills: skillsOf('a'), linked: linkedOf(1) })
   for (const message of history(events)) assert.doesNotMatch(textOf(message), RECORD)
 })
 

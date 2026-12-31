@@ -1,8 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  MAX_SKILL_NAMES, NOTICE_WINDOW, checkLinked, hasMarkerLine, inspectLinked, linkedLine, markerLine, markerOf, noticeTextOf,
-  readLinked, readMarker, readSkillNames, skillsLine,
+  MAX_SKILL_ENTRIES, NOTICE_WINDOW, checkLinked, hasMarkerLine, inspectLinked, linkedLine, markerLine, markerOf, noticeTextOf,
+  readLinked, readMarker, readSkillEntries, skillsLine,
 } from '../src/continuation.js'
 import { localOf, uuidOf } from './fixtures/make-links.js'
 import { makeModel } from './fixtures/make-model.js'
@@ -102,18 +102,39 @@ test('damaged text is not a marker, and a damaged line is told from no line', ()
 
 // ---- skills ----
 
-test('the previewed skill names round trip; the writer leaves invalid ones out', () => {
-  const text = noticeOf(markerLine(marker()), skillsLine(['alpha', 'b2-c', 'alpha', 'Bad', '../x', 'a\nb', '', 7, 'a'.repeat(65)]))
-  assert.deepEqual(readSkillNames(text), ['alpha', 'b2-c'])
+const skillOf = (name, source = 'project', folder = name) => ({ name, source, relPath: `${source === 'user' ? '~/' : ''}.claude/skills/${folder}/SKILL.md` })
+const SKILL = skillOf('a')
+
+test('the skills line has one array per entry, without spaces', () => {
+  assert.equal(
+    skillsLine([skillOf('deploy', 'user'), skillOf('lint')]),
+    'claude-sessions-skills: [["deploy","user","~/.claude/skills/deploy/SKILL.md"],["lint","project",".claude/skills/lint/SKILL.md"]]',
+  )
 })
 
-test('at most 128 names are written, and a damaged or longer list exposes nothing', () => {
-  const names = Array.from({ length: MAX_SKILL_NAMES + 1 }, (_, i) => `skill-${i}`)
-  assert.equal(readSkillNames(noticeOf(markerLine(marker()), skillsLine(names))).length, MAX_SKILL_NAMES)
-  for (const raw of [JSON.stringify(names), '["ok","Bad"]', '["ok","ok"]', '["ok",7]', '{"0":"ok"}', '"ok"', '[', 'null']) {
-    assert.deepEqual(readSkillNames(noticeOf(markerLine(marker()), `claude-sessions-skills: ${raw}`)), [], raw.slice(0, 30))
+test('the previewed skills round trip; the writer leaves invalid ones out', () => {
+  const good = [skillOf('alpha'), skillOf('b2-c', 'user', 'My_Folder.2')]
+  const bad = [
+    skillOf('alpha', 'user'), skillOf('Bad'), skillOf('a--b'), skillOf('a\nb'), skillOf(''), skillOf('n'.repeat(65)), skillOf('x', 'project', '..'),
+    skillOf('x', 'project', 'a/b'), { ...skillOf('x'), source: 'user' }, { ...skillOf('x'), extra: 1 }, { name: 'x' }, 'x', 7, null,
+  ]
+  assert.deepEqual(readSkillEntries(noticeOf(markerLine(marker()), skillsLine([...good, ...bad]))), good)
+  assert.equal(skillsLine('alpha'), 'claude-sessions-skills: []')
+})
+
+test('at most 128 skills are written, and a damaged or longer list exposes nothing', () => {
+  const entries = Array.from({ length: MAX_SKILL_ENTRIES + 1 }, (_, i) => skillOf(`skill-${i}`))
+  assert.equal(readSkillEntries(noticeOf(markerLine(marker()), skillsLine(entries))).length, MAX_SKILL_ENTRIES)
+  const row = ({ name, source, relPath }) => [name, source, relPath]
+  const ok = row(skillOf('ok'))
+  const damaged = [
+    entries.map(row), [ok, row(skillOf('Bad'))], [ok, row(skillOf('ok', 'user'))], [ok, ok.slice(0, 2)], [ok, [...ok, 'more']], [ok, 7], [ok, null],
+    [ok, ['x', 'local', ok[2]]], [ok, ['x', 'user', '.claude/skills/x/SKILL.md']], [ok, ['x', 'project', '/etc/SKILL.md']], ['ok'], [skillOf('ok')], { 0: ok }, 'ok', null,
+  ]
+  for (const raw of [...damaged.map((value) => JSON.stringify(value)), '[']) {
+    assert.deepEqual(readSkillEntries(noticeOf(markerLine(marker()), `claude-sessions-skills: ${raw}`)), [], raw.slice(0, 60))
   }
-  for (const text of [noticeOf(markerLine(marker())), '', null]) assert.deepEqual(readSkillNames(text), [])
+  for (const text of [noticeOf(markerLine(marker())), '', null]) assert.deepEqual(readSkillEntries(text), [])
 })
 
 // ---- linked sessions ----
@@ -121,17 +142,17 @@ test('at most 128 names are written, and a damaged or longer list exposes nothin
 test('the confirmed list round trips after the marker, with and without the skills line', () => {
   const linked = listOf(1, 2)
   assert.deepEqual(readLinked(noticeOf(markerLine(marker()), linkedLine(linked))), linked)
-  assert.deepEqual(readLinked(noticeOf(markerLine(marker()), skillsLine(['a']), linkedLine(linked))), linked)
+  assert.deepEqual(readLinked(noticeOf(markerLine(marker()), skillsLine([SKILL]), linkedLine(linked))), linked)
   assert.deepEqual(readLinked(noticeOf(markerLine(marker()))), {})
 })
 
 test('the records are read only as one block right after the marker', () => {
-  const [mark, skills, linked] = [markerLine(marker()), skillsLine(['a']), linkedLine(listOf(1))]
+  const [mark, skills, linked] = [markerLine(marker()), skillsLine([SKILL]), linkedLine(listOf(1))]
   assert.deepEqual(readLinked(noticeOf(mark, 'text', linked)), {})
   assert.deepEqual(readLinked(noticeOf(linked, mark)), {})
   assert.deepEqual(readLinked(noticeOf(linked)), {})
-  assert.deepEqual(readSkillNames(noticeOf(mark, linked, skills)), [])
-  assert.deepEqual(readSkillNames(noticeOf(skills)), [])
+  assert.deepEqual(readSkillEntries(noticeOf(mark, linked, skills)), [])
+  assert.deepEqual(readSkillEntries(noticeOf(skills)), [])
 })
 
 test('an invalid entry is dropped and counted; the others stay', () => {

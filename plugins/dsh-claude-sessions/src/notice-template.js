@@ -74,12 +74,12 @@ function planText(todos) {
   return `The last plan in the history: ${fence('plan', truncateUtf8(lines, PLAN_MAX_BYTES))}`
 }
 
-function carryOverLines(model, { marker, ignored, gates, linkedCount, skillNames }, skillCount) {
+function carryOverLines(model, { marker, ignored, gates, linkedCount, skills }, skillCount) {
   const cutHistory = model.context.mode === 'compacted' || model.context.truncation.entriesDropped > 0
-  const unlisted = skillNames.length - skillCount
+  const unlisted = skills.length - skillCount
   return [
     marker.rules === 'on'
-      ? 'Project `deny` and `ask` rules are enforced here.'
+      ? 'Project `deny` and `ask` rules are applied here, for shell commands and file paths as best effort: a command can be written so that no rule recognizes it.'
       : 'Project `deny` and `ask` rules were listed in the preview but are not enforced here.',
     gates.length > 0 ? `Gates enabled at import: ${gates.join(', ')}.` : 'No gate of the plugin was enabled at import.',
     ...sentence(skillCount > 0, 'Of the skills of the original project, only those in the skills line are exposed here.'),
@@ -126,11 +126,11 @@ function countLines(model) {
   ]
 }
 
-/** The notice with the given room: tool lines, tool notes, plan, skill names. */
+/** The notice with the given room: tool lines, tool notes, plan, skills. */
 function renderNotice(model, info, { toolLines, notes, plan, skillCount }) {
   const records = [
     markerLine(info.marker),
-    ...sentence(skillCount > 0, skillsLine(info.skillNames.slice(0, skillCount))),
+    ...sentence(skillCount > 0, skillsLine(info.skills.slice(0, skillCount))),
     ...sentence(info.linkedCount > 0, linkedLine(info.linked)),
   ]
   return [
@@ -162,14 +162,14 @@ function largest(max, fits) {
  * quoted last plan.
  *
  * Over the size limit it gives up, in this order, the plan (it is in the tail
- * too), tool lines, tool notes and skill names (a name that is not listed is not
- * exposed). The marker, the rules and the confirmed linked sessions are never
- * cut, so a limit that is too small for them is exceeded.
+ * too), tool lines, tool notes and skills from the end (a skill that is not
+ * listed is not exposed). The marker, the rules and the confirmed linked sessions
+ * are never cut, so a limit that is too small for them is exceeded.
  *
  * @param {object} model - a validated `NormalizedSession`.
  * @param {object} info
  * @param {object} info.marker - from `markerOf`.
- * @param {string[]} [info.skillNames] - previewed names when `skills.expose` is `imported`, already checked.
+ * @param {object[]} [info.skills] - previewed entries when `skills.expose` is `imported`, from `cleanSkillEntries`.
  * @param {object} [info.linked] - the confirmed list from `checkLinked`.
  * @param {Set<string>|null} [info.available] - DSH tools the continued agent sees.
  * @param {{status: string, content: string}[]|null} [info.lastPlan] - the last mapped plan.
@@ -177,15 +177,15 @@ function largest(max, fits) {
  * @param {object} [info.config] - the normalized configuration.
  * @returns {string}
  */
-export function noticeText(model, { marker, skillNames = [], linked = {}, available = null, lastPlan = null, ignored = [], config = {} }) {
+export function noticeText(model, { marker, skills = [], linked = {}, available = null, lastPlan = null, ignored = [], config = {} }) {
   const gates = GATES.filter(([key]) => config[key] === true).map(([, name]) => name)
-  const info = { marker, skillNames, linked, linkedCount: Object.keys(linked).length, available, lastPlan, ignored, gates }
+  const info = { marker, skills, linked, linkedCount: Object.keys(linked).length, available, lastPlan, ignored, gates }
   const maxBytes = config['import.seedNoticeMaxBytes'] ?? DEFAULT_MAX_BYTES
   const room = {
     toolLines: Math.min(config['toolMap.noticeMaxLines'] ?? DEFAULT_TOOL_LINES, model.tools.length),
     notes: true,
     plan: Array.isArray(lastPlan) && lastPlan.length > 0,
-    skillCount: skillNames.length,
+    skillCount: skills.length,
   }
   const fits = (changes) => utf8ByteLength(renderNotice(model, info, { ...room, ...changes })) <= maxBytes
   const cuts = [

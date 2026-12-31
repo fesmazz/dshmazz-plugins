@@ -3,7 +3,7 @@
  * session-import.md 4.1, 5.1; threat model T-26, T-33, AC-22, AC-28).
  *
  * The Session id is derived from the transcript id. The marker and two more
- * machine-readable lines (the previewed skill names and the confirmed linked
+ * machine-readable lines (the previewed skills and the confirmed linked
  * sessions) stand in the seed notice, the first message of an imported Session:
  *
  *     <notice header>
@@ -24,6 +24,7 @@
  * I/O.
  */
 
+import { isSkillEntry } from './agents-skills.js'
 import { LOCAL_ID_PATTERN } from './format.js'
 import {
   cleanEntry, ledgerEntryOf, ledgerPathFor, ledgerRegions, parseLedger, serializeLedger, verifyEntry,
@@ -37,8 +38,8 @@ export const SOURCE_KIND = 'claude-sessions'
 export const NOTICE_WINDOW = 16
 /** Highest re-import suffix; after it the caller answers `id-collision`. */
 export const MAX_IMPORTS = 9
-/** Names in the skills line. */
-export const MAX_SKILL_NAMES = 128
+/** Entries in the skills line. */
+export const MAX_SKILL_ENTRIES = 128
 /** Default of `links.maxChildren`. */
 const DEFAULT_MAX_CHILDREN = 8
 /** A longer record line is not parsed: a hostile Session must not cost memory. */
@@ -50,7 +51,6 @@ const SKILLS_PREFIX = 'claude-sessions-skills: '
 const LINKED_PREFIX = 'claude-sessions-linked: '
 
 const SCHEMA_RE = /^\d{1,4}\.\d{1,4}$/
-const SKILL_NAME_RE = /^[a-z0-9][a-z0-9-]{0,63}$/
 const TEAMMATE_NAME_RE = /^[a-z][a-z0-9-]{0,31}$/
 const HEAD_RE = /^[0-9a-f]{32}$/
 /** Control, format (bidi, zero-width) and line-separator characters. */
@@ -176,27 +176,33 @@ export function readMarker(text) {
 
 // ---- previewed skills ----
 
-/** The valid, distinct skill names of a list, at most 128. */
-export function cleanSkillNames(names) {
-  if (!Array.isArray(names)) return []
-  const valid = names.filter((name) => typeof name === 'string' && SKILL_NAME_RE.test(name))
-  return [...new Set(valid)].slice(0, MAX_SKILL_NAMES)
+/**
+ * The valid skill entries of a list, at most 128; a repeated name counts once.
+ * @param {unknown} entries - `{name, source, relPath}` each, see `isSkillEntry`.
+ */
+export function cleanSkillEntries(entries) {
+  if (!Array.isArray(entries)) return []
+  const names = new Set()
+  const isNew = ({ name }) => !names.has(name) && names.add(name)
+  return entries.filter((entry) => isSkillEntry(entry) && isNew(entry)).slice(0, MAX_SKILL_ENTRIES)
 }
 
-/** The skills line for the previewed names; invalid names are left out. */
-export function skillsLine(names) {
-  return SKILLS_PREFIX + JSON.stringify(cleanSkillNames(names))
+/** The skills line for the previewed entries; invalid ones are left out. */
+export function skillsLine(entries) {
+  return SKILLS_PREFIX + JSON.stringify(cleanSkillEntries(entries).map(({ name, source, relPath }) => [name, source, relPath]))
 }
 
 /**
- * Read the previewed skill names of a seed notice.
- * @returns {string[]} empty when the line is absent, or when any part of it is
- *   invalid: a damaged list exposes nothing.
+ * Read the previewed skills of a seed notice.
+ * @returns {{name: string, source: 'user'|'project', relPath: string}[]} empty
+ *   when the line is absent, or when any part of it is invalid or a name comes
+ *   twice: a damaged list exposes nothing.
  */
-export function readSkillNames(text) {
+export function readSkillEntries(text) {
   const raw = readRecord(text, SKILLS_PREFIX)
-  const names = cleanSkillNames(raw)
-  return Array.isArray(raw) && names.length === raw.length ? names : []
+  if (!Array.isArray(raw) || !raw.every((item) => Array.isArray(item) && item.length === 3)) return []
+  const entries = cleanSkillEntries(raw.map(([name, source, relPath]) => ({ name, source, relPath })))
+  return entries.length === raw.length ? entries : []
 }
 
 // ---- confirmed linked sessions ----

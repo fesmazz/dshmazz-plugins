@@ -261,7 +261,7 @@ async function buildSeed(services, request, sessionId, { signal, confirmed }) {
   const linked = confirmed.linked ?? {}
   const seed = toSeed(model, {
     sessionId, cwdLocal: cwd.value, pack: pack.value, toolInfo, images, nowMs: now(), config,
-    rules: request.rules, linked, skillNames: confirmed.skillNames,
+    rules: request.rules, linked, skills: confirmed.skills,
   })
   for (const check of [() => checkSize(seed, config), () => checkSeed(seed, linked), () => checkWithDsh(services, seed)]) {
     const checked = check()
@@ -410,7 +410,7 @@ const hasServices = ({ persistence, sessions, workspaces }) => [
  *   reimport?: boolean, rules?: 'on'|'off'}} request
  * @param {object} [options]
  * @param {AbortSignal} [options.signal] - observed until the Session is created.
- * @param {{cwdLocal?: string, skillNames?: unknown[], linked?: object}} [options.confirmed]
+ * @param {{cwdLocal?: string, skills?: unknown[], linked?: object}} [options.confirmed]
  *   - what the user saw in the preview; another working directory is `stale-preview`.
  * @returns {Promise<{ok: true, value: {sessionId: string, workspacePath: string|null,
  *   title: string|null, counts: object, warnings: {code: string, count: number}[],

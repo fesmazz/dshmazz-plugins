@@ -18,7 +18,7 @@
  */
 
 import { registerCodes } from './codes.js'
-import { SOURCE_KIND, checkLinked, cleanSkillNames, markerOf, readLinked, readMarker, readSkillNames } from './continuation.js'
+import { SOURCE_KIND, checkLinked, cleanSkillEntries, markerOf, readLinked, readMarker, readSkillEntries } from './continuation.js'
 import { noticeMessage, noticeSummary, noticeText, resultNoteMessage, summaryText } from './notice-template.js'
 import { err, ok } from './result.js'
 import { normalizeTitle, utf8ByteLength } from './text.js'
@@ -356,15 +356,16 @@ class Conversion {
  * @param {'root'|'child'} [options.role]
  * @param {string|null} [options.root] - root transcript id of a child.
  * @param {object} [options.linked] - the confirmed child list by `local_<id>`.
- * @param {string[]} [options.skillNames] - the names shown in the confirmed
- *   preview; written only when `skills.expose` is `imported`.
+ * @param {{name: string, source: string, relPath: string}[]} [options.skills] -
+ *   the skills shown in the confirmed preview; written only when `skills.expose`
+ *   is `imported`. Entries that do not fit in the notice are left out at the end.
  * @returns {{header: object, events: object[], stats: object}} check the seed
- *   with `validateSeed` before use. `stats.marker`, `stats.skillNames` and
+ *   with `validateSeed` before use. `stats.marker`, `stats.skills` and
  *   `stats.linked` are what the readers get back from the written notice.
  */
 export function toSeed(model, {
   sessionId, cwdLocal, pack, toolInfo, images, nowMs, config,
-  rules = config['policy.enforceProjectRules'] === false ? 'off' : 'on', role = 'root', root = null, linked = {}, skillNames = [],
+  rules = config['policy.enforceProjectRules'] === false ? 'off' : 'on', role = 'root', root = null, linked = {}, skills = [],
 }) {
   const available = toolInfo?.available ?? null
   const maxChildren = config['links.maxChildren']
@@ -372,7 +373,7 @@ export function toSeed(model, {
   const { mappings, lastPlan } = mapCalls(model, { config: toolMapConfig(config), linked: confirmed.linked, available })
   const notice = noticeText(model, {
     marker: markerOf(model, { importedAtMs: nowMs, rules, role, root }),
-    skillNames: config['skills.expose'] === 'imported' ? cleanSkillNames(skillNames) : [],
+    skills: config['skills.expose'] === 'imported' ? cleanSkillEntries(skills) : [],
     linked: confirmed.linked,
     available,
     lastPlan,
@@ -409,7 +410,7 @@ export function toSeed(model, {
       tools: model.tools.map((tool) => ({ ...tool, mapped: classify(tool.name).disposition })),
       lastPlan,
       marker: readMarker(notice),
-      skillNames: readSkillNames(notice),
+      skills: readSkillEntries(notice),
       linked: readLinked(notice, { maxChildren }),
       linkedDropped: confirmed.dropped,
       warnings: [...conversion.warnings].map(([code, count]) => ({ code, count })),
