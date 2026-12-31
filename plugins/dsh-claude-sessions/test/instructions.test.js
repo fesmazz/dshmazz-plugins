@@ -1,12 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { writeFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import '../src/reader.js'
 import { hasCode } from '../src/codes.js'
-import { dshRenderedFiles, parseImports } from '../src/instructions.js'
+import { dshRenderedFiles, loadPack, loadPackMany, mapCwd, parseImports } from '../src/instructions.js'
 import { load, makeProject } from './helpers/project.js'
-import { withListing, withUserImports } from './helpers/seam-stubs.js'
 
 // instructions-and-settings.md sections 3 and 4: import syntax, the delta to
 // what DSH renders, the section order and the budget.
@@ -49,7 +48,7 @@ test('relative and absolute forms resolve; a scoped package name is only counted
 
 test('a home-relative import names a file of the user Claude folder', async (t) => {
   const tree = makeProject(t, { files: { 'work/app/CLAUDE.md': '@~/.claude/notes.md', 'owner/.claude/notes.md': 'notes' } })
-  assert.deepEqual((await load(tree, { seam: withUserImports(tree) })).ofKind('import'), ['~/.claude/notes.md'])
+  assert.deepEqual((await load(tree)).ofKind('import'), ['~/.claude/notes.md'])
 })
 
 test('five hops are followed and the sixth is counted', async (t) => {
@@ -143,7 +142,7 @@ test('sections come in the fixed order: user, ancestors far to near, project, im
       'work/mid/app/.claude/rules/a.md': 'a', 'work/mid/app/.claude/rules/skip.txt': 'no', 'work/mid/app/.claude/rules/sub/c.md': 'no',
     },
   })
-  const loaded = await load(tree, { cwd: join(tree.floor, 'mid', 'app'), seam: withListing(tree) })
+  const loaded = await load(tree, { cwd: join(tree.floor, 'mid', 'app') })
   assert.deepEqual(loaded.sections.map(({ kind, relPath }) => [kind, relPath]), [
     ['user-claude-md', '~/.claude/CLAUDE.md'], ['ancestor', '../../CLAUDE.md'], ['ancestor', '../CLAUDE.md'],
     ['ancestor', '../CLAUDE.local.md'], ['claude-md', '.claude/CLAUDE.md'], ['import', 'i.md'],
@@ -198,6 +197,79 @@ test('the same directory gives the same result again', async (t) => {
   const tree = makeProject(t, { files: { 'work/app/CLAUDE.md': '@a.md', 'work/app/a.md': 'a', 'work/CLAUDE.md': 'up' } })
   const [first, second] = [await load(tree), await load(tree)]
   assert.deepEqual([first.sections, first.skipped, first.counts], [second.sections, second.skipped, second.counts])
+})
+
+test('a rule with a paths header says what it applies to; other headers stay as written', async (t) => {
+  const rules = {
+    a: ['---\npaths: src/**/*.ts\n---\nA', 'applies to: src/**/*.ts\n\nA'],
+    b: ['---\npaths:\n  - "lib/**/*.{js,ts}"\n  - docs/*.md\n---\nB', 'applies to: lib/**/*.{js,ts}, docs/*.md\n\nB'],
+    c: ['---\npaths: *anchor\n---\nC'], d: ['---\ntitle: x\n---\nD'], e: ['---\nE'], f: ['---\npaths: []\n---\nF'],
+  }
+  const files = Object.fromEntries(Object.entries(rules).map(([name, [text]]) => [`work/app/.claude/rules/${name}.md`, text]))
+  const loaded = await load(makeProject(t, { files }))
+  assert.deepEqual(loaded.sections.map((section) => section.text), Object.values(rules).map(([text, delivered = text]) => delivered))
+  assert.deepEqual(loaded.sections.map((section) => section.bytes), loaded.sections.map((section) => Buffer.byteLength(section.text)))
+})
+
+const packOf = (tree, cwdLocal) => loadPack({ cwdLocal, config: tree.config, home: tree.home }, tree.seam)
+
+test('loadPack takes the header cwd only: a resume gives the same pack as the import with an explicit choice', async (t) => {
+  const tree = makeProject(t, {
+    files: {
+      'work/app/CLAUDE.md': '@a.md', 'work/app/a.md': 'a', 'other/CLAUDE.md': 'above', 'other/p/.git/x': '', 'other/p/.claude/CLAUDE.md': 'chosen',
+      'other/p/.claude/settings.json': '{"permissions":{"deny":["Bash"]}}', 'other/p/sub/x': '',
+    },
+    config: { 'instructions.pathMap': [{ from: '/Users/example/w', to: '/nowhere' }] },
+  })
+  // The choice lies outside every allowed root and differs from what the map gives.
+  const chosen = join(tree.root, 'other', 'p', 'sub')
+  const input = { recorded: '/Users/example/w/app', pathMap: tree.config['instructions.pathMap'], allowedRoots: [tree.floor], userDir: tree.userClaude, storeRoot: tree.store, home: tree.home }
+  const plan = (await mapCwd({ ...input, userChoice: chosen }, tree.seam)).value
+  const first = await packOf(tree, plan.cwdLocal)
+  assert.deepEqual([first.value.cwdLocal, first.value.projectRoot], [chosen, plan.projectRoot])
+  assert.deepEqual(await packOf(tree, plan.cwdLocal), first)
+
+  const project = await packOf(tree, join(tree.root, 'other', 'p'))
+  assert.deepEqual(project.value.sections.map((section) => section.text), ['chosen'])
+  assert.equal(project.value.permissions.deny.length, 1)
+  assert.deepEqual(Object.keys(project.value), ['cwdLocal', 'projectRoot', 'sections', 'skippedDsh', 'permissions', 'ignored', 'agents', 'skills', 'warnings'])
+  assert.deepEqual(JSON.parse(JSON.stringify(project.value)), project.value)
+})
+
+test('loadPack refuses a forged header cwd and one that is gone', async (t) => {
+  const tree = makeProject(t, { files: { 'work/file': 'x' } })
+  for (const cwd of ['/', tree.home, tree.root, tree.userClaude, tree.store, join(tree.floor, 'file'), 'work', undefined]) {
+    assert.equal((await packOf(tree, cwd)).code, 'cwd-not-allowed', String(cwd))
+  }
+  assert.equal((await packOf(tree, join(tree.floor, 'gone'))).code, 'cwd-missing')
+})
+
+test('loadPackMany loads each real directory once, from its own project, and a failing one alone', async (t) => {
+  const settings = (rule) => JSON.stringify({ permissions: { deny: [rule] } })
+  const tree = makeProject(t, {
+    files: {
+      'work/app/.claude/settings.json': settings('Bash(a)'), 'work/app/.claude/agents/one.md': '---\nname: one\n---\n',
+      'work/two/.git/x': '', 'work/two/.claude/settings.json': settings('Bash(b)'), 'work/two/.claude/CLAUDE.md': 'two',
+    },
+    links: { 'work/link': 'app' },
+  })
+  const [two, link, gone] = ['two', 'link', 'gone'].map((name) => join(tree.floor, name))
+  const { value } = await loadPackMany([tree.project, two, link, tree.project, gone], tree.config, tree.seam, { home: tree.home })
+  assert.deepEqual([...value.keys()], [tree.project, two, link, gone])
+  assert.equal(value.get(link), value.get(tree.project))
+  assert.deepEqual([value.get(tree.project), value.get(two)].map(({ value: pack }) => [pack.permissions.deny[0].raw, pack.agents.length, pack.sections.length]), [
+    ['Bash(a)', 1, 0], ['Bash(b)', 0, 1],
+  ])
+  assert.equal(value.get(gone).code, 'cwd-missing')
+})
+
+test('loadPackMany stops at the node cap and at an abort', async (t) => {
+  const tree = makeProject(t, { config: { 'links.maxNodes': 2 } })
+  const dirs = ['a', 'b', 'c'].map((name) => join(tree.floor, name))
+  for (const dir of dirs) mkdirSync(dir)
+  const { value } = await loadPackMany([dirs[0], dirs[1], dirs[2], dirs[0]], tree.config, tree.seam, { home: tree.home })
+  assert.deepEqual(dirs.map((dir) => value.get(dir).code ?? 'ok'), ['ok', 'ok', 'pack-limit'])
+  assert.equal((await loadPackMany(dirs, tree.config, tree.seam, { home: tree.home, signal: AbortSignal.abort() })).code, 'aborted')
 })
 
 test('every code the module returns is registered', () => {

@@ -5,7 +5,6 @@ import { linkSync, mkdirSync, renameSync, symlinkSync, writeFileSync } from 'nod
 import { join } from 'node:path'
 import { createGate, parseImports, resolveImport } from '../src/instructions.js'
 import { load, makeProject } from './helpers/project.js'
-import { withListing, withUserImports } from './helpers/seam-stubs.js'
 
 // AC-18 to AC-20 and the user-folder allowlist: an instruction file of a
 // poisoned clone reaches nothing outside its project and cannot exhaust the
@@ -75,7 +74,6 @@ test('a harmless name that links to a refused one inside the root is refused', a
 
 test('root files that link out of their place are refused, also inside the floor', async (t) => {
   const loaded = await loadWith(t, 'plain', {
-    seam: withListing,
     files: { 'work/other/x.md': SECRET, 'x.md': SECRET },
     links: {
       'work/app/.claude/CLAUDE.md': '../../other/x.md', 'work/app/.claude/rules/r.md': '../../../other/x.md',
@@ -138,17 +136,37 @@ const USER_FILES = {
 
 test('the user Claude folder is reached by exact name only (AC-19)', async (t) => {
   for (const name of ['debug/x.txt', 'debug/x.md', 'plans/x.md', 'plugins/x/README.md', 'projects/x.md', 'x.json', 'x.txt', 'agents/a.md']) {
-    const loaded = await loadWith(t, `@~/.claude/${name}`, { files: USER_FILES, seam: withUserImports })
+    const loaded = await loadWith(t, `@~/.claude/${name}`, { files: USER_FILES })
     assert.deepEqual([loaded.sections, loaded.counts], [[], { denied: 1 }], name)
   }
-  const accepted = await loadWith(t, '@~/.claude/notes.md', { files: USER_FILES, seam: withUserImports })
+  const accepted = await loadWith(t, '@~/.claude/notes.md', { files: USER_FILES })
   assert.deepEqual([accepted.ofKind('import'), accepted.counts], [['~/.claude/notes.md'], {}])
 })
 
-test('with the real seam a top-level user import and a rules folder fail closed and are counted', async (t) => {
-  // Pinned until the seam serves both reads; see helpers/seam-stubs.js.
-  const loaded = await loadWith(t, '@~/.claude/notes.md', { files: { 'owner/.claude/notes.md': SECRET, 'work/app/.claude/rules/r.md': SECRET } })
-  assert.deepEqual([loaded.sections, loaded.counts], [[], { denied: 2 }])
+test('a top-level user file is delivered as an import only, and a rules folder is listed', async (t) => {
+  const files = { 'owner/.claude/notes.md': 'my notes', 'work/app/.claude/rules/r.md': 'rule' }
+  const imported = await loadWith(t, '@~/.claude/notes.md', { files })
+  assert.deepEqual([imported.sections.map(({ kind, relPath }) => [kind, relPath]), imported.counts], [
+    [['import', '~/.claude/notes.md'], ['rule', '.claude/rules/r.md']], {},
+  ])
+  // Without the import nothing reads the file, not even through a link in the rules folder.
+  const linked = await loadWith(t, 'plain', { files, links: { 'owner/.claude/rules/n.md': '../notes.md' } })
+  assert.deepEqual([linked.ofKind('rule'), linked.counts], [['.claude/rules/r.md'], { denied: 1 }])
+})
+
+test('a rules folder that links to another place is not listed', async (t) => {
+  const files = { 'work/other/r.md': SECRET, 'work/app/.hidden/r.md': SECRET, 'owner/.claude/plans/x.md': SECRET }
+  for (const [link, target, code] of [
+    ['work/app/.claude/rules', '../../other', 'import-escape'], ['work/app/.claude/rules', '../.hidden', 'denied'],
+    ['owner/.claude/rules', 'plans', 'denied'],
+  ]) {
+    const loaded = await loadWith(t, 'plain', { files, links: { [link]: target } })
+    assert.deepEqual([loaded.sections, loaded.counts], [[], { [code]: 1 }], target)
+  }
+  // A user Claude folder without a hidden name, inside the project.
+  const tree = makeProject(t, { files: { 'work/app/claude-home/plans/x.md': SECRET }, links: { 'work/app/.claude/rules': '../claude-home/plans' } })
+  const inside = { ...tree, config: { ...tree.config, 'instructions.userClaudeDir': join(tree.project, 'claude-home') } }
+  assert.deepEqual((await load(inside)).counts, { denied: 1 })
 })
 
 test('a project link or absolute path into the user Claude folder is refused, also below a shared root', async (t) => {
@@ -159,27 +177,25 @@ test('a project link or absolute path into the user Claude folder is refused, al
     config: { 'instructions.loadUserClaudeMd': false },
   })
   const wide = { ...tree, config: { ...tree.config, 'roots.allowedCwd': [tree.root] } }
-  const loaded = await load(wide, { seam: withUserImports(tree) })
+  const loaded = await load(wide)
   assert.deepEqual([loaded.sections, loaded.counts], [[], { denied: 3 }])
   writeFileSync(join(tree.project, 'CLAUDE.md'), `@${tree.userClaude}/notes.md`)
-  assert.deepEqual((await load(wide, { seam: withUserImports(tree) })).counts, { 'import-escape': 1 })
+  assert.deepEqual((await load(wide)).counts, { 'import-escape': 1 })
 })
 
 test('a user file that a project imported does not widen the reach of the project', async (t) => {
   const loaded = await loadWith(t, '@~/.claude/notes.md', {
-    seam: withUserImports, files: { ...USER_FILES, 'owner/.claude/notes.md': 'mine @agents/a.md @other.md', 'owner/.claude/other.md': SECRET },
+    files: { ...USER_FILES, 'owner/.claude/notes.md': 'mine @agents/a.md @other.md', 'owner/.claude/other.md': SECRET },
   })
   assert.deepEqual([loaded.ofKind('import'), loaded.counts], [['~/.claude/notes.md'], { 'import-escape': 2 }])
 })
 
 test('the user file itself reaches the allowlisted names of its folder and nothing else', async (t) => {
   const loaded = await loadWith(t, 'plain', {
-    seam: withUserImports,
-    files: { 'owner/.claude/CLAUDE.md': '@notes.md @rules/r.md @plans/x.md @../x.md', 'owner/.claude/notes.md': 'n', 'owner/.claude/rules/r.md': 'r', 'owner/.claude/plans/x.md': SECRET },
+    files: { 'owner/.claude/CLAUDE.md': '@notes.md @agents/a.md @plans/x.md @../x.md', 'owner/.claude/notes.md': 'n', 'owner/.claude/agents/a.md': 'a', 'owner/.claude/plans/x.md': SECRET },
   })
-  assert.deepEqual(loaded.ofKind('import'), ['~/.claude/notes.md', '~/.claude/rules/r.md'])
-  // The other `denied` is the rules folder, which this stub does not list.
-  assert.deepEqual(loaded.counts, { denied: 2, 'import-escape': 1 })
+  assert.deepEqual(loaded.ofKind('import'), ['~/.claude/notes.md', '~/.claude/agents/a.md'])
+  assert.deepEqual(loaded.counts, { denied: 1, 'import-escape': 1 })
 })
 
 test('100 files that each import a 1 MiB file stay within the file and byte caps (AC-20)', async (t) => {
@@ -200,7 +216,7 @@ test('100 files that each import a 1 MiB file stay within the file and byte caps
 
 test('the file cap is exact and covers rule files', async (t) => {
   const files = { 'work/app/a.md': 'a', 'work/app/b.md': 'b', 'work/app/.claude/rules/1.md': '1', 'work/app/.claude/rules/2.md': '2' }
-  const run = (cap) => loadWith(t, '@a.md @b.md', { files, seam: withListing, config: { 'instructions.maxPackFiles': cap } })
+  const run = (cap) => loadWith(t, '@a.md @b.md', { files, config: { 'instructions.maxPackFiles': cap } })
   const exact = await run(5)
   assert.deepEqual([exact.sections.length, exact.counts], [4, {}])
   const under = await run(4)
