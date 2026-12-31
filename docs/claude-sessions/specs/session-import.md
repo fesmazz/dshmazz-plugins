@@ -395,7 +395,7 @@ Test file names that carry a threat-model acceptance criterion are fixed by the 
 | 23 | The continuation context and the guide are never interpolated; project text with `{{...}}` reaches the prompt verbatim (AC-47) | `delivery-interpolation.test.js` | Passing (continuation context; the guide follows with WP-44) |
 | 24 | The `agent/created` listener never fails agent creation and never delays an unmarked Session beyond its cap (AC-51) | `listener-failsafe.test.js` | Passing |
 | 25 | Imported human prompts are recall-form plugin messages, never `source.kind:'user'` (AC-54) | `seed-recall.test.js` | Passing; Verify: SI-V17 |
-| 26 | An unreadable or degraded marker fails closed: gates and rules keep protecting the Session, a persistent warning is shown (AC-55) | `marker-failclosed.test.js` | Pending; Verify: SI-V14 |
+| 26 | An unreadable or degraded marker fails closed: gates and rules keep protecting the Session, a persistent warning is shown (AC-55) | `marker-failclosed.test.js` | Passing; Verify: SI-V14 |
 | 27 | The gate holds the lock, the scan charge and the tree reservation, so an approval answered while the file changed gives `stale-preview` and an earlier allowing listener removes no approval (the approval clause itself is owned by ui.md) | `import-lock.test.js` | Passing; Verify: SI-V18 |
 
 Marker numbering: `SI-V5` is cleared and retired (the plugin never creates a directory), `SI-V7` is cleared by reading (the id guard is store-wide in DSH `create`). New: `SI-V17`, `SI-V18`. `SI-V1` is defined in the last row of this table. New: `SI-V16` (where the ledger lives under the DSH data root, threat model TV9).
