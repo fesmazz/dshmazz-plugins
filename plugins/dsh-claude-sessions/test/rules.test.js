@@ -341,3 +341,98 @@ test('a megabyte of syntax that is not followed is read in one pass', () => {
     assert.ok(ms < 1000, `${unit}: ${Math.round(ms)} ms`)
   }
 })
+
+/** Alternating marks above and below: the engine sorts them in quadratic time. */
+const marks = (length) => '\u0301\u0316'.repeat(length / 2)
+const millisecondsOf = (run) => {
+  const started = process.hrtime.bigint()
+  run()
+  return Number(process.hrtime.bigint() - started) / 1e6
+}
+
+test('a long run of combining marks matches at once', () => {
+  const MiB = 1024 * 1024
+  for (const command of [`echo a${marks(MiB)}`, `$(echo a${marks(MiB)})`, `echo a${'\u0301""\u0316\\'.repeat(MiB / 5)}`]) {
+    const ms = millisecondsOf(() => assert.equal(matches('Bash(zz:*)', bash(command)), true))
+    assert.ok(ms < 500, `${command.slice(0, 12)}: ${Math.round(ms)} ms`)
+  }
+  const named = { name: 'subagent', arguments: { name: `a${marks(MiB)}` } }
+  const ms = millisecondsOf(() => {
+    assert.equal(matches('Agent(zz)', named), true)
+    assert.equal(matches('Skill(zz)', { ...named, name: 'skill' }), true)
+    assert.equal(matches('Read(/zz)', read(`/${marks(8000)}`)), true)
+  })
+  assert.ok(ms < 500, `names: ${Math.round(ms)} ms`)
+  // The limit is a run of 32.
+  for (const wrap of [(text) => `echo ${text}`, (text) => `$(echo ${text})`]) {
+    check('Bash(zz:*)', (length) => bash(wrap(`a${marks(length)}`)), { yes: [34], no: [2, 32] })
+  }
+})
+
+test('a wrapper named by its path leads to the command it runs', () => {
+  check('Bash(rm:*)', bash, {
+    yes: [
+      '/usr/bin/env rm x', '/usr/bin/env -i A=1 rm x', '/usr/bin/timeout 5 rm x', 'ls | /usr/bin/xargs rm x', '/usr/bin/nice -n 5 rm x', '"/usr/bin/env" rm x',
+      '../bin/sudo /usr/bin/env rm x', '$D/env foo rm x',
+    ],
+    // A program that is itself named by its path stays a documented limit.
+    no: ['/usr/bin/env ls rm', '/usr/bin/timeout 5 ls', '/usr/bin/envy rm x', '/bin/rm x'],
+  })
+})
+
+test('quotes in a rule mean what they mean in a command', () => {
+  check('Bash(npm run "build:prod")', bash, { yes: ['npm run build:prod', "npm run 'build:prod'", 'npm run "build:prod"', '(npm run build:prod)'], no: ['npm run build', 'npm run build:prod x'] })
+  check('Bash(rm -rf "dist")', bash, { yes: ["rm -rf 'dist'", 'rm -rf dist', '>f rm -rf d"is"t'], no: ['rm -rf dist2', 'rm -rf'] })
+  check('Bash(git push "--force":*)', bash, { yes: ['git push --force origin', 'git push "--force"'], no: ['git push origin', 'git push --forced'] })
+  check('Bash("git push:*")', bash, { yes: ['git push origin', '$(git push)'], no: ['git pull'] })
+  check("Bash(cd 'a b' && rm:*)", bash, { yes: ['cd "a b" && rm x'], no: ['cd "a b" && ls'] })
+  check('Bash(echo "a\\"b")', bash, { yes: ["2>f echo 'a\"b'"], no: ['echo a'] })
+})
+
+test('a variable that may be empty and a brace list do not hide the words of a rule', () => {
+  check('Bash(git push:*)', bash, {
+    yes: ['git $OPTS push origin', 'git "$OPTS" push', 'git "$@" push', 'sudo -u $U git $1 push', 'A="b $X c" git $Y push', 'git {push,origin}', 'git {push,"a b"}'],
+    no: ['git $OPTS status', 'git -C "$DIR" status && echo "ready to push"', 'git log $RANGE | grep push', 'echo {git,push}', "awk '{print $1, $2}' f"],
+  })
+  check('Bash(npm test)', bash, { yes: ['npm test $ARGS', 'npm test "$ARGS"', 'npm test$X'], no: ['npm test x$ARGS', 'npm $CMD'] })
+  check('Bash(rm:*)', bash, {
+    yes: ['F=-lc; bash $F "rm x"', 'F=c; bash -l$F "rm x"', 'bash {-c,"ls; rm x"}', '{rm,x}', 'sudo {rm,x}'],
+    no: ['bash run.sh "$HOME"', 'echo $HOME rm', 'F=-lc; bash $F "rmdir x"'],
+  })
+})
+
+test('env splits the value of its option in words', () => {
+  check('Bash(rm:*)', bash, {
+    yes: [
+      "env -S'rm x'", 'env -Srm x', "env -iS'rm x'", "env -S 'rm x'", "env --split-string='rm x'", "env --split-string 'rm x'", "/usr/bin/env -S'A=1 rm x'", "env -S'-i rm x'",
+      "env -S'\"rm\" x'", "env -S'rm\\_x'", `env -S'A="b c" rm x'`, `env -i -Srm ${'x '.repeat(300)}`,
+      "eval env -S'rm x'", "$(env -iS'rm x')",
+    ],
+    no: ["env -S'ls x'", "env --split-string='rmdir x'", 'sudo -S ls'],
+  })
+  const ms = millisecondsOf(() => matches('Bash(zz:*)', bash('env -i -Senv '.repeat(80000))))
+  assert.ok(ms < 1000, `${Math.round(ms)} ms`)
+})
+
+test('an address in a commit trailer is no redirection', () => {
+  const address = `<a.b${'@'}example.org>`
+  const commit = (trailer) => `git commit -m "$(cat <<'EOF'\nThe git part\n\n${trailer}\n${'words '.repeat(60)}\nready to push\nEOF\n)"`
+  check('Bash(git push:*)', bash, {
+    yes: [commit('see >x'), commit('git push')],
+    no: [commit(`Co-Authored-By: A B ${address}`), commit(`Signed-off-by: A ${address} \nCo-Authored-By: B ${address}`)],
+  })
+  // Here the signs do redirect, and the second target is long.
+  check('Bash(git push:*)', bash, { yes: [`$(git <a@b> ${'x'.repeat(300)} push)`, `$(git <a@b>\\\n${'x'.repeat(300)} push)`, `$(git <a@b>"${'x '.repeat(200)}" push)`] })
+})
+
+test('a megabyte of text against 500 rules stays within the budget', () => {
+  const MiB = 1024 * 1024
+  const rules = Array.from({ length: 500 }, (_, i) => rulesOf(`Bash(git "push${i}":*)`)[0])
+  for (const unit of ['g', 'git ', '"g" ', 'git >', 'git $x {a,b};', 'a;']) {
+    const ms = millisecondsOf(() => matchPermissions({ deny: rules, ask: [] }, bash(unit.repeat(MiB / unit.length)), CTX))
+    assert.ok(ms < 1000, `${unit}: ${Math.round(ms)} ms`)
+  }
+  // A long file written by a here-document is ordinary.
+  const note = `cat > notes.md <<'EOF'\n${'some words of a longer note, git and more.\n'.repeat(1500)}EOF\nls`
+  assert.equal(matchPermissions({ deny: rules, ask: [] }, bash(note), CTX), null)
+})

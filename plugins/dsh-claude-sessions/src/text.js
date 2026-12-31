@@ -26,6 +26,40 @@ const DIRECTIONAL_CONTROL = /[\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066
 
 const TITLE_MAX_BYTES = 80
 
+/**
+ * A run of combining marks that goes on after 32, about the limit of the Unicode
+ * Stream-Safe Text Format. The halfwidth sound marks are no `\p{M}`, but NFKC
+ * makes them one.
+ */
+const MARK_RUN = /[\p{M}\uFF9E\uFF9F]{32}(?=[\p{M}\uFF9E\uFF9F])/gu
+
+/** The same from the start of a run only, so that a search never reads a run twice. */
+const LONG_RUN = /(?<![\p{M}\uFF9E\uFF9F])[\p{M}\uFF9E\uFF9F]{33}/u
+
+/** True when a text holds a longer run of combining marks than any language writes. */
+export function hasLongMarkRun(text) {
+  return text.length > 32 && LONG_RUN.test(text)
+}
+
+/**
+ * `text.normalize(form)` in linear time. The engine sorts a run of combining
+ * marks in quadratic time, so a longer run is normalized in pieces: no character
+ * is lost, only the order of marks beyond the limit can differ.
+ * @param {string} text
+ * @param {'NFC'|'NFD'|'NFKC'|'NFKD'} form
+ */
+export function normalizeUnicode(text, form) {
+  if (!hasLongMarkRun(text)) return text.normalize(form)
+  let output = ''
+  let from = 0
+  for (const { 0: run, index } of text.matchAll(MARK_RUN)) {
+    const end = index + run.length
+    output += text.slice(from, end).normalize(form)
+    from = end
+  }
+  return output + text.slice(from).normalize(form)
+}
+
 /** Byte length of a string in UTF-8. */
 export function utf8ByteLength(text) {
   return encoder.encode(text).length

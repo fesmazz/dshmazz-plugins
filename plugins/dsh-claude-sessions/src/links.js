@@ -17,7 +17,7 @@ import { fence } from './fence.js'
 import { LOCAL_ID_PATTERN } from './format.js'
 import { isValidFolderKey, isValidId } from './paths.js'
 import { redact } from './redact.js'
-import { normalizeTitle } from './text.js'
+import { normalizeTitle, normalizeUnicode } from './text.js'
 
 registerCodes('links', {
   'registry-only': 'warning',
@@ -486,7 +486,7 @@ const LOSSES = Object.freeze([
 
 /** Keep at most 64 characters that cannot break a line, a table or a header. */
 function safeLabel(value) {
-  const label = typeof value === 'string' ? value.normalize('NFKC').replace(/[^\p{L}\p{N} _.-]/gu, '-') : ''
+  const label = typeof value === 'string' ? normalizeUnicode(value, 'NFKC').replace(/[^\p{L}\p{N} _.-]/gu, '-') : ''
   return [...label].slice(0, 64).join('').trim()
 }
 

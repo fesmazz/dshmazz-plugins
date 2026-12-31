@@ -18,6 +18,7 @@ import { posix } from 'node:path'
 import { normalizeSkillName } from './agents-skills.js'
 import { registerCodes } from './codes.js'
 import { isErr, ok } from './result.js'
+import { hasLongMarkRun } from './text.js'
 import { dshToolFor } from './toolmap.js'
 
 registerCodes('settings', {
@@ -201,7 +202,7 @@ export async function loadSettings(gate) {
  * Work for one decision, in units of about one character comparison. Ordinary
  * rule sets use a small part of it; hostile ones end in a match.
  */
-const WORK_BUDGET = 32 * 1024 * 1024
+const WORK_BUDGET = 16 * 1024 * 1024
 
 const createMeter = () => ({ left: WORK_BUDGET })
 
@@ -209,6 +210,11 @@ const createMeter = () => ({ left: WORK_BUDGET })
 function spend(meter, units) {
   meter.left -= units
   return meter.left >= 0
+}
+
+/** Give up on a text that cannot be compared, so that the rule matches. */
+function giveUp(meter) {
+  meter.left = -1
 }
 
 /** What was computed from the text of a call, because a call is matched against every rule. */
@@ -373,7 +379,9 @@ function readCommands(text, meter) {
 const NOISE_RE = /\\+(\r?\n|[0-7]{1,3}|x[\dA-Fa-f]{1,2}|u[\dA-Fa-f]{1,4}|U[\dA-Fa-f]{1,8}|c[^\\]|[^])?|\$(?=\\*['"])|['"]+|\s+/g
 const WORD_CHARACTER_RE = /[\p{L}\p{N}\p{M}_]/u
 /** A redirection with a target, which can be long; not a here-document. */
-const REDIRECT_SIGN_RE = />|<<<|(?<!<)<(?!<)/
+const REDIRECT_SIGN_RE = />|<<<|(?<!<)<(?!<)/g
+/** `<name@host>` at the end of a line, as in a commit trailer: the shell refuses `>` before a newline, so these signs redirect nothing. */
+const ADDRESS_RE = /<([^\s<>'"\\$`&|;()]{1,254})>(?=[ \t]*\n)/g
 /** Longest distance between two words of a rule, unless a redirection starts within it. */
 const MAX_WORD_GAP = 256
 
@@ -404,21 +412,60 @@ function bareText(raw) {
   return { text: text + source.slice(from), edges }
 }
 
-/** The ends of the places where `word` stands alone in a bare text. */
-function* wordEnds({ text, edges }, word, isOpen, meter) {
+/** The option of `env` that takes a command in the same word: `-S'rm x'`. */
+const ATTACHED_COMMAND_RE = /-[A-Za-z0-9]{0,16}?S/g
+
+/** The bare text of a command, with the places of its redirections in order. */
+function bareCommand(command) {
+  const bare = bareText(command.replace(ADDRESS_RE, ' $1 '))
+  ATTACHED_COMMAND_RE.lastIndex = 0
+  while (ATTACHED_COMMAND_RE.test(bare.text)) bare.edges[ATTACHED_COMMAND_RE.lastIndex] = 1
+  const redirects = []
+  REDIRECT_SIGN_RE.lastIndex = 0
+  while (REDIRECT_SIGN_RE.test(bare.text)) redirects.push(REDIRECT_SIGN_RE.lastIndex - 1)
+  return { ...bare, redirects, known: new Map() }
+}
+
+/** The first of the ascending `ends` with a redirection close after it, or Infinity. */
+function firstBeforeRedirect(ends, redirects) {
+  let next = 0
+  for (const end of ends) {
+    while (redirects[next] < end) next++
+    if (next === redirects.length) break
+    if (redirects[next] - end < MAX_WORD_GAP) return end
+  }
+  return Infinity
+}
+
+/** The ends of the places where `word` stands alone in a bare text; kept, because many rules start with the same word. */
+function wordEnds(bare, word, isOpen, meter) {
+  const key = isOpen ? `${word} *` : word
+  const known = bare.known.get(key)
+  if (known !== undefined) {
+    spend(meter, TEXT_UNITS + known.length)
+    return known
+  }
+  const ends = findWord(bare, word, isOpen, meter)
+  if (meter.left >= 0) bare.known.set(key, ends)
+  return ends
+}
+
+function findWord({ text, edges }, word, isOpen, meter) {
+  const ends = []
   const startsInWord = WORD_CHARACTER_RE.test(word[0])
   const endsInWord = !isOpen && WORD_CHARACTER_RE.test(word[word.length - 1])
   for (let from = 0; from < text.length;) {
     const at = text.indexOf(word, from)
     const searched = (at === -1 ? text.length : at + 1) - from
     spend(meter, TEXT_UNITS / 2 + (searched / 4) * Math.ceil(word.length / 8))
-    if (at === -1 || meter.left < 0) return
+    if (at === -1 || meter.left < 0) return ends
     const end = at + word.length
     const isStart = !startsInWord || at === 0 || edges[at] === 1 || !WORD_CHARACTER_RE.test(text[at - 1])
     const isEnd = !endsInWord || end === text.length || edges[end] === 1 || !WORD_CHARACTER_RE.test(text[end])
-    if (isStart && isEnd) yield end
+    if (isStart && isEnd) ends.push(end)
     from = at + 1
   }
+  return ends
 }
 
 /**
@@ -443,7 +490,7 @@ function mentions(bare, pattern, meter) {
     if (meter.left < 0) return true
     if (found.length === 0) return false
     ends = found
-    unlimitedFrom = ends.find((end) => REDIRECT_SIGN_RE.test(bare.text.slice(end, end + MAX_WORD_GAP))) ?? Infinity
+    unlimitedFrom = firstBeforeRedirect(ends, bare.redirects)
   }
   return true
 }
@@ -465,6 +512,10 @@ const ASSIGNMENT_RE = /^[A-Za-z_]\w*\+?=/
 const SHELL_RE = /(?:^|\/)(?:sh|bash|dash|zsh|ksh)$/
 /** An option group of a shell that holds `c`: a later argument is a script. */
 const SCRIPT_OPTION_RE = /^-[A-Za-z]*c[A-Za-z]*$/
+/** The option of `env` whose value, in the same word or the next, is split in more words. */
+const SPLIT_OPTION_RE = /^-(?:-s[a-z-]*=?|[A-Za-z0-9]*?S)/
+/** A variable in a word; it may be empty. */
+const VARIABLE_RE = /\$(?:[A-Za-z_]\w*|[^])?/g
 /** With more leading words, or more words after the option of a wrapper, a command is not followed. */
 const MAX_WRAPPED_WORDS = 256
 /** Units for the bookkeeping of one command or one text. */
@@ -475,15 +526,47 @@ const MAX_GLOB_CHARS = 16 * 1024
 const collapse = (text) => text.trim().replace(/\s+/g, ' ')
 const normalizeText = (text) => text.normalize('NFC')
 
-/** True when a command hands a script to a program: `-c`, also inside an option group of a shell. */
-const hasScript = (command) => command.includes('-c') || (command.some((word) => SHELL_RE.test(word)) && command.some((word) => SCRIPT_OPTION_RE.test(word)))
+const removeQuotes = (text) => text.replace(/['"\\]/g, '')
+const baseName = (word) => word.slice(word.lastIndexOf('/') + 1)
+
+/** True when a command hands a script to a program: `-c`, for a shell also inside an option group or a variable. */
+function hasScript(command) {
+  if (command.includes('-c')) return true
+  return command.some((word) => SHELL_RE.test(word)) && command.some((word) => word.includes('$') || SCRIPT_OPTION_RE.test(word))
+}
+
+/**
+ * The command that runs when its variables are empty, with its brace lists
+ * written out, or null when it holds neither. A quoted one counts as well: the
+ * extra text can only match more.
+ */
+function withoutExpansions(command) {
+  if (!command.some((word) => word.includes('$') || (word.includes('{') && word.includes(',')))) return null
+  return command.flatMap((word) => {
+    const rest = word.replace(VARIABLE_RE, '')
+    const isList = rest.includes('{') && rest.includes(',') && !ASSIGNMENT_RE.test(word)
+    return (isList ? rest.split(/[\s{},]+/) : [rest]).filter((part) => part !== '')
+  })
+}
+
+/** Add the texts of a command to compare rules with; false when these do not show all that it runs. */
+function addCommand(command, texts, meter) {
+  let isComplete = true
+  for (const words of [command, withoutExpansions(command)]) {
+    if (words !== null && (!followCommand(words, texts, meter) || hasScript(words))) isComplete = false
+  }
+  return isComplete
+}
 
 /**
  * Add a command, and what is left of it after each word that may stand before
  * the real one; false when it is not followed to its end. After the option of a
  * wrapper every later word may be the command: an option value looks the same.
  */
-function addCommand(command, texts, meter) {
+function followCommand(command, texts, meter) {
+  // Quotes can stand between the marks of the raw text, so the words are checked as well.
+  if (command.some(hasLongMarkRun)) giveUp(meter)
+  if (meter.left < 0) return false
   // Composed only here: before the text is split it could change a sign of the shell.
   const words = command.map((word) => normalizeText(collapse(word)))
   const text = words.join(' ')
@@ -492,16 +575,24 @@ function addCommand(command, texts, meter) {
   let inOptions = false
   let isDuration = false
   for (let at = 0; at < words.length; at++) {
+    const word = words[at]
+    if (wrapped && SPLIT_OPTION_RE.test(word)) {
+      const value = removeQuotes(word.replace(SPLIT_OPTION_RE, '').replace(/\\_/g, ' '))
+      const split = [...value.split(' '), ...command.slice(at + 1)].filter((part) => part !== '')
+      if (spend(meter, (text.length - offset) * LEX_UNITS)) followCommand(split, texts, meter)
+      return false
+    }
     if (at > MAX_WRAPPED_WORDS || (inOptions && words.length > MAX_WRAPPED_WORDS)) return false
     if (!spend(meter, TEXT_UNITS + text.length - offset)) return false
-    const word = words[at]
     texts.add(text.slice(offset))
     if (OPAQUE_WORDS.has(word)) return false
     offset += word.length + 1
     // `env` takes any name.
-    if (LEADING_WORDS.has(word) || ASSIGNMENT_RE.test(command[at]) || (wrapped && word.includes('='))) {
+    const name = baseName(word)
+    // What a variable before the name stands for is unknown, so `$X/env` is not followed.
+    if ((LEADING_WORDS.has(name) && !word.includes('$')) || ASSIGNMENT_RE.test(command[at]) || (wrapped && word.includes('='))) {
       wrapped = true
-      isDuration = word === 'timeout'
+      isDuration = name === 'timeout'
       continue
     }
     // An expansion can be empty: `$X rm` runs `rm`.
@@ -519,24 +610,26 @@ function addCommand(command, texts, meter) {
  * for `mentions`. Null when the budget is spent.
  */
 function splitCommand(command, meter) {
+  if (hasLongMarkRun(command)) giveUp(meter)
+  if (meter.left < 0) return null
   const texts = new Set()
   const reader = readCommands(command, meter)
   let { isSimple } = reader
   for (const words of reader.commands) {
     if (meter.left < 0) break
-    if (!addCommand(words, texts, meter) || hasScript(words)) isSimple = false
+    if (!addCommand(words, texts, meter)) isSimple = false
   }
   if (isSimple) addSegments(command, texts, meter)
   else spend(meter, command.length * LEX_UNITS)
   if (meter.left < 0) return null
   const sorted = [...texts].sort()
-  return { texts, sorted, size: sorted.reduce((sum, text) => sum + text.length, 0), bare: isSimple ? null : bareText(command) }
+  return { texts, sorted, size: sorted.reduce((sum, text) => sum + text.length, 0), bare: isSimple ? null : bareCommand(command) }
 }
 
 /** Add the whole command and its parts cut at every separator, also inside quotes, as written and without quotes. */
 function addSegments(command, texts, meter) {
   const joined = command.replace(/\\\r?\n/g, '')
-  for (const view of new Set([joined, joined.replace(/['"\\]/g, '')])) {
+  for (const view of new Set([joined, removeQuotes(joined)])) {
     if (!spend(meter, view.length * LEX_UNITS)) return
     for (const segment of [view, ...view.split(SEPARATOR_RE)]) {
       const text = collapse(segment)
@@ -572,13 +665,28 @@ function matchesPieces(text, pieces, meter) {
   return text.length - last.length >= from && text.endsWith(last)
 }
 
+/** The forms of a Bash specifier to compare: as written, and when it holds quotes also as the shell reads it and without them. */
+function commandPatterns(specifier, meter) {
+  const written = collapse(specifier)
+  const forms = [written]
+  const plain = removeQuotes(written)
+  if (plain !== written && spend(meter, written.length * LEX_UNITS)) {
+    const { commands } = readCommands(written, meter)
+    if (commands.length === 1) forms.push(commands[0].map(collapse).join(' '))
+    forms.push(collapse(plain))
+  }
+  return new Set(forms.filter((form) => form !== '').map((form) => normalizeText(form).replace(/ ?:\*$/, ' *')))
+}
+
 function matchesCommand(specifier, call, ctx, meter) {
   const { command } = call.arguments
   if (typeof command !== 'string') return true
   const split = cached(call, command, (text) => splitCommand(text, meter))
   if (split === null || !spend(meter, TEXT_UNITS + specifier.length)) return true
-  const { texts, sorted, size, bare } = split
-  const pattern = normalizeText(collapse(specifier)).replace(/ ?:\*$/, ' *')
+  return [...commandPatterns(specifier, meter)].some((pattern) => matchesPattern(pattern, split, meter))
+}
+
+function matchesPattern(pattern, { texts, sorted, size, bare }, meter) {
   if (bare !== null && mentions(bare, pattern, meter)) return true
   if (!pattern.includes('*')) return texts.has(pattern)
   const pieces = pattern.split('*')
@@ -743,7 +851,7 @@ function matchesPath(specifier, call, ctx, meter) {
   if (patterns === undefined) return true
   return paths.some((path) => {
     if (typeof path !== 'string' || !path.startsWith('/') || path.length > MAX_PATH_CHARS) return true
-    if (!spend(meter, path.length * CHARACTER_UNITS)) return true
+    if (!spend(meter, path.length * CHARACTER_UNITS) || hasLongMarkRun(path)) return true
     const segments = fold(path).split('/').filter(Boolean).map((name) => ({ name, characters: [...name] }))
     return patterns.some((pattern) => matchesSegments(pattern, segments, meter))
   })
@@ -778,7 +886,8 @@ function matchesArgument(keys, normalize = (text) => normalizeText(text.trim()).
     return keys.some((key) => {
       const value = call.arguments[key]
       if (typeof value !== 'string') return false
-      return !spend(meter, TEXT_UNITS + specifier.length + value.length * 2) || normalize(value) === wanted
+      if (!spend(meter, TEXT_UNITS + specifier.length + value.length * 2) || hasLongMarkRun(value)) return true
+      return normalize(value) === wanted
     })
   }
 }

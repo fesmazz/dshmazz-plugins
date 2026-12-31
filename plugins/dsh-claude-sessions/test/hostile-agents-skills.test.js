@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { createSkillExposure } from '../src/agents-skills.js'
+import { createSkillExposure, normalizeSkillName } from '../src/agents-skills.js'
 import { loadPack, openProject } from '../src/instructions.js'
 import { makeProject } from './helpers/project.js'
 import { fakeAgent } from './helpers/skill-registry.js'
@@ -128,4 +128,11 @@ test('a file added later under a previewed name is not exposed and does not hide
   const agent = fakeAgent()
   await expose(tree, agent, previewed)
   assert.deepEqual(agent.registered.map(({ name, content, source }) => [name, content, source]), [['deploy', 'mine', 'claude-user']])
+})
+
+test('combining marks without end in a skill name cost linear time', () => {
+  const started = process.hrtime.bigint()
+  normalizeSkillName(`a${'\u0301\u0316'.repeat(1 << 18)}`)
+  const ms = Number(process.hrtime.bigint() - started) / 1e6
+  assert.ok(ms < 500, `${Math.round(ms)} ms`)
 })
