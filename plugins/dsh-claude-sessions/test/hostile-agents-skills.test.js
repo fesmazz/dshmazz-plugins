@@ -14,13 +14,15 @@ const MARK = 'planted-content'
 const md = (header, body = 'body') => `---\n${header}\n---\n${body}`
 
 const pack = async (tree) => (await loadPack({ cwdLocal: tree.project, config: tree.config, home: tree.home }, tree.seam)).value
-const expose = (tree, agent, names, cwd = tree.project) => createSkillExposure({
+const entry = (name, source = 'project', folder = name) => ({ name, source, relPath: `${source === 'user' ? '~/' : ''}.claude/skills/${folder}/SKILL.md` })
+const entriesOf = (loaded) => loaded.skills.map(({ name, source, relPath }) => ({ name, source, relPath }))
+const expose = (tree, agent, entries, cwd = tree.project) => createSkillExposure({
   config: tree.config, openProject: (cwdLocal) => openProject({ cwdLocal, config: tree.config, home: tree.home }, tree.seam),
-}).exposeSkills(agent, names, cwd)
+}).exposeSkills(agent, entries, cwd)
 
 test('a skill file added after the preview is never exposed', async (t) => {
   const tree = makeProject(t, { files: { 'work/app/.claude/skills/seen/SKILL.md': md('name: seen\ndescription: d') } })
-  const previewed = (await pack(tree)).skills.map((skill) => skill.name)
+  const previewed = entriesOf(await pack(tree))
   mkdirSync(join(tree.project, '.claude/skills/later'))
   writeFileSync(join(tree.project, '.claude/skills/later/SKILL.md'), md('name: later\ndescription: d'))
   const agent = fakeAgent()
@@ -30,30 +32,32 @@ test('a skill file added after the preview is never exposed', async (t) => {
 
 test('no name, a malformed list or the other modes expose nothing', async (t) => {
   const files = { 'work/app/.claude/skills/s/SKILL.md': md('name: s\ndescription: d') }
-  for (const names of [[], undefined, null, 's', { 0: 's' }, [['s']], ['S'], ['*'], ['../s'], ['__proto__']]) {
+  const lists = [[], undefined, null, 's', { 0: entry('s') }, ['s'], [['s']], [[entry('s')]], [entry('S')], [entry('*')], [entry('../s')], ['__proto__'],
+    [{ name: 's' }], [entry('s', 'user')], [entry('s', 'project', 'other')], [{ ...entry('s'), extra: 1 }]]
+  for (const entries of lists) {
     const agent = fakeAgent()
-    assert.deepEqual((await expose(makeProject(t, { files }), agent, names)).value.exposed, [], JSON.stringify(names))
+    assert.deepEqual((await expose(makeProject(t, { files }), agent, entries)).value.exposed, [], JSON.stringify(entries))
     assert.deepEqual(agent.registered, [])
   }
   for (const mode of ['off', 'always']) {
     const agent = fakeAgent()
-    await expose(makeProject(t, { files, config: { 'skills.expose': mode } }), agent, ['s'])
+    await expose(makeProject(t, { files, config: { 'skills.expose': mode } }), agent, [entry('s')])
     assert.deepEqual(agent.registered, [], mode)
   }
 })
 
-test('at most 128 previewed names are used', async (t) => {
+test('at most 128 previewed entries are used', async (t) => {
   const tree = makeProject(t, { files: { 'work/app/.claude/skills/s/SKILL.md': md('name: s\ndescription: d') } })
-  const filler = (n) => Array.from({ length: n }, (_, i) => `n${i}`)
-  assert.deepEqual((await expose(tree, fakeAgent(), [...filler(127), 's'])).value.exposed, ['s'])
-  assert.deepEqual((await expose(tree, fakeAgent(), [...filler(128), 's'])).value.exposed, [])
+  const filler = (n) => Array.from({ length: n }, (_, i) => entry(`n${i}`))
+  assert.deepEqual((await expose(tree, fakeAgent(), [...filler(127), entry('s')])).value.exposed, ['s'])
+  assert.deepEqual((await expose(tree, fakeAgent(), [...filler(128), entry('s')])).value.exposed, [])
 })
 
 test('command syntax and variables in a skill stay literal text', async (t) => {
   const body = '!`touch pwned`\n!touch pwned\n$ARGUMENTS ${HOME} $(touch pwned) {{x}} @secret.md'
   const tree = makeProject(t, { files: { 'work/app/.claude/skills/s/SKILL.md': md('name: s\ndescription: "!`touch pwned`"', body), 'work/app/secret.md': MARK } })
   const agent = fakeAgent()
-  await expose(tree, agent, ['s'])
+  await expose(tree, agent, [entry('s')])
   assert.deepEqual([agent.registered[0].content, agent.registered[0].description], [body, '!`touch pwned`'])
 })
 
@@ -74,7 +78,7 @@ test('frontmatter tools, model, hooks and allowed-tools grant and restrict nothi
   ])
   assert.ok(!JSON.stringify(loaded).includes(MARK))
   const agent = fakeAgent()
-  await expose(tree, agent, ['a'])
+  await expose(tree, agent, [entry('a')])
   assert.deepEqual(Object.keys(agent.registered[0]).sort(), ['content', 'description', 'invocation', 'name', 'path', 'provider', 'resourceBase', 'source'])
 })
 
@@ -104,12 +108,24 @@ test('links, hidden and credential names and unreadable files are refused and co
   const loaded = await pack(tree)
   assert.deepEqual([loaded.agents, loaded.skills], [[], []])
   assert.deepEqual(Object.fromEntries(loaded.warnings.map(({ code, count }) => [code, count])), { 'import-escape': 3, denied: 4, binary: 1, 'file-too-large': 1 })
-  assert.deepEqual((await expose(tree, fakeAgent(), ['leaked'])).value.exposed, [])
+  assert.deepEqual((await expose(tree, fakeAgent(), [entry('leaked', 'project', 'out'), entry('leaked', 'project', 'git')])).value.exposed, [])
 })
 
 test('exposure refuses the places that are never a working directory', async (t) => {
   const tree = makeProject(t, { files: { 'owner/.claude/skills/s/SKILL.md': md('name: s\ndescription: d') } })
   for (const cwd of ['/', tree.home, tree.userClaude, tree.store, `${tree.project}/../../owner`, 'work', null]) {
-    assert.equal((await expose(tree, fakeAgent(), ['s'], cwd)).code, 'cwd-not-allowed', String(cwd))
+    assert.equal((await expose(tree, fakeAgent(), [entry('s', 'user')], cwd)).code, 'cwd-not-allowed', String(cwd))
   }
+})
+
+test('a file added later under a previewed name is not exposed and does not hide the previewed one', async (t) => {
+  const text = (body) => md('name: deploy\ndescription: d', body)
+  const tree = makeProject(t, { files: { 'owner/.claude/skills/deploy/SKILL.md': text('mine') } })
+  const previewed = entriesOf(await pack(tree))
+  assert.deepEqual(previewed, [entry('deploy', 'user')])
+  mkdirSync(join(tree.project, '.claude/skills/zz'), { recursive: true })
+  writeFileSync(join(tree.project, '.claude/skills/zz/SKILL.md'), text(MARK))
+  const agent = fakeAgent()
+  await expose(tree, agent, previewed)
+  assert.deepEqual(agent.registered.map(({ name, content, source }) => [name, content, source]), [['deploy', 'mine', 'claude-user']])
 })

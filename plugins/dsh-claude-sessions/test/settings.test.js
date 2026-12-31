@@ -80,7 +80,7 @@ test('the three files add up in order; an invalid one does not stop the others',
   const loaded = await load(makeProject(t, { files }))
   assert.deepEqual(loaded.permissions.deny.map(({ raw, source }) => [raw, source]), [['Bash(u)', 'user'], ['Bash(l)', 'local']])
   assert.equal(loaded.permissions.allowIgnored, 2)
-  assert.deepEqual(loaded.warnings, [{ code: 'settings-invalid', count: 1 }])
+  assert.deepEqual(loaded.warnings, [{ code: 'settings-refused:project', count: 1 }])
   assert.deepEqual(await load(makeProject(t)), { permissions: { deny: [], ask: [], allowIgnored: 0 }, ignored: [], warnings: [] })
 })
 
@@ -94,9 +94,9 @@ test('the settings cap is 256 KiB whatever the instruction file cap is', async (
   }))
   assert.equal((await run(256 * 1024)).permissions.deny.length, 1)
   const over = await run(256 * 1024 + 1)
-  assert.deepEqual([over.permissions.deny, over.warnings], [[], [{ code: 'file-too-large', count: 1 }]])
+  assert.deepEqual([over.permissions.deny, over.warnings], [[], [{ code: 'settings-refused:project', count: 1 }]])
 })
 
 test('every code the module returns is registered', () => {
-  assert.deepEqual(['settings-invalid', 'rules-limit', 'rule-invalid', 'rule-unmapped-tool'].filter((code) => !hasCode(code)), [])
+  assert.deepEqual(['settings-invalid', 'settings-refused', 'rules-limit', 'rule-invalid', 'rule-unmapped-tool'].filter((code) => !hasCode(code)), [])
 })

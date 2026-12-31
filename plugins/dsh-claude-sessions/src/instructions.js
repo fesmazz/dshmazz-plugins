@@ -276,7 +276,9 @@ function dirChain(top, bottom) {
 /**
  * Find the project of a mapped working directory. `floor` is the longest
  * allowed root that contains it (else the directory itself) and nothing above
- * it is ever searched.
+ * it is ever searched. Without a `.git` marker the directory itself is the
+ * project, as in DSH: an allowed root can hold projects of several clients, so
+ * it is never a project by itself.
  */
 export async function locateProject(cwdLocal, allowedRoots, seam) {
   const real = await seam.candidate.realpath(cwdLocal)
@@ -286,7 +288,7 @@ export async function locateProject(cwdLocal, allowedRoots, seam) {
   for (const dir of nearestFirst) {
     if (await hasGitMarker(dir, seam)) return ok({ projectRoot: dir, floor })
   }
-  return ok({ projectRoot: floor, floor })
+  return ok({ projectRoot: real.value, floor })
 }
 
 // ---------------------------------------------------------------------------
@@ -346,6 +348,8 @@ export async function createGate({ config, projectRoot, floor }, seam) {
 
   function userAllows(segments, access) {
     if (access === 'none') return false
+    // Switched off means unread by any way, an import included.
+    if (segments.length === 1 && segments[0] === 'CLAUDE.md' && !config['instructions.loadUserClaudeMd']) return false
     if (access === 'top-level') return segments.length === 1 && segments[0].endsWith('.md') && isUserClaudeAllowed(segments, { topLevelMd: true })
     return isUserClaudeAllowed(segments, { topLevelMd: access === 'import' })
   }
@@ -626,7 +630,8 @@ export function dshRenderedFiles(files, maxBytes) {
 // Section loading (section 3)
 // ---------------------------------------------------------------------------
 
-const SECTION_ORDER = ['user-claude-md', 'ancestor', 'claude-md', 'import', 'rule']
+/** Order of delivery and of the budget. The files of the user come first, so that no project can push them out. */
+const SECTION_ORDER = ['user-claude-md', 'user-rule', 'ancestor', 'claude-md', 'import', 'rule']
 const omissionText = (count) => `[${count} instruction section(s) omitted: the instruction size budget was reached]`
 
 const MAX_RULE_PATHS_CHARS = 300
@@ -641,12 +646,12 @@ function ruleText(text) {
   return paths === '' ? text : `applies to: ${paths}\n\n${header.body}`
 }
 
-/** Order, de-duplicate by content and cut the sections to the pack budget. */
+/** Order, de-duplicate by content and cut the collected `{ rank, section }` to the pack budget. */
 function assembleSections(collected, budget, count) {
   const seen = new Set()
   const ordered = []
-  for (const kind of SECTION_ORDER) {
-    for (const section of collected.filter((item) => item.kind === kind)) {
+  for (const rank of SECTION_ORDER) {
+    for (const { section } of collected.filter((item) => item.rank === rank)) {
       const digest = createHash('sha256').update(section.text).digest('hex')
       if (seen.has(digest)) count('section-duplicate')
       else ordered.push(section)
@@ -691,7 +696,10 @@ export async function loadSections({ cwdLocal, projectRoot, floor, config }, sea
   const importers = []
   const skippedDsh = []
   const dshReals = new Set()
-  const reached = new Set()
+  // Each file read so far with its text, its scope and the fewest hops to it.
+  const reached = new Map()
+  // The outcome of each import token, by importing file and position: null or a code.
+  const outcomes = new Map()
   const chain = dirChain(projectRoot, cwdLocal)
   let filesRead = 0
 
@@ -720,7 +728,15 @@ export async function loadSections({ cwdLocal, projectRoot, floor, config }, sea
 
   function deliver(kind, origin, real, text) {
     if (text.trim() === '') return
-    collected.push({ origin, kind, relPath: gate.relPath(real), text, bytes: utf8ByteLength(text), truncated: false })
+    const section = { origin, kind, relPath: gate.relPath(real), text, bytes: utf8ByteLength(text), truncated: false }
+    collected.push({ rank: kind === 'rule' && isInside(gate.userReal, real) ? 'user-rule' : kind, section })
+  }
+
+  /** Keep a file whose imports are followed later, one hop from here. */
+  function addImporter(real, text) {
+    const importer = { real, text, scope: importScope(real) }
+    reached.set(real, { ...importer, hops: 1 })
+    importers.push(importer)
   }
 
   /** Take one file that is read because of its name and place, not of an import. */
@@ -734,20 +750,18 @@ export async function loadSections({ cwdLocal, projectRoot, floor, config }, sea
       count('import-duplicate')
       return
     }
-    reached.add(real.value)
+    reached.set(real.value, null)
     const text = await readCounted(real.value, scope)
     if (text === null) return
     deliver(kind, origin, real.value, kind === 'rule' ? ruleText(text) : text)
-    importers.push({ real: real.value, text, scope: importScope(real.value) })
+    addImporter(real.value, text)
   }
 
   /** The candidate files of the DSH chain, in DSH order. */
   async function readDshChain() {
-    // Without a `.git` marker DSH takes the working directory as its root.
-    const dirs = await hasGitMarker(projectRoot, seam) ? chain : [cwdLocal]
     const names = config['instructions.dshNames'].filter((name) => name !== '' && name !== '.' && name !== '..' && !/[\\/]/.test(name))
     const files = []
-    for (const dir of dirs) {
+    for (const dir of chain) {
       for (const name of names) {
         const path = join(dir, name)
         const stat = await seam.candidate.stat(path)
@@ -787,9 +801,8 @@ export async function loadSections({ cwdLocal, projectRoot, floor, config }, sea
 
   function addDshClaudeFile({ real, text }, isRendered) {
     if (real === null || text === null || reached.has(real)) return
-    reached.add(real)
     if (!isRendered && !dshReals.has(real)) deliver('claude-md', 'project instructions', real, text)
-    importers.push({ real, text, scope: importScope(real) })
+    addImporter(real, text)
   }
 
   /** `CLAUDE.md` files above the project root, up to the floor, far to near. */
@@ -815,51 +828,75 @@ export async function loadSections({ cwdLocal, projectRoot, floor, config }, sea
     for (const name of names.slice(0, cap)) await addRootFile(join(base, name), 'rule', 'rule file', scope)
   }
 
+  /**
+   * Note the outcome of one token: null when its file was taken, else a code. A
+   * file can be followed again from fewer hops; then only a token that the
+   * depth limit stopped before gets a new outcome.
+   */
+  function note(place, code) {
+    if (!outcomes.has(place) || outcomes.get(place) === 'import-depth') outcomes.set(place, code)
+  }
+
   /** Follow the imports of one file, depth first. `stack` holds the real paths above it. */
   async function followImports({ real, text, scope }, stack) {
     const imports = parseImports(text)
     const cap = config['instructions.maxImports']
-    if (imports.length > cap) count('import-limit', imports.length - cap)
-    for (const { token } of imports.slice(0, cap)) {
+    if (imports.length > cap && !outcomes.has(real)) count('import-limit', imports.length - cap)
+    outcomes.set(real, null)
+    for (const { token, index } of imports.slice(0, cap)) {
+      const place = `${real}\0${index}`
       if (stack.length > config['instructions.maxImportDepth']) {
-        count('import-depth')
+        note(place, 'import-depth')
         continue
       }
       const target = await resolveImport(token, real, scope, gate)
-      if (target.reject !== undefined) count(target.reject)
-      else await addImport(target, { real, scope }, stack)
+      if (target.reject !== undefined) note(place, target.reject)
+      else await addImport(target, { real, scope, place }, stack)
     }
   }
 
-  async function addImport(target, importer, stack) {
+  async function addImport(target, { real: from, scope, place }, stack) {
     const real = target.realPath
     if (stack.includes(real)) {
-      count('import-cycle')
+      note(place, 'import-cycle')
       return
     }
-    if (dshReals.has(real)) return // already listed in `skippedDsh`
+    if (dshReals.has(real)) {
+      note(place, null) // already listed in `skippedDsh`
+      return
+    }
     if (reached.has(real)) {
-      count('import-duplicate')
+      note(place, 'import-duplicate')
+      const known = reached.get(real)
+      if (known === null || known.hops <= stack.length) return
+      // Fewer hops than before: the depth limit may have cut its imports there.
+      known.hops = stack.length
+      await followImports(known, [...stack, real])
       return
     }
-    reached.add(real)
+    note(place, null)
+    reached.set(real, null)
     const text = await readCounted(real, target.scope)
     if (text === null) return
-    deliver('import', `import via ${gate.relPath(importer.real)}`, real, text)
+    deliver('import', `import via ${gate.relPath(from)}`, real, text)
     // An imported file keeps the reach of the file that was discovered first.
-    await followImports({ real, text, scope: importer.scope }, [...stack, real])
+    const file = { real, text, scope, hops: stack.length }
+    reached.set(real, file)
+    await followImports(file, [...stack, real])
   }
 
   const userScope = { dirs: [], user: 'named' }
   if (config['instructions.loadUserClaudeMd']) {
     await addRootFile(join(gate.userReal, 'CLAUDE.md'), 'user-claude-md', 'user instructions', userScope)
   }
+  // Before the project, which could otherwise use up the file count.
+  await addRules('user', join(gate.userReal, 'rules'), userScope)
   await addAncestors()
   await addProjectChain()
   await addRules('project', join(projectRoot, '.claude', 'rules'), scopeIn(projectRoot))
-  await addRules('user', join(gate.userReal, 'rules'), userScope)
   // Imports last: a file found by its own place keeps that place.
   for (const importer of importers) await followImports(importer, [importer.real])
+  for (const code of outcomes.values()) if (code !== null) count(code)
 
   return ok({
     sections: assembleSections(collected, config['instructions.packBudgetBytes'], count),
