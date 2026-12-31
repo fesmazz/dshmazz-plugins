@@ -90,13 +90,22 @@ export function makeService(t, { files = {}, config = {}, transcripts = (tree) =
     const value = await definition.execute(args, { agent, callId: 'call-1', signal: new AbortController().signal, ...exec })
     return { ...value, text: definition.output.render(args, value).map((block) => block.text).join('\n'), value }
   }
+  const preview = async (args = {}, { n = 0, ...exec } = {}) => {
+    const { candidates } = await call('list', { limit: 50 }, exec)
+    const { reference } = candidates.find(({ transcriptId }) => transcriptId === uuidOf(n))
+    return { reference, ...await call('preview', { session: reference, ...args }, exec) }
+  }
   return {
     tree, ctx, service, tools, agent, agentFor, call, clock, unload, files: written, stored: ctx.sessionPersistence.store,
     /** List, then preview the row with this transcript. */
-    async preview(args = {}, { n = 0, ...exec } = {}) {
-      const { candidates } = await call('list', { limit: 50 }, exec)
-      const { reference } = candidates.find(({ transcriptId }) => transcriptId === uuidOf(n))
-      return { reference, ...await call('preview', { session: reference, ...args }, exec) }
+    preview,
+    /** Preview, queue the answers of the user, then import with the same options. */
+    async import(args = {}, { answers = ['allowed-once'], between = () => {}, change = {}, ...exec } = {}) {
+      const shown = await preview(args, exec)
+      if (!shown.ok) throw new Error(`the preview failed: ${shown.code} ${shown.message}`)
+      ctx.approval.enqueue(...answers)
+      await between(shown)
+      return { shown, ...await call('import', { session: shown.reference, previewToken: shown.previewToken, ...args, ...change }, exec) }
     },
   }
 }

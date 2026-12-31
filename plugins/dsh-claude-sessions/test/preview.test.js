@@ -118,7 +118,7 @@ test('rules that will not be enforced are announced, whoever switched them off',
   const files = { 'work/app/.claude/settings.json': rulesFile('Read(x)') }
   const asked = await makeService(t, { files }).preview({ rules: 'off' })
   assert.deepEqual(asked.rules, { mode: 'off', isEnforced: false, deny: 1, ask: 0 })
-  assert.match(asked.text, /ATTENTION: the project rules will not be enforced/)
+  assert.match(asked.text, /ATTENTION: the 1 project rules will NOT be enforced/)
   const configured = await makeService(t, { files, config: { 'policy.enforceProjectRules': false } }).preview()
   assert.equal(configured.rules.mode, 'off')
   const both = await makeService(t, { files, config: { 'policy.enforceProjectRules': false } }).preview({ rules: 'on' })

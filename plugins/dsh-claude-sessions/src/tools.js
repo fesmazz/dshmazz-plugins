@@ -6,7 +6,7 @@
  * `defineTool`. The service checks the arguments itself.
  */
 
-import { errorText, linksText, listText, previewText } from './surface-text.js'
+import { errorText, importText, linksText, listText, previewText } from './surface-text.js'
 
 const text = (description) => ({ type: 'string', description })
 const flag = (description) => ({ type: 'boolean', description })
@@ -46,6 +46,14 @@ const TOOLS = [
     render: previewText,
   },
   {
+    name: 'claude_sessions_import',
+    description: 'Import one previewed Claude Code session as a new DSH Session. DSH asks the user to approve it. Call it only after the user saw the preview and agreed, with the token and the same options as the preview.',
+    parameters: { session: SESSION, previewToken: text('The token of the preview that the user saw.'), ...OPTIONS },
+    required: ['session', 'previewToken'],
+    method: 'import',
+    render: importText,
+  },
+  {
     name: 'claude_sessions_links',
     description: 'Report the sessions that a Claude Code session started or messaged. Read-only. Without `session` it reports on the session that this one continues.',
     parameters: { session: SESSION, map: MAP },
@@ -67,7 +75,7 @@ function definitionOf({ name, description, parameters, required = [], method, re
       render: (args, value) => [{ type: 'text', text: value.ok ? render(value) : errorText(value) }],
     },
     async execute(args, exec) {
-      const result = await service[method]({ agent: exec.agent, channel: 'tool', args, signal: exec.signal, callId: exec.callId })
+      const result = await service[method]({ agent: exec.agent, channel: 'tool', args, signal: exec.signal, callId: exec.callId, toolName: name })
       return result.ok ? { ok: true, ...result.value } : result
     },
   }

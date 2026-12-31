@@ -95,12 +95,19 @@ function treeLines({ links, tree: { children, totals }, route }) {
 const existingText = (sessions) => (sessions === null ? 'could not be checked'
   : sessions.length === 0 ? 'none' : sessions.map(({ session, importedAt }) => `${session} (${importedAt === null ? 'date unknown' : showTime(importedAt)})`).join(', '))
 
-/** What the user has to know first: protection that will be missing. */
-function attentionLines({ warnings, isStable, cwd, rules }) {
-  const refused = warnings.filter(isRefused).map(({ code }) => RULE_SOURCES[code.split(':')[1]] ?? 'a settings file')
+/** Project rules that will be missing in the new Session; also in the approval. */
+export function attentionToRules({ warnings, rules }) {
+  const refused = warnings.filter(isRefused).map(({ code }) => RULE_SOURCES[code.split(':')[1]] ?? 'the settings of one source')
   return [
     ...refused.map((source) => `ATTENTION: ${source} could not be read, so their deny and ask rules will NOT apply.`),
-    ...(rules.isEnforced || rules.deny + rules.ask === 0 ? [] : ['ATTENTION: the project rules will not be enforced in the new Session.']),
+    ...(rules.isEnforced || rules.deny + rules.ask === 0 ? [] : [`ATTENTION: the ${rules.deny + rules.ask} project rules will NOT be enforced in the new Session.`]),
+  ]
+}
+
+/** What the user has to know first. */
+function attentionLines({ warnings, isStable, cwd, rules }) {
+  return [
+    ...attentionToRules({ warnings, rules }),
     ...(isStable ? [] : ['ATTENTION: the transcript was still changing when it was read. The session may be open in Claude Code.']),
     ...(cwd.local === null ? [`ATTENTION: no working directory can be used (${cwd.problem}). Ask the user for one and preview again with \`cwd\`.`] : []),
   ]
@@ -133,6 +140,27 @@ export function previewText(value) {
     '',
     previewToken === null ? 'This preview cannot be imported.' : `Preview token: ${previewToken} (valid until ${showTime(value.expiresAt)})`,
     ...(previewToken === null ? [] : ['Show this to the user. To import after they agree, call claude_sessions_import with this token and the same options.']),
+  ].join('\n')
+}
+
+export function importText({ sessionId, workspacePath, title, counts, warnings, continuation, alreadyImported, verified, confirmedChildren }) {
+  const place = workspacePath === null ? 'It is in no Workspace.' : `Workspace: ${visible(workspacePath)}`
+  if (alreadyImported) {
+    return [
+      `This transcript was imported before as Session ${sessionId}. Nothing was written.`,
+      ...(verified ? [] : ['That Session could not be verified: its marker is missing or names another transcript.']),
+      place,
+      'To make another Session, preview again with `reimport`.',
+      ...section('Continuation record:', continuation === '' ? [] : [continuation]),
+    ].join('\n')
+  }
+  return [
+    `Imported as Session ${sessionId}, titled ${showTitle(title)}: ${counts.entries} entries (${kindsText(counts)}).`,
+    place,
+    'The user can open it from the session list of that Workspace. Nothing runs in it before their first message.',
+    ...section('Confirmed linked sessions, to be restored from inside that Session:', confirmedChildren.map(({ localId, name }) => `- ${localId} as ${name}`)),
+    ...section('Continuation record:', [continuation]),
+    ...section('Warnings:', warningLines(warnings)),
   ].join('\n')
 }
 

@@ -320,15 +320,15 @@ Test names carrying a threat-model criterion are fixed by the threat model; this
 | 1 | The plugin makes exactly these registrations and no route, Remote, slot, `connection` or process: six tools (`claude_sessions_list`, `_preview`, `_import`, `_links`, `_restore_links`, `_links_read`), one slash command, one `systemPrompt.section` (guide, `interpolate: false`), one `systemPrompt.context` provider (`interpolate: false`) and the `agent/created` listeners (C9 delivery and marker discovery, C10 child restriction; each one `try/catch`, never throwing into the Host, session-import 6.1), per-agent skill registrations (`agent.ctx.skills.register`, made by C9 through C3's `exposeSkills` at `agent/created`, only for Sessions with the marker, when `skills.expose` is `imported`) and one global `skills.registerProvider` only when `skills.expose` is `always` (C3), one `tools/pre-execute` listener and one `ctx.tools.guard` for project rules including the final ask guard (C8, hooks-policy 5), the gate guards, one `tools/post-execute` listener and one `agent/turn-stopping` listener (C8, hooks-policy 6, only for enabled gates), one deny-only `tools/pre-execute` listener and one `ctx.tools.guard` for the `send_message` caps and one guard for blocked children (C10, linked-sessions 6 and 5.4), and a `SubagentProvider` named `claude-import` (C10). **No `tools/pre-execute` listener carries the import or restore approval** (the tool bodies ask) | `ui-registrations.test.js` (fake ctx records every registration and compares the set with this inventory, with each gate enabled and disabled) | Pending |
 | 2 | Config defaults and ranges equal section 5 | `config.test.js` | Pending |
 | 3 | Import is impossible without a matching, unexpired preview token and approval (tool) or a live preview plus `--yes` (command); the reference comes from the plugin's own listing (AC-29) | `tools-import.test.js`, `import-authorization.test.js`, `command.test.js` | Pending |
-| 4 | Under policy `never` the tool import is denied; list and preview work | `import-authorization.test.js`, live row 6 | Pending |
-| 5 | Subagent callers cannot import | `tools-import.test.js` | Pending; Verify: UI-V5 |
+| 4 | Under policy `never` the tool import is denied; list and preview work | `import-authorization.test.js`, live row 6 | Passing (against the fake; live row 6 open) |
+| 5 | Subagent callers cannot import | `tools-import.test.js` | Passing; Verify: UI-V5 |
 | 6 | No transcript text beyond sanitized title appears in user output, previews, logs or errors (AC-06, AC-13, AC-16, INV-7) | `preview.test.js`, `diagnostics-leak.test.js`, `ui-hostile.test.js` | Pending |
 | 7 | Every code of every spec (registry `src/codes.js`) has a copy key and a recovery line; output is accessible text | `a11y-copy.test.js` | Pending |
 | 8 | A slash command cannot be triggered by model-only means | live check or DSH source read | Verify: UI-V3 |
 | 9 | The picker via `ask_user_question` works with the option limits | live check | Verify: UI-V2 |
 | 10 | Sidebar action not needed; internal marker route stays unused | decision | Verify: UI-V1 |
 | 11 | Locale handling and optional injection | live check | Verify: UI-V4, UI-V6, UI-V7 |
-| 12 | The preview and the approval text name folder key, title, counts, mapped cwd and the provider/model route (AC-13, AC-29); the route is read from `ctx` | `preview.test.js`, `import-authorization.test.js` | Pending; Verify: UI-V8 |
+| 12 | The preview and the approval text name folder key, title, counts, mapped cwd and the provider/model route (AC-13, AC-29); the route is read from `ctx` | `preview.test.js`, `import-authorization.test.js` | Passing; Verify: UI-V8 |
 | 13 | One approval names a list of transcripts with a total cap; restore touches only the confirmed list; an id off the list is denied under policy `never` | `import-authorization.test.js`, `tools-import.test.js` | Pending |
 | 14 | The restore tool and command respect the gate: sequential, global budget, `busy` for a repeated child | session-import `import-tree.test.js` (not repeated here), `tools-import.test.js` | Pending |
 | 15 | Import and restore request approval in the tool body and fail closed; an earlier allowing listener removes nothing (AC-50) | `import-approval-bypass.test.js` | Pending; Verify: UI-V10 |
@@ -336,7 +336,7 @@ Test names carrying a threat-model criterion are fixed by the threat model; this
 | 17 | List references are per listing and per channel; a model listing cannot confirm a human one (AC-58) | `list-token.test.js` | Pending |
 | 18 | The list view shows `continued in DSH` from the ledger, verified against the Session, and `rebuild` repairs a missing or corrupt ledger | `tools-list.test.js` | Pending |
 | 19 | The plugin imports no network API (AC-35, INV-6) | `no-network.test.js` | Pending |
-| 20 | `window` is mapped to a byte budget and never raises the configured one | `tools-import.test.js` | Pending |
+| 20 | `window` is mapped to a byte budget and never raises the configured one | `tools-import.test.js` | Passing |
 | 21 | No runtime or install-time dependency, no `@deepseek-ai/*` import, packed files equal the allowlist (AC-33, T-44) | `supply-chain.test.js` | Pending |
 | 22 | The config table of section 5 equals `CONFIG_KEYS` | `config.test.js` | Pending |
 

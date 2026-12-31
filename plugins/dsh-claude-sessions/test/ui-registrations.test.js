@@ -9,7 +9,7 @@ import { makeCtx } from './helpers/service.js'
 
 // ui.md criterion 1, for this build: the plugin makes these registrations and no other.
 
-const TOOLS = ['claude_sessions_list', 'claude_sessions_preview', 'claude_sessions_links']
+const TOOLS = ['claude_sessions_list', 'claude_sessions_preview', 'claude_sessions_import', 'claude_sessions_links']
 
 /** Run `apply` against a store that does not exist. */
 function applied(t, { config = {}, ctx = makeCtx() } = {}) {
@@ -71,7 +71,7 @@ test('on another DSH version the tools answer unsupported-dsh and read nothing',
     const { ctx, logged, call } = applied(t, { ctx: Object.assign(makeCtx(), change) })
     assert.deepEqual(ctx.tools.registrations.map((tool) => tool.name), TOOLS, name)
     assert.ok(logged.includes('claude-sessions: unsupported-dsh'), name)
-    for (const tool of TOOLS) assert.equal((await call(tool, { session: 'x' })).code, 'unsupported-dsh', name)
+    for (const tool of TOOLS) assert.equal((await call(tool)).code, 'unsupported-dsh', name)
   }
   // The store of this set-up does not exist, so a supported version looks for it.
   assert.equal((await applied(t).call(TOOLS[0])).code, 'store-missing')

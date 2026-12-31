@@ -4,11 +4,13 @@
  *
  * `createService` owns the list and preview caches and the import gate. Every
  * method returns a value or a typed failure; both are plain JSON. A listing or a
- * preview writes nothing.
+ * preview writes nothing. An import writes one Session, and only after the user
+ * approved the preview it is bound to.
  */
 
 import { randomBytes } from 'node:crypto'
 import { homedir } from 'node:os'
+import { approvalText, askApproval } from './approval.js'
 import { readArguments } from './arguments.js'
 import { registerCodes } from './codes.js'
 import { MAX_IMPORTS, createLedger, sessionIdFor } from './continuation.js'
@@ -16,13 +18,14 @@ import { isContinued } from './deliver.js'
 import { cleanPath, cleanTitle, cleanWarnings, isoTime } from './display.js'
 import { createGate, readCharge } from './gate.js'
 import { availableTools, routeOf, serviceOf } from './host.js'
+import { importSession } from './import.js'
 import * as ledgerFiles from './ledger-fs.js'
 import { createListings, createPreviews } from './references.js'
 import { err, isErr, ok } from './result.js'
 import { createSeam } from './store-fs.js'
 import { createStore } from './store.js'
 import { classify } from './toolmap.js'
-import { linkGraph, optionsOf, previewTree, readTranscript, scanTranscript } from './tree.js'
+import { linkGraph, optionsOf, previewTree, readTranscript, recheckTree, scanTranscript } from './tree.js'
 
 registerCodes('ui', {
   'caller-not-allowed': 'error',
@@ -30,7 +33,8 @@ registerCodes('ui', {
 })
 
 const LIST_ARGUMENTS = { names: ['query', 'limit', 'offset'] }
-export const PREVIEW_ARGUMENTS = { names: ['session', 'cwd', 'window', 'rules', 'reimport', 'children', 'cwds', 'map'], required: ['session'] }
+const PREVIEW_ARGUMENTS = { names: ['session', 'cwd', 'window', 'rules', 'reimport', 'children', 'cwds', 'map'], required: ['session'] }
+const IMPORT_ARGUMENTS = { names: [...PREVIEW_ARGUMENTS.names, 'previewToken'], required: ['session', 'previewToken'] }
 const LINKS_ARGUMENTS = { names: ['session', 'map'] }
 
 /** Tools of one preview that are returned by name. */
@@ -38,6 +42,16 @@ const MAX_TOOLS = 100
 
 const unsupported = () => err('unsupported-dsh', 'This DSH version lacks a service or uses another Session format. Update the plugin.')
 const noSession = () => err('caller-not-allowed', 'This call has no agent Session, so it can use no listing.')
+
+const stalePreview = () => err('stale-preview', 'The transcript, a directory, the skills, the model or an option is not what the preview showed. Preview again with the options you want and show it to the user.')
+
+/** Options in one form, whatever the order of their keys was. */
+const sameOptions = (a, b) => JSON.stringify(sortedKeys(a)) === JSON.stringify(sortedKeys(b))
+const sortedKeys = (value) => (value === null || typeof value !== 'object' || Array.isArray(value) ? value
+  : Object.fromEntries(Object.keys(value).sort().map((key) => [key, sortedKeys(value[key])])))
+
+/** True for a Session that a person opened. One that shows no origin is refused. */
+const isOwnSession = ({ header }) => header !== null && typeof header === 'object' && header.origin !== 'subagent'
 
 /** The parts that a test can replace. */
 function partsOf(config, { seam, now = Date.now, env = process.env, ...rest }) {
@@ -75,9 +89,10 @@ const rulesOf = (pack, mode, config) => ({
  * @param {AbortSignal} [deps.unload] - aborts running work when the plugin ends.
  *   The other parts (`seam`, `store`, `ledger`, `now`, `random`, `home`, `env`,
  *   `loadPack`) have defaults.
- * @returns {{list: Function, preview: Function, links: Function}} each takes one
- *   request `{agent, channel, args, signal}` and returns a `Result`. `channel` is
- *   `tool` (default) or `command`; `args` are the unchecked arguments.
+ * @returns {{list: Function, preview: Function, import: Function, links: Function}}
+ *   each takes one request `{agent, channel, args, signal}` and returns a `Result`.
+ *   `channel` is `tool` (default) or `command`; `args` are the unchecked arguments.
+ *   `import` also takes `toolName` and `callId`, for the question to the user.
  */
 export function createService(ctx, config, { isSupported = true, unload, ...deps } = {}) {
   const parts = isSupported ? partsOf(config, deps) : undefined
@@ -103,7 +118,8 @@ export function createService(ctx, config, { isSupported = true, unload, ...deps
     const { values, warnings } = read.value
     try {
       const result = await work({ ...request, session, channel, signal, args: values })
-      return isErr(result) ? result : ok(JSON.parse(JSON.stringify({ ...result.value, warnings: [...warnings, ...result.value.warnings] })))
+      // DSH takes only lossless JSON, and an undefined field is none.
+      return JSON.parse(JSON.stringify(isErr(result) ? result : ok({ ...result.value, warnings: [...warnings, ...result.value.warnings] })))
     } catch {
       ctx.logger?.warn?.('claude-sessions: a request failed without a known cause')
       return err('io-error', 'The plugin failed. The cause is not shown, because it can hold text of the transcript.')
@@ -194,9 +210,69 @@ export function createService(ctx, config, { isSupported = true, unload, ...deps
       const value = previewValue(ref, options, tree.value, await existingSessions(ref.transcriptId, admission.signal), available)
       const { token, confirmed, skills } = tree.value
       if (token === null) return ok({ ...value, previewToken: null, expiresAt: null })
-      const expiresAtMs = previews.add({ sessionId: session.id, channel, token }, { ref, options, value, skills, ...confirmed })
+      const expiresAtMs = previews.add({ sessionId: session.id, channel, token }, { token, ref, options, value, skills, ...confirmed })
       return ok({ ...value, previewToken: token, expiresAt: isoTime(expiresAtMs) })
     })
+  })
+
+  /** What the import takes from DSH and from this plugin. */
+  const importServices = (scanned, { agent, options }) => ({
+    ...services,
+    persistence: persistence(),
+    workspaces: serviceOf(ctx, 'workspaceRegistry'),
+    sessions: serviceOf(ctx, 'sessions'),
+    projectionCache: serviceOf(ctx, 'sessionProjectionCache'),
+    attachments: serviceOf(ctx, 'attachments'),
+    toolInfo: { available: availableTools(ctx, agent) },
+    recordContinuation: ledger.recordContinuation,
+    readModel: (ref, { signal }) => readTranscript(services, scanned, { window: options.window ?? undefined, signal }),
+  })
+
+  /** Import exactly what was approved, inside the gate. */
+  async function importApproved({ agent, approved, route }, admission) {
+    const { ref, options, children, linked, skills } = approved
+    const locked = admission.lock(ref.transcriptId)
+    if (isErr(locked)) return locked
+    const now = await recheckTree(services, { ref, options, children }, admission)
+    if (isErr(now)) return now
+    const { token, scanned, cwd } = now.value
+    if (token !== approved.token || !sameOptions(route, routeOf(ctx))) return stalePreview()
+    const charge = admission.reserve(readCharge(scanned.selectedBytes))
+    if (isErr(charge)) return charge
+    const { reimport, rules } = options
+    const request = { ref, cwd: options.cwd ?? undefined, reimport, rules }
+    const imported = await importSession(ctx, importServices(scanned, { agent, options }), request, { signal: admission.signal, confirmed: { cwdLocal: cwd, skills, linked } })
+    if (isErr(imported)) return imported
+    // An earlier import has its own list; the one of this call was not written.
+    const confirmedChildren = imported.value.alreadyImported ? [] : children.map(({ localId, name }) => ({ localId, name }))
+    return ok({ ...imported.value, warnings: cleanWarnings(imported.value.warnings), confirmedChildren })
+  }
+
+  /** Transcripts with an open question, so that a second call adds no other one. */
+  const asked = new Set()
+
+  const importOne = method(IMPORT_ARGUMENTS, async ({ agent, session, channel, args, signal, toolName, callId }) => {
+    // Text that steers a delegated agent must not reach a question to the user.
+    if (!isOwnSession(session)) return err('caller-not-allowed', 'A subagent cannot import. The user can do it in their own Session.')
+    const found = listings.resolve(session, channel, args.session)
+    if (isErr(found)) return found
+    const owner = { sessionId: session.id, channel, token: args.previewToken }
+    const approved = previews.find(owner)
+    if (approved === undefined || !sameOptions(approved.ref, found.value) || !sameOptions(approved.options, optionsOf(args, config))) return stalePreview()
+
+    const { transcriptId } = approved.ref
+    if (asked.has(transcriptId)) return err('busy', 'The user is being asked about this transcript now.')
+    asked.add(transcriptId)
+    try {
+      const route = routeOf(ctx)
+      const answer = await askApproval(ctx, { agent, toolName, callId, text: approvalText(approved.value, route), signal })
+      if (isErr(answer)) return answer
+      const imported = await gate.run({ signal }, (admission) => importApproved({ agent, approved, route }, admission))
+      if (!isErr(imported)) previews.drop(owner)
+      return imported
+    } finally {
+      asked.delete(transcriptId)
+    }
   })
 
   /** The transcript a links report is about: a listed one, or that of this Session. */
@@ -231,5 +307,5 @@ export function createService(ctx, config, { isSupported = true, unload, ...deps
     })
   })
 
-  return Object.freeze({ list, preview, links })
+  return Object.freeze({ list, preview, import: importOne, links })
 }

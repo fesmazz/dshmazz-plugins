@@ -1,0 +1,59 @@
+/**
+ * The question to the user before an import, and its answer (C11; ui.md 7, architecture 7.2; threat model T-34,
+ * T-57, AC-29, AC-50).
+ *
+ * The tool body asks DSH's approval service itself. A decision that another
+ * plugin's `tools/pre-execute` listener made says nothing here, because an earlier
+ * listener that allows a call also removes the question of a later one. Only
+ * `allowed-once` proceeds. Everything else is a refusal: another outcome, a throw
+ * (DSH throws outside a turn), a missing service and a missing agent.
+ */
+
+import { registerCodes } from './codes.js'
+import { quoted, showSize, visible } from './display.js'
+import { serviceOf } from './host.js'
+import { err, ok } from './result.js'
+import { attentionToRules, kindsText, routeText } from './surface-text.js'
+
+registerCodes('ui-approval', { 'approval-denied': 'error' })
+
+const subject = ({ folderKey, title, counts, estimate }) =>
+  `from folder ${visible(folderKey)}, titled ${title === null ? 'nothing' : quoted(title)} (${counts.entries} entries, ${kindsText(counts)}; about ${estimate.tokens} tokens)`
+
+/**
+ * The question, made from the preview that the user saw. It names every
+ * transcript of the list, so one answer covers exactly that list.
+ * @param {object} preview - the value of the preview.
+ * @param {{provider: string, model: string}|null} route - read at the time of the call.
+ */
+export function approvalText(preview, route) {
+  const { cwd, tree: { children, totals }, options } = preview
+  const chosen = children.filter(({ isSelected }) => isSelected)
+  const target = routeText(route)
+  return [
+    `Import Claude Code session ${subject(preview)} into ${visible(cwd.local)}. The text will be sent to ${target}.`,
+    ...(options.reimport && preview.existingSessions?.length > 0 ? ['It was imported before; this makes another Session.'] : []),
+    ...attentionToRules(preview),
+    ...(chosen.length === 0 ? [] : [
+      `Linked sessions that can then be restored without another question: ${chosen.length}`,
+      ...chosen.map((child) => `- ${child.name}: ${subject(child)} in ${visible(child.cwd.local)}`),
+      `Total: ${totals.transcripts} transcripts, ${showSize(totals.selectedBytes)} of at most ${showSize(totals.maxTreeBytes)}. All of their text will be sent to ${target}.`,
+    ]),
+  ].join('\n')
+}
+
+/**
+ * Ask the user. The call waits until the question is answered or withdrawn.
+ * @param {object} ctx
+ * @param {{agent: object, toolName: string, callId?: string, text: string, signal?: AbortSignal}} question
+ * @returns {Promise<object>} `ok(true)` only for `allowed-once`, else `approval-denied`.
+ */
+export async function askApproval(ctx, { agent, toolName, callId, text, signal }) {
+  let outcome
+  try {
+    outcome = await serviceOf(ctx, 'approval').request({ agent, toolName, callId, reason: text, displayReason: { en: text }, signal })
+  } catch {
+    // No service, no turn or no way to log the answer: nobody has agreed.
+  }
+  return outcome === 'allowed-once' ? ok(true) : err('approval-denied', 'The import was not approved, so nothing was written. Do not ask again unless the user wants it.')
+}
