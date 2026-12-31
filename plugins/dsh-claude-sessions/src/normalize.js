@@ -8,8 +8,8 @@
  * drop table excludes, merges the lines of one API assistant message by
  * `message.id`, pairs tool calls with results (synthesizing a result for a
  * missing one and dropping orphans), reads gated tool-result sidecars, applies
- * the image rules through `image-check.js`, redacts every text path through
- * `redact.js`, derives the identity from the transcript tail and the
+ * the image rules through `image-check.js`, converts tool results through
+ * `result-parts.js`, redacts every text path through `redact.js`, derives the identity from the transcript tail and the
  * `custom-title.json` sidecar, applies the size budget and truncation notes,
  * and validates the result.
  *
@@ -33,6 +33,7 @@ import { classifyUser, findSidecarName } from './format.js'
 import { validateModel } from './model.js'
 import { redact } from './redact.js'
 import { checkImage } from './image-check.js'
+import { convertResultContent, truncationBlock } from './result-parts.js'
 import { normalizeTitle, truncateUtf8, utf8ByteLength } from './text.js'
 
 registerCodes('normalize', {
@@ -330,16 +331,25 @@ function sanitizeToolName(name, warnings) {
   return out
 }
 
-/** Text and image parts of a tool-result (tool_reference/document wait for
- * `result-parts.js`, WP-21). */
-function toolResultParts(content, ctx) {
-  if (content.form === 'string') return [{ type: 'text', text: redactString(sanitizeText(content.text), ctx.redactMode, undefined, ctx.warnings) }]
-  const parts = []
-  for (const b of content.blocks) {
-    if (b.type === 'text') parts.push({ type: 'text', text: redactString(sanitizeText(b.text), ctx.redactMode, undefined, ctx.warnings) })
-    else if (b.type === 'image') parts.push(imageBlock(b, ctx))
-  }
-  return parts
+/** Convert one recorded tool-result content (tool-mapping 4) with the cleaning,
+ * image limits and running counters of this build. */
+function toolResultBlocks(content, ctx) {
+  const { blocks, imageState } = convertResultContent(content, {
+    clean: (text) => redactString(sanitizeText(text), ctx.redactMode, undefined, ctx.warnings),
+    warn: (code) => addWarning(ctx.warnings, code),
+    keepImages: ctx.keepImages,
+    imageLimits: ctx.imageLimits,
+    imageState: ctx.imageState,
+  })
+  ctx.imageState = imageState
+  return blocks
+}
+
+/** The cleaned text the tool itself wrote, without the placeholders of other
+ * parts: only recorded text can point to a sidecar. Blocks and parts align. */
+function recordedText(content, blocks) {
+  const own = Array.isArray(content) ? blocks.filter((_, i) => content[i]?.type === 'text') : blocks
+  return own.map((b) => b.text ?? '').join('')
 }
 
 /** True when a system-reminder notice is a linked-session status reminder. */
@@ -363,9 +373,8 @@ function syntheticResult(callId, tsMs, segment) {
  * G12). Off (default): the in-line text is kept and `sidecar-skipped` counted.
  */
 async function toolResultEntry(store, ref, node, segment, tsMs, callId, isError, content, ctx) {
-  let blocks = toolResultParts(content, ctx)
-  const text = blocks.filter((b) => b.type === 'text').map((b) => b.text).join('')
-  const name = findSidecarName(text.trim())
+  let blocks = toolResultBlocks(content, ctx)
+  const name = findSidecarName(recordedText(content, blocks).trim())
   let truncated = null
   let sidecar = null
 
@@ -382,7 +391,10 @@ async function toolResultEntry(store, ref, node, segment, tsMs, callId, isError,
         blocks = [{ type: 'text', text: redactString(sanitizeText(read.value.text), ctx.redactMode, undefined, ctx.warnings) }]
         // The seam reports only that the sidecar exceeded the cap, not its
         // byte size; originalBytes records the capped length as the bound.
-        truncated = read.value.truncated ? { originalBytes: utf8ByteLength(read.value.text) } : null
+        if (read.value.truncated) {
+          truncated = { originalBytes: utf8ByteLength(read.value.text) }
+          blocks.push(truncationBlock(truncated.originalBytes, false))
+        }
       }
     }
   }
@@ -390,6 +402,7 @@ async function toolResultEntry(store, ref, node, segment, tsMs, callId, isError,
   return {
     kind: 'tool_result', segment, id: node.uuid, tsMs, callId,
     isError, synthetic: false, blocks, truncated, sidecar,
+    sidecarSkipped: name !== null && sidecar === null, // internal label for the truncation note
   }
 }
 
@@ -487,6 +500,21 @@ function capTextBlock(text, cap, truncation, reason) {
   return cutText(text, cap, truncation)
 }
 
+/**
+ * Cut one text block of a tool result. The first cut records the uncut size and
+ * appends the truncation note, so in a result with `truncated` set the last
+ * block is always that note; the note itself is never cut.
+ */
+function capResultBlock(entry, block, cap, truncation, reason) {
+  const isNote = entry.truncated !== null && block === entry.blocks.at(-1)
+  if (isNote || utf8ByteLength(block.text) <= cap) return
+  const originalBytes = entryBytes(entry)
+  block.text = capTextBlock(block.text, cap, truncation, reason)
+  if (entry.truncated !== null) return
+  entry.truncated = { originalBytes }
+  entry.blocks.push(truncationBlock(originalBytes, entry.sidecarSkipped === true))
+}
+
 /** Shorten every string over `maxStrBytes` in a tool input (5 rule 1). */
 function shortenStrings(value, maxStrBytes, truncation, reason) {
   if (typeof value === 'string') return capTextBlock(value, maxStrBytes, truncation, reason)
@@ -508,10 +536,10 @@ function capEntryBlocks(entry, limits, truncation) {
     entry.text = capTextBlock(typeof entry.text === 'string' ? entry.text : '', cap, truncation, 'block-cap')
   } else {
     for (const b of entry.blocks ?? []) {
-      if (b.type === 'text') {
-        const cap = entry.kind === 'assistant' ? limits.assistantTextMaxBytes
-          : entry.kind === 'user' ? limits.promptMaxBytes
-          : limits.toolResultMaxBytes
+      if (b.type === 'text' && entry.kind === 'tool_result') {
+        capResultBlock(entry, b, limits.toolResultMaxBytes, truncation, 'block-cap')
+      } else if (b.type === 'text') {
+        const cap = entry.kind === 'assistant' ? limits.assistantTextMaxBytes : limits.promptMaxBytes
         b.text = capTextBlock(typeof b.text === 'string' ? b.text : '', cap, truncation, 'block-cap')
       } else if (b.type === 'reasoning') {
         b.text = capTextBlock(typeof b.text === 'string' ? b.text : '', limits.assistantTextMaxBytes, truncation, 'block-cap')
@@ -606,7 +634,7 @@ function applyBudget(entries, limits, warnings, truncation) {
       if (e.kind !== 'tool_result') continue
       for (const b of e.blocks ?? []) {
         if (b.type !== 'text') continue
-        b.text = capTextBlock(b.text, RESULT_RELIEF_BYTES, truncation, 'result-cap')
+        capResultBlock(e, b, RESULT_RELIEF_BYTES, truncation, 'result-cap')
         if (totalEntryBytes(entries) <= limits.budgetBytes) break
       }
     }
@@ -790,8 +818,7 @@ export async function buildModel(store, ref, tree, selection, opts = {}) {
     } else if (klass.class === 'tool_result') {
       const trBlock = content.blocks.find((b) => b.type === 'tool_result')
       const callId = trBlock !== undefined && typeof trBlock.tool_use_id === 'string' ? trBlock.tool_use_id : (klass.callId ?? null)
-      const parts = trBlock !== undefined ? contentOf(trBlock.content) : contentOf(undefined)
-      entries.push(await toolResultEntry(store, ref, node, segment, tsMs, callId, trBlock !== undefined && trBlock.is_error === true, parts, ctx))
+      entries.push(await toolResultEntry(store, ref, node, segment, tsMs, callId, trBlock?.is_error === true, trBlock?.content, ctx))
     } else if (klass.class === 'prompt') {
       entries.push({ kind: 'user', segment, id: node.uuid, tsMs, authority: 'user', blocks: promptBlocks(content, ctx) })
     } else if (klass.class === 'meta') {
@@ -888,6 +915,8 @@ export async function buildModel(store, ref, tree, selection, opts = {}) {
       if (b.type === 'tool_use' && typeof b.name === 'string') toolCounts.set(b.name, (toolCounts.get(b.name) ?? 0) + 1)
     }
   }
+  // `mapped` stays `unknown` here: the table is in C4, a layer above this one
+  // (architecture 4.1), so the caller fills it from `classify(name).disposition`.
   const tools = [...toolCounts.entries()].map(([name, calls]) => ({ name, calls, mapped: 'unknown' }))
 
   let preservedCount = 0
@@ -895,7 +924,8 @@ export async function buildModel(store, ref, tree, selection, opts = {}) {
   for (const e of paired) {
     if (e.segment === 'preserved') preservedCount++
     else if (e.segment === 'post') postCount++
-    delete e.segment // `segment` is an internal label, not a model field
+    delete e.segment // internal labels, not model fields
+    delete e.sidecarSkipped
   }
 
   const model = {
