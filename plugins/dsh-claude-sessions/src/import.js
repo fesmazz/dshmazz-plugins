@@ -23,6 +23,7 @@ import { registerCodes } from './codes.js'
 import { MAX_IMPORTS, NOTICE_WINDOW, noticeTextOf, readMarker, sessionIdFor } from './continuation.js'
 import { checkImage } from './image-check.js'
 import { loadPack as loadProjectPack, mapCwd } from './instructions.js'
+import { ledgerEntryOf } from './ledger.js'
 import { validateModel } from './model.js'
 import { err, isErr, ok } from './result.js'
 import { SESSION_FORMAT_VERSION, keptImages, toSeed, validateSeed } from './seed.js'
@@ -362,7 +363,7 @@ async function runImport(services, request, { signal, confirmed = {} }) {
   const late = await softly('projection-warm-failed', () => projectionCache?.coldSnapshot(header, 0, events))
   const attached = await attach(workspaces, sessionId, header.cwd)
   // The Session exists even when it could not be attached, so it is recorded.
-  late.push(...await softly('ledger-write-failed', () => recordContinuation?.({ marker: stats.marker, sessionId })))
+  late.push(...await softly('ledger-write-failed', () => recordContinuation?.(ledgerEntryOf(stats.marker, sessionId))))
   if (isErr(attached)) return attached
   return ok({
     sessionId,
@@ -402,8 +403,9 @@ const hasServices = ({ persistence, sessions, workspaces }) => [
  * @param {object} services.config - the normalized configuration.
  * @param {{available?: Set<string>|null}} [services.toolInfo] - see `toSeed`.
  * @param {Function} [services.loadPack] - default `loadPack` of instructions.js.
- * @param {(entry: {marker: object, sessionId: string}) => unknown} [services.recordContinuation]
- *   - the ledger; a throw or a failed `Result` is a warning.
+ * @param {(entry: object) => unknown} [services.recordContinuation] - that of
+ *   `createLedger`; it gets the `LedgerEntry` `ledgerEntryOf(marker, sessionId)`
+ *   with the marker of the seed notice. A throw or a failed `Result` is a warning.
  * @param {() => number} [services.now]
  * @param {string} [services.home]
  * @param {{ref: {folderKey: string, transcriptId: string}, cwd?: string,

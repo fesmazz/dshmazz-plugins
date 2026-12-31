@@ -6,7 +6,7 @@
 
 import { sessionIdFor } from '../../src/continuation.js'
 import { registerDelivery } from '../../src/deliver.js'
-import { createAgent, createFakeCtx, createSession, createSessionLookup, createSessions, createSystemPrompt } from '../fakes/dsh.js'
+import { createAgent, createFakeCtx, createSession, createSessionLookup, createSessionPersistence, createSessions, createSystemPrompt } from '../fakes/dsh.js'
 import { uuidOf } from '../fixtures/make-links.js'
 import { makeProject } from './project.js'
 import { assistant, modelOf, prompt, seedOf } from './seed.js'
@@ -41,16 +41,23 @@ export function withNotice(session, change) {
 export function makeDelivery(t, { files = {}, config = {}, services = {}, systemPrompt = createSystemPrompt() } = {}) {
   const tree = makeProject(t, { files, config })
   const live = createSessionLookup()
+  const persistence = createSessionPersistence()
   const ctx = createFakeCtx({ systemPrompt })
   const logged = []
   ctx.logger = { warn: (line) => logged.push(line) }
   const codes = []
   const dispose = registerDelivery(ctx, {
     config: tree.config, seam: tree.seam, home: tree.home, count: (code) => codes.push(code),
-    sessions: { get: live.get, prepare: createSessions().prepare }, ...services,
+    sessions: { get: live.get, prepare: createSessions().prepare }, persistence, ...services,
   })
   return {
-    tree, ctx, codes, logged, live, dispose,
+    tree, ctx, codes, logged, live, dispose, persistence,
+    /** Write a Session to the store without an agent for it. */
+    async store({ header, events }) {
+      const handle = await persistence.create(header)
+      await handle.append(events)
+      await handle.close()
+    },
     /** Create an agent for a Session the way DSH does, and wait for its listeners. */
     async open(session, payload = {}) {
       live.add(session)

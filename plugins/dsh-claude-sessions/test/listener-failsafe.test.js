@@ -1,12 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { hasCode } from '../src/codes.js'
-import { continuation, governedBy } from '../src/deliver.js'
+import { continuation, governedBy, refreshContinuation } from '../src/deliver.js'
 import '../src/import.js'
 import { loadPack } from '../src/instructions.js'
 import { rulesText } from '../src/notice-template.js'
 import { createSession, createSessions } from './fakes/dsh.js'
-import { importedSession, makeDelivery, plainSession, rulesFile, skillFile, skillOf } from './helpers/delivery.js'
+import { importedSession, makeDelivery, plainSession, rulesFile, skillFile, skillOf, withNotice } from './helpers/delivery.js'
 
 // AC-51: the listener runs for every agent of the Host, so whatever breaks
 // inside it, the agent is created, later listeners run and a code is counted.
@@ -142,7 +142,8 @@ test('failing services around the pack are contained', async (t) => {
     const agent = await openSafely(delivery, session)
     assert.equal(governedBy(agent).session, session, name)
     assert.equal(typeof delivery.textFor(agent), 'string')
-    assert.deepEqual(delivery.codes, name === 'tools' ? [] : ['listener-failed'], name)
+    assert.deepEqual(delivery.codes, ['listener-failed'], name)
+    if (name !== 'skills') assert.match(delivery.textFor(agent), /Use tabs/, name)
   }
 })
 
@@ -160,4 +161,71 @@ test('the canary reports a changed accessor once, at registration', async (t) =>
   const broken = [boom, undefined, (...args) => ({ ...prepare(...args), snapshotEvents: undefined }), (...args) => ({ ...prepare(...args), header: {} })]
   assert.deepEqual(makeDelivery(t).codes, [])
   for (const change of broken) assert.deepEqual(makeDelivery(t, { services: { sessions: { get() {}, prepare: change } } }).codes, ['marker-read-canary-failed'])
+})
+
+test('a failing tool lookup is counted once and the text is delivered', async (t) => {
+  const delivery = makeDelivery(t, { files: FILES, services: { tools: { get: boom } } })
+  const agent = await openSafely(delivery, importedSession(1, delivery.tree.project))
+  for (let prompt = 0; prompt < 3; prompt++) assert.equal(delivery.textFor(agent), continuation(agent).text)
+  assert.deepEqual(delivery.codes, ['listener-failed'])
+})
+
+test('an agent that is created again keeps the rules when the pack or the events fail', async (t) => {
+  let isBroken = false
+  const failing = async (...args) => (isBroken ? boom() : loadPack(...args))
+  const delivery = makeDelivery(t, { files: FILES, services: { loadPack: failing } })
+  const session = importedSession(1, delivery.tree.project)
+  await openSafely(delivery, session)
+  isBroken = true
+  const again = await openSafely(delivery, session)
+  assert.deepEqual([continuation(again).state, continuation(again).rules.deny.length], ['degraded', 1])
+  session.snapshotEvents = boom
+  const { marker } = continuation(again)
+  const unread = continuation(await openSafely(delivery, session))
+  assert.deepEqual([unread.rules.deny.length, unread.marker], [1, marker])
+})
+
+test('a refresh that passes the time cap degrades the Session and keeps the rules', async (t) => {
+  const { deadline, expire } = manualDeadline()
+  const loads = [loadPack, () => new Promise(() => {})]
+  const delivery = makeDelivery(t, { files: FILES, services: { deadline, loadPack: (...args) => loads.shift()(...args) } })
+  const agent = await openSafely(delivery, importedSession(1, delivery.tree.project))
+  const refreshing = refreshContinuation(agent)
+  expire()
+  const entry = await refreshing
+  assert.deepEqual([entry.state, entry.rules.deny.length, delivery.codes], ['degraded', 1, ['listener-timeout']])
+  assert.match(delivery.textFor(agent), /loaded earlier still apply/)
+})
+
+test('a refresh reads a damaged marker again', async (t) => {
+  const delivery = makeDelivery(t, { files: FILES })
+  const good = importedSession(1, delivery.tree.project)
+  const session = withNotice(good, (text) => text.replace('"v":1', '"v":2'))
+  const agent = await openSafely(delivery, session)
+  assert.equal(continuation(agent).marker, undefined)
+  session.snapshotEvents = good.snapshotEvents
+  assert.equal((await refreshContinuation(agent)).state, 'marked')
+  assert.match(delivery.textFor(agent), /Use tabs/)
+})
+
+test('the previewed skills are exposed by the first load that works, once', async (t) => {
+  const loads = [async () => ({ ok: false, code: 'cwd-missing', message: '' }), loadPack, loadPack]
+  const delivery = makeDelivery(t, {
+    files: { ...FILES, 'work/app/.claude/skills/s/SKILL.md': skillFile('s') }, services: { loadPack: (...args) => loads.shift()(...args) },
+  })
+  const agent = await openSafely(delivery, importedSession(1, delivery.tree.project, { skills: [skillOf('s')] }))
+  assert.deepEqual([continuation(agent).state, agent.skills.length], ['degraded', 0])
+  for (const visit of ['first', 'second']) {
+    await refreshContinuation(agent)
+    assert.deepEqual([continuation(agent).state, agent.skills.length], ['marked', 1], visit)
+  }
+})
+
+test('a stored parent that hangs is left after the time cap', async (t) => {
+  const { deadline, expire } = manualDeadline()
+  const delivery = makeDelivery(t, { services: { deadline, persistence: { open: () => new Promise(() => {}) } } })
+  const opening = openSafely(delivery, plainSession('lost', '/work', { origin: 'subagent', parentSession: 'gone' }))
+  expire()
+  assert.equal(governedBy(await opening).state, 'unreadable')
+  assert.deepEqual(delivery.codes, ['listener-timeout', 'ancestor-unresolved'])
 })

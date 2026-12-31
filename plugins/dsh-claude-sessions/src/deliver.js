@@ -15,7 +15,8 @@
  *   unreadable  the Session events could not be read
  *
  * The last two fail closed: no instruction text, but the Session stays governed
- * and the model gets a warning.
+ * and the model gets a warning. A subagent is governed through its ancestors, and
+ * one whose ancestors cannot be found is governed as unreadable.
  *
  * The listener runs for every agent of the Host. DSH awaits it before the agent
  * exists, a throw would fail the creation, and a returned value would end the
@@ -31,6 +32,7 @@ import { degradedText, escapeInterpolation, instructionText, missingToolLines } 
 import { isErr } from './result.js'
 
 registerCodes('deliver', {
+  'ancestor-unresolved': 'warning',
   'listener-failed': 'warning',
   'listener-timeout': 'warning',
   'marker-degraded': 'warning',
@@ -49,7 +51,8 @@ const NO_RULES = Object.freeze({ deny: Object.freeze([]), ask: Object.freeze([])
  *
  * @typedef {object} Continuation
  * @property {'unmarked'|'marked'|'degraded'|'unreadable'} state
- * @property {object} session - the live DSH Session.
+ * @property {object} session - the live DSH Session, or a stand-in with `id` and
+ *   `header` for an ancestor that was read from the store.
  * @property {object|undefined} marker - undefined when it is damaged or unreadable.
  * @property {string} text - the provider text, without the lines on missing tools.
  * @property {{deny: object[], ask: object[]}} rules - for `matchPermissions`.
@@ -58,12 +61,16 @@ const NO_RULES = Object.freeze({ deny: Object.freeze([]), ask: Object.freeze([])
  * @property {string|undefined} cwdLocal - with `projectRoot` set once a pack was loaded.
  * @property {string|undefined} projectRoot
  * @property {{code: string, count: number}[]} warnings
+ * @property {Continuation[]|undefined} sources - only on an entry of `governedBy`
+ *   that joins several: the joined entries, the root's first, in the order of
+ *   `rules`. A path rule is anchored in the `cwdLocal` and `projectRoot` of the
+ *   entry it comes from.
  */
 
 /**
- * The cache: Session to `{ session, entry, notice, pack, parent, ... }`. A node
- * links to the node of its parent Session, so a subagent stays governed when the
- * parent is no longer live.
+ * The cache: Session to `{ session, entry, notice, pack, parent, host, ... }`. A
+ * node links to the node of its parent Session, so a subagent stays governed when
+ * the parent is no longer live. `host` holds what `governedBy` needs of DSH.
  */
 const nodes = new WeakMap()
 
@@ -75,8 +82,10 @@ function newEntry(session, fields) {
   })
 }
 
+const hasRules = ({ rules }) => rules.deny.length + rules.ask.length > 0
+
 const degradedFields = (state, rules) => ({
-  state, rules, text: degradedText({ state, hasRules: rules.deny.length + rules.ask.length > 0 }), warnings: [{ code: 'marker-degraded', count: 1 }],
+  state, rules, text: degradedText({ state, hasRules: hasRules({ rules }) }), warnings: [{ code: 'marker-degraded', count: 1 }],
 })
 
 /** The state of a Session from its first events; throws when they cannot be read. */
@@ -110,19 +119,75 @@ function nodeOf(session) {
   return nodes.get(session)
 }
 
-/** Link a node to its ancestors while they are live. */
-function linkAncestors(node, sessions) {
-  let current = node
-  for (let step = 0; step < MAX_ANCESTORS && current.parent === undefined; step++) {
-    const id = current.session.header?.parentSession
-    const parent = typeof id === 'string' ? nodeOf(sessions?.get(id)) : undefined
-    if (parent === undefined) return
-    current.parent = parent
-    current = parent
+/** Count a code once for a node: prompts and tool calls would repeat it. */
+function countOnce(node, code) {
+  node.counted ??= new Set()
+  if (node.host === undefined || node.counted.has(code)) return
+  node.counted.add(code)
+  node.host.count(code)
+}
+
+// ---- ancestors ----
+
+const isSubagent = ({ session }) => session.header?.origin === 'subagent'
+
+/**
+ * The node of the parent Session. The parent can close and come back as another
+ * object, so the live one is looked up on each call; a known parent stays when
+ * there is none, or when the live one could not load the rules the known one has.
+ */
+function parentOf(node) {
+  const id = node.session.header?.parentSession
+  if (typeof id !== 'string') return undefined
+  try {
+    const live = nodeOf(node.host?.sessions?.get(id))
+    if (live === undefined) return node.parent
+    live.host = node.host
+    if (node.parent === undefined || live.entry.state === 'marked' || !hasRules(node.parent.entry)) node.parent = live
+  } catch {
+    countOnce(node, 'listener-failed')
+  }
+  return node.parent
+}
+
+/** The root that DSH's subagent service names as the owner of a live subagent. */
+function ownerOf(agent, host) {
+  try {
+    const root = host?.subagents?.rootOf(agent)
+    return root === agent ? undefined : nodeOf(root?.session)
+  } catch {
+    // DSH throws while the agent has no owner yet; the next call asks again.
+    return undefined
   }
 }
 
+/**
+ * The node of an agent and its ancestors, the nearest first.
+ * `isLost` when a subagent stands at the end, so its parent is not known.
+ */
+function lineageOf(agent) {
+  const chain = []
+  let node = nodeOf(agent?.session)
+  while (node !== undefined && chain.length <= MAX_ANCESTORS) {
+    chain.push(node)
+    // An ordinary fork of a continued Session has its own copy of the marker and leads its own tree.
+    if (node.entry.marker !== undefined && !isSubagent(node)) return { chain, isLost: false }
+    node = parentOf(node)
+  }
+  const last = chain.at(-1)
+  if (last === undefined || !isSubagent(last)) return { chain, isLost: false }
+  last.owner ??= ownerOf(agent, chain[0].host)
+  if (last.owner === undefined) return { chain, isLost: node === undefined }
+  return { chain: chain.includes(last.owner) ? chain : [...chain, last.owner], isLost: false }
+}
+
 // ---- accessors ----
+
+/** True unless the user switched the rules of this Session off at its import. */
+const isOn = ({ entry }) => entry.marker?.rules !== 'off'
+
+/** True when the rules of this Session are known and on. */
+const isProtecting = (node) => isOn(node) && (node.entry.state === 'marked' || hasRules(node.entry))
 
 /**
  * True for a subagent that was forked from a continued Session: it starts with a
@@ -152,24 +217,71 @@ export function continuation(agent) {
   return entry === undefined || entry.state === 'unmarked' ? undefined : entry
 }
 
+/** One entry with the rules of several nodes, the farthest ancestor first. */
+function joined(nodes) {
+  const [nearest] = nodes
+  const sources = nodes.map(({ entry }) => entry).reverse()
+  if (nearest.joined === undefined || nearest.joined.sources.some((entry, i) => entry !== sources[i]) || nearest.joined.sources.length !== sources.length) {
+    nearest.joined = newEntry(nearest.session, {
+      ...nearest.entry,
+      state: sources.find(({ state }) => state !== 'marked')?.state ?? 'marked',
+      rules: Object.freeze({ deny: Object.freeze(sources.flatMap(({ rules }) => rules.deny)), ask: Object.freeze(sources.flatMap(({ rules }) => rules.ask)) }),
+      warnings: Object.freeze(sources.flatMap(({ warnings }) => warnings)),
+      sources: Object.freeze(sources),
+    })
+  }
+  return nearest.joined
+}
+
+/** The entry that a known chain gives, or undefined when no Session in it is continued. */
+function entryOfChain(chain) {
+  const continued = chain.filter(({ entry }) => entry.state !== 'unmarked')
+  const originals = continued.filter((node) => !isCopy(node))
+  const protecting = originals.filter(isProtecting)
+  if (protecting.length > 1) return joined(protecting)
+  const governing = protecting[0] ?? continued.find(isProtecting) ?? originals.find(isOn) ?? originals[0] ?? continued[0]
+  return governing?.entry
+}
+
+/**
+ * The entry of a subagent whose root is not known: it may have rules that nobody
+ * can read, so the Session is governed. Rules that are known stay; a marker that
+ * switches rules off says nothing about the root and is left out.
+ */
+function lostEntry(node, known) {
+  countOnce(node, 'ancestor-unresolved')
+  if (node.lost?.known !== known || node.lost === undefined) {
+    const kept = known?.marker?.rules === 'off' ? undefined : known
+    const entry = newEntry(node.session, {
+      ...kept, ...degradedFields('unreadable', kept?.rules ?? NO_RULES), warnings: Object.freeze([{ code: 'ancestor-unresolved', count: 1 }]),
+    })
+    node.lost = { known, entry }
+  }
+  return node.lost.entry
+}
+
 /**
  * The cache entry whose rules and gates apply to an agent: that of its own
- * Session, or of the nearest continued ancestor within 8 steps. A subagent forked
- * from a continued Session gets the entry of the original, so counters are shared.
+ * Session, or of its continued ancestors within 8 steps. A subagent forked from a
+ * continued Session gets the entry of the original, so counters are shared.
  *
- * An ancestor with loaded rules wins over a nearer Session without any; when
- * there is none, the nearest degraded or unreadable one governs.
+ * A restored child has rules of its own and those of the root: the entry then
+ * joins them, the root's first. A Session whose marker switches its rules off
+ * adds none and takes none away. An ancestor with rules wins over a Session
+ * without any; when there is none, the nearest degraded or unreadable one governs.
+ *
+ * A parent that is not live is looked up again on each call. When the parent of a
+ * subagent stays unknown, the entry is `unreadable` and `ancestor-unresolved` is
+ * counted.
  *
  * @param {object} agent - a live DSH agent.
- * @returns {Continuation|undefined} undefined when nothing governs the agent.
+ * @returns {Continuation|undefined} undefined when nothing governs the agent. The
+ *   same object is returned until something in it changes.
  */
 export function governedBy(agent) {
-  const chain = []
-  for (let node = nodeOf(agent?.session); node !== undefined && chain.length <= MAX_ANCESTORS; node = node.parent) chain.push(node)
-  const hasRules = ({ rules }) => rules.deny.length + rules.ask.length > 0
-  const governing = chain.find((node) => !isCopy(node) && (node.entry.state === 'marked' || hasRules(node.entry))) ??
-    chain.find(({ entry }) => entry.state !== 'unmarked')
-  return governing?.entry
+  const { chain, isLost } = lineageOf(agent)
+  const entry = entryOfChain(chain)
+  return isLost ? lostEntry(chain[0], entry) : entry
 }
 
 /**
@@ -195,7 +307,7 @@ function endsBefore(work, signal) {
 }
 
 function createLoader(services, count) {
-  const { config, seam, home, tools, loadPack = loadProjectPack, deadline = (ms) => AbortSignal.timeout(ms) } = services
+  const { config, seam, home, tools, persistence, loadPack = loadProjectPack, deadline = (ms) => AbortSignal.timeout(ms) } = services
   const { exposeSkills = createSkillExposure({ config, openProject: (cwdLocal) => openProject({ cwdLocal, config, home }, seam) }).exposeSkills } = services
   const limits = { maxBytes: config['delivery.maxBytes'], maxToolLines: config['toolMap.noticeMaxLines'] }
 
@@ -235,41 +347,105 @@ function createLoader(services, count) {
     node.loading = undefined
   }
 
-  /** Offer the previewed skills to the agent, once: DSH keeps the first of a name. */
-  async function expose(node, agent) {
+  /**
+   * Offer the previewed skills to the agents that wait for them, once for each:
+   * DSH keeps the first of a name. After a failed load they wait for the next one.
+   */
+  async function expose(node) {
     if (node.entry.state !== 'marked' || config['skills.expose'] !== 'imported') return
-    try {
-      const exposed = await exposeSkills(agent, readSkillEntries(node.notice), node.session.header.cwd)
-      if (isErr(exposed)) count(exposed.code)
-      const added = isErr(exposed) ? [{ code: exposed.code, count: 1 }] : exposed.value.warnings
-      if (added.length > 0) node.entry = newEntry(node.session, { ...node.entry, warnings: [...node.entry.warnings, ...added] })
-    } catch {
-      count('listener-failed')
+    const agents = node.waiting ?? []
+    node.waiting = undefined
+    for (const agent of agents) {
+      try {
+        const exposed = await exposeSkills(agent, readSkillEntries(node.notice), node.session.header.cwd)
+        if (isErr(exposed)) count(exposed.code)
+        const added = isErr(exposed) ? [{ code: exposed.code, count: 1 }] : exposed.value.warnings
+        if (added.length > 0) node.entry = newEntry(node.session, { ...node.entry, warnings: [...node.entry.warnings, ...added] })
+      } catch {
+        count('listener-failed')
+      }
     }
+  }
+
+  /** True when `work` ends within the time cap and before the signal aborts. */
+  async function isInTime(work, signal) {
+    const limit = deadline(config['delivery.loadTimeoutMs'])
+    if (await endsBefore(work, signal === undefined ? limit : AbortSignal.any([signal, limit]))) return true
+    if (limit.aborted) count('listener-timeout')
+    return false
   }
 
   /**
    * Load within the time cap. After it the load goes on alone and fills the cache
    * when it ends; until then the Session is degraded.
    */
-  async function load(node, { agent, signal } = {}) {
-    const limit = deadline(config['delivery.loadTimeoutMs'])
-    const work = loadInto(node).then(() => (agent === undefined ? undefined : expose(node, agent)))
-    if (await endsBefore(work, signal === undefined ? limit : AbortSignal.any([signal, limit]))) return
-    if (limit.aborted) count('listener-timeout')
-    if (node.loading !== undefined) degrade(node)
+  async function load(node, { signal } = {}) {
+    const isLoaded = await isInTime(loadInto(node).then(() => expose(node)), signal)
+    if (!isLoaded && node.loading !== undefined) degrade(node)
   }
 
-  /** The text for one prompt. Tools can come and go, so their lines are not cached with the pack. */
+  /** The parent of a subagent, read from the store as DSH wrote it. */
+  async function storedParent(node) {
+    const id = node.session.header.parentSession
+    if (typeof id !== 'string' || persistence === undefined) return undefined
+    try {
+      const handle = await persistence.open(id, 'read')
+      try {
+        const { events } = await handle.read(0, NOTICE_WINDOW)
+        return nodeOf({ id, header: handle.header, snapshotEvents: () => events })
+      } finally {
+        await handle.close()
+      }
+    } catch {
+      countOnce(node, 'ancestor-unresolved')
+      return undefined
+    }
+  }
+
+  /** Link the ancestors above `node`, whose parent is not live, through the store. */
+  async function linkStored(node) {
+    let current = node
+    for (let step = 0; step < MAX_ANCESTORS && current !== undefined; step++) {
+      let parent = parentOf(current)
+      if (parent === undefined && isSubagent(current)) {
+        parent = await storedParent(current)
+        if (parent === undefined) return
+        parent.host = current.host
+        current.parent = parent
+        if (parent.entry.marker !== undefined) await loadInto(parent)
+      }
+      current = parent
+    }
+  }
+
+  /**
+   * Link a node to its ancestors, so that it stays governed when they close. DSH
+   * can create a subagent while its parent is only stored.
+   */
+  async function link(node, { signal } = {}) {
+    let last = node
+    for (let step = 0; step < MAX_ANCESTORS; step++) last = parentOf(last) ?? last
+    if (isSubagent(last) && parentOf(last) === undefined) await isInTime(linkStored(last), signal)
+  }
+
+  /**
+   * The text for one prompt. Tools can come and go, so their lines are not cached
+   * with the pack. When DSH cannot say which tools there are, the lines are missing.
+   */
   function textFor(node, agent) {
     if (node.entry.state !== 'marked' || node.pack === undefined || typeof tools?.get !== 'function') return node.entry.text
-    const toolLines = missingToolLines((name) => tools.get(name, agent) !== undefined)
-    const key = toolLines.join('\n')
-    if (node.rendered?.key !== key) node.rendered = { key, text: instructionText(node.pack, { ...limits, toolLines }) }
-    return node.rendered.text
+    try {
+      const toolLines = missingToolLines((name) => tools.get(name, agent) !== undefined)
+      const key = toolLines.join('\n')
+      if (node.rendered?.key !== key) node.rendered = { key, text: instructionText(node.pack, { ...limits, toolLines }) }
+      return node.rendered.text
+    } catch {
+      countOnce(node, 'listener-failed')
+      return node.entry.text
+    }
   }
 
-  return { load, textFor }
+  return { load, link, textFor }
 }
 
 // ---- registration ----
@@ -280,10 +456,10 @@ function createLoader(services, count) {
  */
 function canReadMarker(sessions) {
   const transcript = [8, 4, 4, 4, 12].map((length) => '0'.repeat(length)).join('-')
-  const text = markerLine({
+  const line = markerLine({
     v: 1, transcript, importedAtMs: 0, schema: '1.0', mode: 'whole', entries: 0, dropped: 0, bytes: 0, stable: true, rules: 'on', role: 'root', root: null,
   })
-  const data = { id: 'claude-sessions-canary-notice', role: 'user', content: [{ type: 'text', text }], source: { kind: SOURCE_KIND, form: 'notice', summary: 'canary' } }
+  const data = { id: 'claude-sessions-canary-notice', role: 'user', content: [{ type: 'text', text: `Canary.\n${line}` }], source: { kind: SOURCE_KIND, form: 'notice', summary: 'canary' } }
   try {
     const session = sessions.prepare('claude-sessions-canary', {
       seed: [{ type: 'user/message', seq: 0, time: 0, data, surfaceOp: 'append' }], meta: { cwd: '/', createdAt: 0 },
@@ -304,6 +480,9 @@ function canReadMarker(sessions) {
  * @param {object} services.seam - the read seam.
  * @param {object} services.sessions - `ctx.sessions`: the live parents of
  *   subagents, and `prepare` for the check at the start.
+ * @param {object} [services.persistence] - `ctx.sessionPersistence`: ancestors that are not live.
+ * @param {object} [services.subagents] - `ctx.subagents`: `rootOf` names the root
+ *   of a subagent when neither gives its parent.
  * @param {object} [services.tools] - `ctx.tools`, for the lines on missing tools.
  * @param {object} [services.agents] - `ctx.agents`; agents that exist already are
  *   handled too, as after a reload of the plugin.
@@ -317,26 +496,31 @@ function canReadMarker(sessions) {
  * @returns {() => void} removes both.
  */
 export function registerDelivery(ctx, services) {
-  const { config, sessions, agents, hasInterpolationSwitch = true } = services
+  const { config, sessions, subagents, agents, hasInterpolationSwitch = true } = services
   /** Count and log a code; `cause` is the code of a typed failure. */
   const count = (code, cause) => {
     services.count?.(code)
     ctx.logger?.warn?.(`claude-sessions: ${code}${cause === undefined ? '' : ` (${cause})`}`)
   }
-  const { load, textFor } = createLoader(services, count)
+  const { load, link, textFor } = createLoader(services, count)
+  const host = Object.freeze({ sessions, subagents, count })
 
   async function start({ agent, signal }) {
     const { session } = agent
     const node = nodes.has(session) ? inspect(nodes.get(session)) : nodeOf(session)
-    linkAncestors(node, sessions)
+    node.host = host
     node.reload = async () => {
       // The events do not change, so a marker that was read once stays; the old text holds until the new one is there.
       if (node.entry.marker === undefined) inspect(node)
-      if (node.entry.marker !== undefined) await load(node)
+      await Promise.all([node.entry.marker === undefined ? undefined : load(node), link(node)])
     }
-    if (node.entry.state === 'unmarked') return
-    if (node.entry.marker !== undefined) await load(node, { agent, signal })
-    else count(node.entry.state === 'unreadable' ? 'listener-failed' : 'marker-degraded')
+    if (node.entry.marker !== undefined) {
+      node.waiting = [...node.waiting ?? [], agent]
+      await Promise.all([load(node, { signal }), link(node, { signal })])
+      return
+    }
+    if (node.entry.state !== 'unmarked') count(node.entry.state === 'unreadable' ? 'listener-failed' : 'marker-degraded')
+    await link(node, { signal })
   }
 
   const onCreated = async (payload) => {

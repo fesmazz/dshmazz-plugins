@@ -5,10 +5,12 @@ import { join } from 'node:path'
 import { baseOf, hasCode } from '../src/codes.js'
 import { readMarker, readSkillEntries, noticeTextOf } from '../src/continuation.js'
 import { continuationText, importSession } from '../src/import.js'
+import { ledgerEntryOf } from '../src/ledger.js'
 import '../src/reader.js'
 import { err, ok } from '../src/result.js'
 import { localOf, uuidOf } from './fixtures/make-links.js'
 import { ID, REF, SENTINEL, SESSION, makeImport, simpleModel, writesOf } from './helpers/import.js'
+import { makeHome, openLedger, readFile } from './helpers/ledger.js'
 import { NOW, seedOf } from './helpers/seed.js'
 
 // AC-30: validation precedes the first write, a failure at any step has its code
@@ -36,7 +38,7 @@ test('the steps run in order and the stored Session is the validated seed', asyn
   assert.deepEqual([header.id, header.cwd, header.version, writeOwner], [SESSION, tree.project, 4, false])
   const marker = readMarker(noticeTextOf(events))
   assert.deepEqual([marker.transcript, marker.importedAtMs, marker.role], [ID, NOW, 'root'])
-  assert.deepEqual(recorded, [{ marker, sessionId: SESSION }])
+  assert.deepEqual(recorded, [ledgerEntryOf(marker, SESSION)])
   assert.deepEqual(ctx.workspaceRegistry.list().map(({ path, sessionIds }) => [path, sessionIds]), [[tree.project, [SESSION]]])
 
   const { counts, warnings, ...value } = result.value
@@ -188,6 +190,18 @@ test('an attach failure reports the Session, and a retry only attaches', async (
   }
 })
 
+test('an import leaves one entry in a real ledger, the one a rebuild gives', async (t) => {
+  const at = makeHome(t)
+  const ledger = openLedger(at)
+  const { run, ctx } = makeImport(t, { services: { recordContinuation: ledger.recordContinuation } })
+  assert.deepEqual((await run()).value.warnings, [])
+  const recorded = readFile(at)
+  assert.deepEqual(recorded.entries.map(({ session, transcript, role }) => [session, transcript, role]), [[SESSION, ID, 'root']])
+  rmSync(at.file)
+  assert.equal((await ledger.rebuildLedger({ persistence: ctx.sessionPersistence })).ok, true)
+  assert.deepEqual(readFile(at).entries, recorded.entries)
+})
+
 test('the cache and the ledger can only warn', async (t) => {
   const { run } = makeImport(t, { fail: { coldSnapshot: true, record: true } })
   const result = await run()
@@ -216,6 +230,22 @@ test('a cancelled import writes nothing, and after create the write completes', 
     assert.equal((await run({}, { signal: controller.signal })).ok, true, step)
     assert.ok(stored.get(SESSION).events.length > 0)
   }
+})
+
+test('a cancel between two images stores no further one', async (t) => {
+  const png = Buffer.alloc(24)
+  Buffer.from('\x89PNG\r\n\x1a\n', 'latin1').copy(png)
+  png.writeUInt32BE(1, 16)
+  png.writeUInt32BE(1, 20)
+  const image = () => ({ type: 'image', mediaType: 'image/png', bytesBase64: png.toString('base64'), omitted: false })
+  const change = (model) => { model.entries[0].blocks.push(image(), image()) }
+  const controller = new AbortController()
+  const cancelled = makeImport(t, { change, config: { 'import.keepImages': true }, on: { saveImage: () => controller.abort() } })
+  assertFailure(await cancelled.run({}, { signal: controller.signal }), 'aborted')
+  assert.equal(cancelled.journal.filter((name) => name === 'saveImage').length, 1)
+  const whole = makeImport(t, { change, config: { 'import.keepImages': true } })
+  assert.equal((await whole.run()).ok, true)
+  assert.equal(whole.journal.filter((name) => name === 'saveImage').length, 2)
 })
 
 test('a storage failure during a cancel is not reported as nothing written', async (t) => {
@@ -281,7 +311,7 @@ test('project rules follow the request, then the configuration', async (t) => {
   for (const [request, config, rules] of [[{}, {}, 'on'], [{ rules: 'off' }, {}, 'off'], [{}, { 'policy.enforceProjectRules': false }, 'off'], [{ rules: 'on' }, { 'policy.enforceProjectRules': false }, 'on'], [{ rules: 'OFF' }, {}, 'on']]) {
     const { run, recorded } = makeImport(t, { config })
     assert.equal((await run(request)).ok, true)
-    assert.equal(recorded[0].marker.rules, rules)
+    assert.equal(recorded[0].rules, rules)
   }
 })
 
