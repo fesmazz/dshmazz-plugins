@@ -168,7 +168,7 @@ export function readMarker(text) {
 // ---- previewed skills ----
 
 /** The valid, distinct skill names of a list, at most 128. */
-function cleanSkillNames(names) {
+export function cleanSkillNames(names) {
   if (!Array.isArray(names)) return []
   const valid = names.filter((name) => typeof name === 'string' && SKILL_NAME_RE.test(name))
   return [...new Set(valid)].slice(0, MAX_SKILL_NAMES)

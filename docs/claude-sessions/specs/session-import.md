@@ -367,14 +367,14 @@ Test file names that carry a threat-model acceptance criterion are fixed by the 
 
 | # | Criterion | Proven by | Status |
 |---|---|---|---|
-| 1 | The seed uses only the ten event types of 3.2 and passes `validateSeed` and the fake `prepare` | `seed-valid.test.js`, `no-new-events.test.js` | Pending |
-| 2 | Tool calls are balanced; note calls and unmapped tools create no `tool/call`; no call is ever executed (AC-10) | `no-replay.test.js`, `seed.test.js` | Pending |
-| 3 | Notice carries the required items of 5.1, counts only, escaped | `seed-notice.test.js` | Pending |
-| 4 | Peer, summary and unclassified text can never be a user-source message (AC-08 seed side) | `seed-hostile.test.js`, `seed.test.js` (G24) | Pending |
+| 1 | The seed uses only the ten event types of 3.2 and passes `validateSeed` and the fake `prepare` | `seed-valid.test.js`, `no-new-events.test.js` | Passing |
+| 2 | Tool calls are balanced; note calls and unmapped tools create no `tool/call`; no call is ever executed (AC-10) | `no-replay.test.js`, `seed.test.js` | Passing (seed side; import, resume and restore follow with their packages) |
+| 3 | Notice carries the required items of 5.1, counts only, escaped | `seed-notice.test.js` | Passing |
+| 4 | Peer, summary and unclassified text can never be a user-source message (AC-08 seed side) | `seed-hostile.test.js`, `seed.test.js` (G24) | Passing |
 | 5 | Import is idempotent and never overwrites; duplicate ids are impossible; ids are valid (AC-28, AC-30) | `import-idempotent.test.js`, `import-failure.test.js`, `session-id.test.js` | Pending |
 | 6 | Failures at each step give the typed codes; no write before validation (AC-30) | `import-failure.test.js` | Pending |
 | 7 | Rules and instruction delta reach every request and survive resume; no output without marker; pack root equals the header cwd | `delivery.test.js`; live check | Pending; Verify: SI-V13, SI-V14, SI-V15 |
-| 8 | Title is pinned and at most 80 bytes | `seed-title-pin.test.js` (rules: the title test of `text.js`) | Pending |
+| 8 | Title is pinned and at most 80 bytes | `seed-title-pin.test.js` (rules: the title test of `text.js`) | Passing |
 | 9 | Peak memory at the caps stays under 512 MiB | `node test/scale.js` | Pending; Verify: SI-V11 |
 | 10 | A custom `source.kind` is accepted on reopen | live check: write, restart DSH, open | Verify: SI-V2 |
 | 11 | `stat` is store-wide and the id guard works | `import-idempotent.test.js` (fake `stat` across directories); live check | Verify: SI-V6, SI-V8, SI-V10 |
@@ -387,11 +387,11 @@ Test file names that carry a threat-model acceptance criterion are fixed by the 
 | 18 | A tree import is one confirmation over a named list with a total cap; the root import records the list and writes no child; child admission is sequential under the global budget | `import-tree.test.js`, `import-lock.test.js` | Pending |
 | 19 | The marker is accepted only from the plugin's notice at its position, carries no paths and no cwd (AC-22) | `marker.test.js` | Passing |
 | 20 | The charge, lock and abort listener are held until `close` returns and released on every path; concurrent imports of one id are refused (AC-31) | `import-lock.test.js` | Pending |
-| 21 | The seed uses only allowlisted event types and the standard header fields (AC-11) | `seed.test.js`, `no-new-events.test.js` | Pending |
+| 21 | The seed uses only allowlisted event types and the standard header fields (AC-11) | `seed.test.js`, `no-new-events.test.js` | Passing |
 | 22 | The `prepare` canary at `apply` detects event-shape drift; a header-version failure at `create` maps to `unsupported-dsh` | `import-failure.test.js` (fake `prepare` and `create` failing) | Verify: SI-V1 (a plain-JS plugin cannot read DSH's format-version constant, so the canary plus the declared DSH range is the probe; whether it detects a header-only version change is unconfirmed) |
 | 23 | The continuation context and the guide are never interpolated; project text with `{{...}}` reaches the prompt verbatim (AC-47) | `delivery-interpolation.test.js` | Pending |
 | 24 | The `agent/created` listener never fails agent creation and never delays an unmarked Session beyond its cap (AC-51) | `listener-failsafe.test.js` | Pending |
-| 25 | Imported human prompts are recall-form plugin messages, never `source.kind:'user'` (AC-54) | `seed-recall.test.js` | Pending; Verify: SI-V17 |
+| 25 | Imported human prompts are recall-form plugin messages, never `source.kind:'user'` (AC-54) | `seed-recall.test.js` | Passing; Verify: SI-V17 |
 | 26 | An unreadable or degraded marker fails closed: gates and rules keep protecting the Session, a persistent warning is shown (AC-55) | `marker-failclosed.test.js` | Pending; Verify: SI-V14 |
 | 27 | The gate holds the lock, the scan charge and the tree reservation, so an approval answered while the file changed gives `stale-preview` and an earlier allowing listener removes no approval (the approval clause itself is owned by ui.md) | `import-lock.test.js` | Pending; Verify: SI-V18 |
 

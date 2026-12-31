@@ -2,6 +2,12 @@
  * The seed: the stored events of an imported Session (C6; session-import.md 3
  * and 4.3; threat model T-11, T-12, AC-10, AC-11).
  *
+ * `toSeed` turns a normalized model into the events of an ordinary DSH
+ * conversation. Everything in it is history: a call is written only with its
+ * recorded answer, a human prompt as recalled text of this plugin, and all text
+ * without a role of its own (summary, notices, results of unmapped tools) inside
+ * a fence. Ids are counted here and never taken from the transcript.
+ *
  * `validateSeed` is the plugin's own gate before anything is written. It is
  * stricter than DSH: only the ten event types of a plain conversation pass, no
  * message may pose as the current user, and every recorded call is answered.
@@ -12,11 +18,17 @@
  */
 
 import { registerCodes } from './codes.js'
-import { SOURCE_KIND } from './continuation.js'
+import { SOURCE_KIND, checkLinked, cleanSkillNames, markerOf, readLinked, readMarker, readSkillNames } from './continuation.js'
+import { noticeMessage, noticeSummary, noticeText, resultNoteMessage, summaryText } from './notice-template.js'
 import { err, ok } from './result.js'
-import { utf8ByteLength } from './text.js'
+import { normalizeTitle, utf8ByteLength } from './text.js'
+import { classify, displayName, mapCall, mapResult } from './toolmap.js'
 
-registerCodes('seed', { 'invalid-input': 'error' })
+registerCodes('seed', {
+  'invalid-input': 'error',
+  'empty-assistant': 'warning',
+  'image-not-stored': 'warning',
+})
 
 /** DSH's Session format version; a plain-JS plugin cannot read the constant (SI-V1). */
 export const SESSION_FORMAT_VERSION = 4
@@ -39,6 +51,373 @@ const SESSION_ID_RE = /^[a-z0-9-]{1,64}$/
 
 const isCount = (value) => Number.isSafeInteger(value) && value >= 0 && !Object.is(value, -0)
 const isText = (value) => typeof value === 'string' && value !== ''
+
+// ---- building ----
+
+const PROVIDER = 'claude-sessions-import'
+const MODEL_RE = /^[A-Za-z0-9._:-]{1,64}$/
+const IMAGE_PLACEHOLDER = '[image omitted]'
+/** Rough bytes per token for the estimate (SI-V12). */
+const BYTES_PER_TOKEN = 3.5
+const MAX_DATE_MS = 8.64e15
+
+/** Stands in for a missing result. `validateModel` refuses such a model; if one
+ * gets here, the call must still not look successful. */
+const NO_RESULT = Object.freeze({
+  tsMs: null,
+  isError: true,
+  blocks: Object.freeze([Object.freeze({ type: 'text', text: 'No result of this call was recorded. Its outcome is unknown; check before you repeat it.' })]),
+})
+
+const textBlock = (text) => ({ type: 'text', text })
+const hasText = (block) => typeof block.text === 'string' && block.text.trim() !== ''
+const pluginSource = (form, summary) => ({ kind: SOURCE_KIND, form, ...(summary === undefined ? {} : { summary }) })
+
+const toolMapConfig = (config) => ({
+  argBytes: config['toolMap.argBytes'],
+  noteInputBytes: config['toolMap.noteInputBytes'],
+  noteResultBytes: config['toolMap.noteResultBytes'],
+})
+
+/**
+ * The image blocks of a model whose bytes were kept. The importer stores each
+ * one and gives `toSeed` a `Map` from the block to its attachment reference.
+ */
+export function keptImages(model) {
+  return model.entries.flatMap((entry) => entry.blocks ?? [])
+    .filter((block) => block.type === 'image' && block.omitted !== true && isText(block.bytesBase64))
+}
+
+/** The pinned title (3.5). A session without a title gets one with its date. */
+function titleOf({ title, lastAtMs }, nowMs, prefix) {
+  const time = isCount(lastAtMs) && lastAtMs <= MAX_DATE_MS ? lastAtMs : nowMs
+  return normalizeTitle(prefix + (normalizeTitle(title) ?? `Claude session ${new Date(time).toISOString().slice(0, 10)}`))
+}
+
+/**
+ * Decide once how every call is shown, because the notice at the start already
+ * needs the last plan.
+ */
+function mapCalls(model, { config, linked, available }) {
+  const names = new Map(Object.entries(linked).map(([localId, { name }]) => [localId, name]))
+  const unsafe = [...new Set(model.tools.map(({ name }) => name).filter((name) => displayName(name, 1) !== name))]
+  const mappings = new Map()
+  let lastPlan = null
+  for (const block of model.entries.flatMap((entry) => (entry.kind === 'assistant' ? entry.blocks : []))) {
+    if (block.type !== 'tool_use') continue
+    const mapping = mapCall(block, { config, linked: names, available, unknownIndex: unsafe.indexOf(block.name) + 1 })
+    mappings.set(block, mapping)
+    if (mapping.kind === 'call' && mapping.dsh === 'todo_write') lastPlan = mapping.arguments.todos
+  }
+  return { mappings, lastPlan }
+}
+
+/** Writes the events in order; it knows turns, steps, ids and time. */
+class SeedWriter {
+  constructor({ startMs, title }) {
+    this.events = []
+    this.time = startMs
+    this.title = title
+    this.turn = 0
+    this.step = 0
+    this.messages = 0
+    this.calls = 0
+    /** An assistant message exists in the open step, or in the open turn. */
+    this.stepAnswered = false
+    this.turnAnswered = false
+    /** Quoted messages that wait for the next step. */
+    this.pending = []
+    this.textBytes = 0
+  }
+
+  /** Move the clock forward; a time that is missing or earlier changes nothing. */
+  at(tsMs) {
+    if (isCount(tsMs)) this.time = Math.max(this.time, tsMs)
+  }
+
+  add(type, data, extra) {
+    const seq = this.events.length
+    this.events.push({ type, seq, time: this.time, data, ...extra })
+    return seq
+  }
+
+  message(role, content, source, extra) {
+    for (const { text = '', arguments: args = '' } of content) this.textBytes += utf8ByteLength(text) + utf8ByteLength(args)
+    return { id: `m-${++this.messages}`, role, content, source, ...extra }
+  }
+
+  user(content, source) {
+    this.add('user/message', this.message('user', content, source), { surfaceOp: 'append' })
+  }
+
+  startTurn() {
+    this.turn++
+    this.step = 0
+    this.turnAnswered = false
+    this.add('turn/start', { turn: this.turn })
+    this.startStep()
+  }
+
+  startStep() {
+    this.step++
+    this.stepAnswered = false
+    this.add('step/start', { turn: this.turn, step: this.step })
+  }
+
+  endStep() {
+    this.add('step/end', { turn: this.turn, step: this.step })
+  }
+
+  endTurn() {
+    this.endStep()
+    this.add('turn/end', { turn: this.turn, reason: { kind: 'completed' } })
+    if (this.turn === 1) this.add('session/title', { title: this.title, messageSeqs: [], source: { kind: 'user' } })
+  }
+
+  /** The empty head holds node 0; DSH puts its real system prompt there. */
+  head() {
+    this.add('system/message', { turn: this.turn, step: this.step, message: this.message('system', [], { kind: 'system-prompt' }) }, { surfaceOp: 'append' })
+  }
+
+  hold(message, tsMs) {
+    this.pending.push({ ...message, tsMs })
+  }
+
+  flush() {
+    for (const { form, summary, text, tsMs } of this.pending.splice(0)) {
+      this.at(tsMs)
+      this.user([textBlock(text)], pluginSource(form, summary))
+    }
+  }
+
+  /** A human prompt opens a turn, unless the first turn still waits for one. */
+  prompt(content, tsMs) {
+    if (this.turn > 1 || this.turnAnswered) {
+      this.endTurn()
+      this.at(tsMs)
+      this.startTurn()
+    }
+    this.flush()
+    this.at(tsMs)
+    this.user(content, pluginSource('recall'))
+  }
+
+  /** An assistant message answers the open step or opens the next one. */
+  assistant(content, model, tsMs) {
+    if (this.stepAnswered) {
+      this.endStep()
+      this.startStep()
+    }
+    this.flush()
+    this.at(tsMs)
+    const source = { kind: 'model', provider: PROVIDER, model: typeof model === 'string' && MODEL_RE.test(model) ? model : 'unknown' }
+    this.add('assistant/message', { turn: this.turn, step: this.step, message: this.message('assistant', content, source), stream: [] }, { surfaceOp: 'append' })
+    this.stepAnswered = true
+    this.turnAnswered = true
+  }
+
+  callBlock({ dsh, arguments: args }) {
+    return { type: 'tool-call', id: `call-${++this.calls}`, name: dsh, arguments: JSON.stringify(args) }
+  }
+
+  call({ id, name, arguments: args }) {
+    return this.add('tool/call', { turn: this.turn, step: this.step, callId: id, name, arguments: args })
+  }
+
+  result({ id }, callSeq, { blocks, isError }, tsMs) {
+    this.at(tsMs)
+    const message = this.message('tool', blocks, { kind: 'tool', callId: id }, { toolCallId: id, isError })
+    this.add('tool/result', { turn: this.turn, step: this.step, message }, { surfaceOp: 'append', sourceEventSeqs: [callSeq] })
+  }
+}
+
+/** Turns the entries of one model into events through a `SeedWriter`. */
+class Conversion {
+  constructor(model, writer, { mappings, images, config }) {
+    this.writer = writer
+    this.mappings = mappings
+    this.images = config['import.keepImages'] === true && images instanceof Map ? images : new Map()
+    this.toolConfig = toolMapConfig(config)
+    this.includeReasoning = config['import.includeReasoning'] === true
+    this.results = new Map(model.entries.filter(({ kind }) => kind === 'tool_result').map((entry) => [entry.callId, entry]))
+    this.warnings = new Map()
+    this.counts = { prompts: 0, assistantMessages: 0, toolCalls: 0, toolNotes: 0, notices: 0, unclassified: 0 }
+  }
+
+  warn(code) {
+    this.warnings.set(code, (this.warnings.get(code) ?? 0) + 1)
+  }
+
+  image(block) {
+    const attachment = this.images.get(block)
+    if (isPlainObject(attachment) && isText(attachment.attachmentId)) return { type: 'image', attachment }
+    if (block.omitted !== true) this.warn('image-not-stored')
+    return textBlock(IMAGE_PLACEHOLDER)
+  }
+
+  entry(entry) {
+    switch (entry.kind) {
+      case 'user': return this.prompt(entry)
+      case 'assistant': return this.assistant(entry)
+      case 'notice': return this.notice(entry)
+      default: return undefined // the summary is written first, a result with its call
+    }
+  }
+
+  prompt({ blocks, tsMs }) {
+    const content = [
+      ...blocks.filter((block) => block.type === 'text' && hasText(block)).map(({ text }) => textBlock(text)),
+      ...blocks.filter((block) => block.type === 'image').map((block) => this.image(block)),
+    ]
+    if (content.length === 0) return this.warn('empty-assistant')
+    this.counts.prompts++
+    return this.writer.prompt(content, tsMs)
+  }
+
+  notice(entry) {
+    this.counts.notices++
+    if (entry.noticeKind === 'user-unclassified') this.counts.unclassified++
+    this.writer.hold(noticeMessage(entry), entry.tsMs)
+  }
+
+  assistant({ blocks, model, tsMs }) {
+    const content = []
+    const calls = []
+    const notes = []
+    for (const block of blocks) {
+      if (block.type === 'text' && hasText(block)) content.push(textBlock(block.text))
+      if (block.type === 'reasoning' && this.includeReasoning && hasText(block)) content.push({ type: 'reasoning', text: block.text })
+      if (block.type !== 'tool_use') continue
+      const mapping = this.mappings.get(block)
+      const result = this.results.get(block.callId) ?? NO_RESULT
+      this.countMapping(mapping)
+      if (mapping.kind === 'call') {
+        const call = this.writer.callBlock(mapping)
+        content.push(call)
+        calls.push({ call, mapping, result })
+      } else {
+        content.push(textBlock(mapping.text))
+        notes.push({ mapping, result })
+      }
+    }
+    if (content.length === 0) return this.warn('empty-assistant')
+    this.counts.assistantMessages++
+    this.writer.assistant(content, model, tsMs)
+    this.answers(calls)
+    return this.noteResults(notes)
+  }
+
+  countMapping(mapping) {
+    if (mapping.kind === 'call') {
+      this.counts.toolCalls++
+      if (mapping.coerced.includes('status-unknown')) this.warn('toolmap-status-coerced')
+      return
+    }
+    this.counts.toolNotes++
+    if (mapping.family === 'unmappable-arguments') this.warn('toolmap-args-invalid')
+  }
+
+  /** All calls of the message, then all recorded results in call order. */
+  answers(calls) {
+    const seqs = calls.map(({ call }) => this.writer.call(call))
+    calls.forEach(({ call, mapping, result }, index) => {
+      const mapped = mapResult(mapping, result.blocks, result.isError, this.toolConfig)
+      const blocks = mapped.blocks.map((block) => (block.type === 'image' ? this.image(block) : textBlock(block.text)))
+      this.writer.result(call, seqs[index], { blocks, isError: mapped.isError }, result.tsMs)
+    })
+  }
+
+  /** A result without a DSH call becomes a quoted message; an acknowledgement
+   * has no text and leaves nothing. */
+  noteResults(notes) {
+    for (const { mapping, result } of notes) {
+      const { text } = mapResult(mapping, result.blocks, result.isError, this.toolConfig)
+      if (text !== '') this.writer.hold(resultNoteMessage(text), result.tsMs)
+    }
+  }
+}
+
+/**
+ * Turn a normalized model into the seed of a DSH Session (session-import 3).
+ * Pure and deterministic: the same input gives the same events.
+ *
+ * @param {object} model - a `NormalizedSession` that passed `validateModel`.
+ * @param {object} options
+ * @param {string} options.sessionId - from `sessionIdFor`.
+ * @param {string} options.cwdLocal - the working directory decided at import.
+ * @param {object} [options.pack] - `InstructionPack`; only `ignored` is read.
+ * @param {{available?: Set<string>|null}} [options.toolInfo] - the DSH tools the
+ *   continued agent sees; null trusts the tool table.
+ * @param {Map<object, object>} [options.images] - stored references by image
+ *   block (`keptImages`); used only when `import.keepImages` is on.
+ * @param {number} options.nowMs - the import time.
+ * @param {object} options.config - the normalized configuration.
+ * @param {'on'|'off'} [options.rules] - default `policy.enforceProjectRules`.
+ * @param {'root'|'child'} [options.role]
+ * @param {string|null} [options.root] - root transcript id of a child.
+ * @param {object} [options.linked] - the confirmed child list by `local_<id>`.
+ * @param {string[]} [options.skillNames] - the names shown in the confirmed
+ *   preview; written only when `skills.expose` is `imported`.
+ * @returns {{header: object, events: object[], stats: object}} check the seed
+ *   with `validateSeed` before use. `stats.marker`, `stats.skillNames` and
+ *   `stats.linked` are what the readers get back from the written notice.
+ */
+export function toSeed(model, {
+  sessionId, cwdLocal, pack, toolInfo, images, nowMs, config,
+  rules = config['policy.enforceProjectRules'] === false ? 'off' : 'on', role = 'root', root = null, linked = {}, skillNames = [],
+}) {
+  const available = toolInfo?.available ?? null
+  const maxChildren = config['links.maxChildren']
+  const confirmed = checkLinked(linked, maxChildren)
+  const { mappings, lastPlan } = mapCalls(model, { config: toolMapConfig(config), linked: confirmed.linked, available })
+  const notice = noticeText(model, {
+    marker: markerOf(model, { importedAtMs: nowMs, rules, role, root }),
+    skillNames: config['skills.expose'] === 'imported' ? cleanSkillNames(skillNames) : [],
+    linked: confirmed.linked,
+    available,
+    lastPlan,
+    ignored: pack?.ignored,
+    config,
+  })
+
+  const { firstAtMs } = model.identity
+  const writer = new SeedWriter({
+    startMs: isCount(firstAtMs) ? firstAtMs : nowMs,
+    title: titleOf(model.identity, nowMs, config['import.titlePrefix'] ?? ''),
+  })
+  const conversion = new Conversion(model, writer, { mappings, images, config })
+  writer.startTurn()
+  writer.head()
+  writer.user([textBlock(notice)], pluginSource('notice', noticeSummary(model)))
+  const summary = model.entries.find(({ kind }) => kind === 'summary')
+  if (summary !== undefined) writer.user([textBlock(summaryText(summary.text))], pluginSource('recall'))
+  for (const entry of model.entries) conversion.entry(entry)
+  writer.flush()
+  writer.endTurn()
+
+  return {
+    header: { version: SESSION_FORMAT_VERSION, id: sessionId, createdAt: writer.events[0].time, cwd: cwdLocal, isSeeded: false },
+    events: writer.events,
+    stats: {
+      ...conversion.counts,
+      events: writer.events.length,
+      turns: writer.turn,
+      textBytes: writer.textBytes,
+      estimatedTokens: Math.ceil(writer.textBytes / BYTES_PER_TOKEN),
+      noticeBytes: utf8ByteLength(notice),
+      title: writer.title,
+      tools: model.tools.map((tool) => ({ ...tool, mapped: classify(tool.name).disposition })),
+      lastPlan,
+      marker: readMarker(notice),
+      skillNames: readSkillNames(notice),
+      linked: readLinked(notice, { maxChildren }),
+      linkedDropped: confirmed.dropped,
+      warnings: [...conversion.warnings].map(([code, count]) => ({ code, count })),
+    },
+  }
+}
+
+// ---- checking ----
 
 function isPlainObject(value) {
   if (value === null || typeof value !== 'object') return false
