@@ -26,9 +26,10 @@ function applied(t, { config = {}, ctx = makeCtx() } = {}) {
 test('the inventory of registrations is complete', (t) => {
   const { ctx, logged } = applied(t)
   assert.deepEqual(ctx.tools.registrations.map(({ name }) => name), TOOLS)
-  assert.deepEqual([...ctx.listeners].filter(([, handlers]) => handlers.length > 0).map(([event, handlers]) => [event, handlers.length]), [['agent/created', 1]])
+  assert.deepEqual([...ctx.listeners].filter(([, handlers]) => handlers.length > 0).map(([event, handlers]) => [event, handlers.length]), [['agent/created', 1], ['tools/pre-execute', 1]])
   assert.deepEqual(ctx.systemPrompt.contexts.map(({ name, interpolate }) => [name, interpolate]), [['claude-sessions:continuation', false]])
-  assert.deepEqual([ctx.systemPrompt.sections, ctx.commands.registrations, ctx.tools.guards, ctx.tools.restrictions, [...ctx.subagents.providers]], [[], [], [], [], []])
+  assert.deepEqual([ctx.systemPrompt.sections, ctx.commands.registrations, ctx.tools.restrictions, [...ctx.subagents.providers]], [[], [], [], []])
+  assert.equal(ctx.tools.guards.length, 1, 'the guard of the project rules; every gate is off by default')
   assert.deepEqual(ctx.effects.map(({ label }) => label), ['claude-sessions: stop running work'])
   assert.deepEqual(logged, [])
 })

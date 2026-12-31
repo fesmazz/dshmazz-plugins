@@ -10,7 +10,8 @@
 import { homedir } from 'node:os'
 import { createSkillExposure } from './src/agents-skills.js'
 import { normalizeConfig } from './src/config.js'
-import { registerDelivery } from './src/deliver.js'
+import { governedBy, registerDelivery } from './src/deliver.js'
+import { registerHooks } from './src/hooks.js'
 import { isSupportedHost, serviceOf } from './src/host.js'
 import { openProject } from './src/instructions.js'
 import { createService } from './src/service.js'
@@ -50,7 +51,15 @@ export function apply(ctx, rawConfig) {
     exposeSkills: exposure.exposeSkills,
   })
 
-  // ---- WP-50 to WP-52: register the project rules and gates of src/hooks.js HERE ----
+  // The raw row is passed too: normalizing replaces an invalid gate setting with its
+  // default, and a gate that was asked for but is invalid must fail closed.
+  registerHooks(ctx, {
+    config, rowConfig: rawConfig, governedBy, seam, home,
+    sessions: serviceOf(ctx, 'sessions'),
+    subagents: { rootOf: (agent) => serviceOf(ctx, 'subagents')?.rootOf(agent) },
+    agents: serviceOf(ctx, 'agents'),
+    workingDirectory: serviceOf(ctx, 'workingDirectory'),
+  })
 
   if (config['skills.expose'] === 'always') {
     ctx.inject(['skills'], (scope) => { scope.skills.registerProvider(() => exposure.provider) })
