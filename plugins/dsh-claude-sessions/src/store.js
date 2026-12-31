@@ -16,7 +16,7 @@
 import { err, isErr, ok } from './result.js'
 import { registerCodes } from './codes.js'
 import { isValidFolderKey, isValidId, isValidName, mapFolderName } from './paths.js'
-import { normalizeTitle } from './text.js'
+import { cleanTitle } from './display.js'
 import { LOCAL_ID_PATTERN, parseCustomTitle } from './format.js'
 import { scan as scanFile, readLine as readLineFile, probeHeads as probeHeadsFile, parseLines, parseTs, refSegments } from './reader.js'
 
@@ -79,7 +79,7 @@ function tailMeta(parsed) {
   return { lastAtMs, cwd, customTitle, agentName, lastPrompt }
 }
 
-/** Title winner in 2.3 order; `sidecarTitle` is the `custom-title.json` value. */
+/** Title winner in 2.3 order, with secrets masked before the title is cut; `sidecarTitle` is the `custom-title.json` value. */
 function pickTitle(sidecarTitle, meta) {
   for (const [value, source] of [
     [sidecarTitle, 'custom-title'],
@@ -87,7 +87,7 @@ function pickTitle(sidecarTitle, meta) {
     [meta.agentName, 'agent-name'],
     [meta.lastPrompt, 'last-prompt'],
   ]) {
-    const normalized = normalizeTitle(value)
+    const normalized = cleanTitle(value)
     if (normalized !== null) return { title: normalized, titleSource: source }
   }
   return { title: null, titleSource: 'none' }
@@ -275,7 +275,7 @@ export function createStore({ seam, config, now = Date.now }) {
     if (isErr(segments)) return segments
     const result = await seam.stat('store', segments.value)
     if (isErr(result)) return result
-    return ok({ size: result.value.size, mtimeMs: result.value.mtimeMs })
+    return ok({ size: result.value.size, mtimeMs: result.value.mtimeMs, ctimeMs: result.value.ctimeMs })
   }
 
   async function readCustomTitle(ref) {

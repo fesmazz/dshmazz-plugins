@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { createService } from '../../src/service.js'
 import { createStore } from '../../src/store.js'
 import { toolDefinitions } from '../../src/tools.js'
-import { createAgent, createFakeCtx, createSession } from '../fakes/dsh.js'
+import { createAgent, createFakeCtx, createSession, openTurn } from '../fakes/dsh.js'
 import { child, localOf, reminderFor, transcript, uuidOf } from '../fixtures/make-links.js'
 import { mapFolderName } from '../fixtures/make-transcript.js'
 import { makeProject } from './project.js'
@@ -81,7 +81,7 @@ export function makeService(t, { files = {}, config = {}, transcripts = (tree) =
   const store = watchStore(createStore({ seam: tree.seam, config: tree.config, now }))
   const service = createService(ctx, tree.config, { seam: tree.seam, home: tree.home, env: { DSH_HOME: dataRoot }, now, unload: unload.signal, store, ...deps })
   const tools = new Map(toolDefinitions(service).map((definition) => [definition.name, definition]))
-  const agentFor = (id, header = {}) => createAgent({ session: createSession(id, { version: 4, id, createdAt: 0, isSeeded: false, ...header }) })
+  const agentFor = (id, header = {}) => createAgent({ session: openTurn(createSession(id, { version: 4, id, createdAt: 0, isSeeded: false, ...header }, [])) })
   const agent = agentFor('asking-session')
 
   /** Call a tool; the answer holds its value and its text. */

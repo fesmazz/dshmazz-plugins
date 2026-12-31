@@ -36,7 +36,7 @@ test('the list numbers its rows, newest first, and gives references that name th
   assert.deepEqual([first.total, first.nextOffset, first.ledger], [3, null, { state: 'missing', discarded: 0 }])
   const second = await call('list')
   assert.match(second.listingId, /^L2-/)
-  assert.match(first.text, new RegExp(`${first.listingId}#1 title: "topic 0" \\| cwd: .*work/app \\| 2026-01-01 00:00 UTC \\| 0\\.0 MiB`))
+  assert.match(first.text, new RegExp(`${first.listingId}#1 title: "topic 0" \\| cwd: .*work/app \\| 2026-01-01 00:00 UTC \\| \\d\\.\\d KiB`))
   assert.ok(!JSON.stringify(first.value).includes(BODY) && !first.text.includes(BODY))
 })
 
@@ -161,4 +161,48 @@ test('a missing store is named and an unexpected failure shows no detail', async
   assert.equal(failed.code, 'io-error')
   assert.ok(!(failed.text + logged.join('')).includes('/secret/path'))
   assert.equal(readdirSync(join(broken.tree.root, 'dsh')).length, 0)
+})
+
+test('an offset past the end says so and does not deny the matches', async (t) => {
+  const { call } = makeService(t, { transcripts: many(3) })
+  const past = await call('list', { offset: 3 })
+  assert.deepEqual([past.total, past.candidates, past.nextOffset], [3, [], null])
+  assert.match(past.text, /^No row at this offset: 3 Claude Code sessions match\./)
+})
+
+test('a list stops when the plugin is unloaded', async (t) => {
+  const setup = makeService(t, { transcripts: many(3), watchStore: (store) => ({ ...store, list: async (options) => {
+    setup.unload.abort()
+    return store.list(options)
+  } }) })
+  assert.equal((await setup.call('list')).code, 'aborted')
+})
+
+test('a refused gate stands in the list, also in an empty one', async (t) => {
+  const { call } = makeService(t, { deps: { gates: { stopGate: 'off', costJustification: 'refused', modelPolicy: 'refused' } } })
+  for (const args of [{}, { query: 'nothing like it' }]) {
+    const listed = await call('list', args)
+    assert.deepEqual(listed.warnings, [{ code: 'hook-config-invalid', count: 2, names: ['costJustification', 'modelPolicy'] }])
+    assert.equal(listed.text.match(/^ATTENTION: hook-config-invalid: the (?:cost-justification|model-policy) gate /gm).length, 2)
+  }
+  assert.deepEqual((await makeService(t).call('list')).gates, { stopGate: 'off', costJustification: 'off', modelPolicy: 'off' })
+})
+
+test('a title shows no hidden character and no part of a cut or split secret', async (t) => {
+  const secret = `${'gh'}p_${'a1B2'.repeat(9)}`
+  const titles = {
+    'a\u061Cb\u00ADc\u200Dd\u{E0061}\u{E007F}e': 'abcde',
+    '\u{1F469}\u200D\u{1F4BB} work': '\u{1F469}\u200D\u{1F4BB} work',
+    'half \ud83d end': 'half \uFFFD end',
+  }
+  for (const [title, wanted] of Object.entries(titles)) {
+    const { call } = makeService(t, { transcripts: many(1, () => ({ title })) })
+    assert.equal((await call('list')).candidates[0].title, wanted)
+  }
+  for (const title of [`${'x'.repeat(60)} ${secret}`, `key ${secret.slice(0, 2)}\u00AD${secret.slice(2)}`]) {
+    const { call, preview } = makeService(t, { transcripts: many(1, () => ({ title })) })
+    const shown = (await call('list')).text + (await preview()).text
+    assert.ok(!shown.includes(secret.slice(0, 12)), title)
+    assert.match(shown, /\[redacted/)
+  }
 })

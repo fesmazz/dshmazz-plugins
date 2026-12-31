@@ -24,6 +24,9 @@ const CONTROL_CHARACTER = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]
 /** Directional and invisible controls that can make a displayed title deceptive. */
 const DIRECTIONAL_CONTROL = /[\u200B\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u206F\uFEFF]/gu
 
+/** A surrogate without its other half. It is no valid text, so nothing could store it. */
+const HALF_CHARACTER = /\p{Cs}/gu
+
 const TITLE_MAX_BYTES = 80
 
 /**
@@ -84,8 +87,9 @@ export function truncateUtf8(text, maxBytes) {
 }
 
 /** Remove controls and produce one trimmed, whitespace-normalized line (D-S 6). */
-function cleanTitleText(input) {
+export function cleanTitleText(input) {
   return input
+    .replace(HALF_CHARACTER, '\uFFFD')
     .replace(OSC_SEQUENCE, '')
     .replace(CSI_SEQUENCE, '')
     .replace(ESC_SEQUENCE, '')

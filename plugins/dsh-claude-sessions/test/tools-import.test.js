@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { noticeTextOf, readLinked, readMarker, readSkillEntries } from '../src/continuation.js'
 import { localOf, uuidOf } from './fixtures/make-links.js'
@@ -99,7 +99,7 @@ test('the rules option reaches the marker, and without one the configuration dec
   assert.equal(await rulesOf({}), 'on')
   assert.equal(await rulesOf({ rules: 'off' }), 'off')
   assert.equal(await rulesOf({}, { 'policy.enforceProjectRules': false }), 'off')
-  assert.equal(await rulesOf({ rules: 'on' }, { 'policy.enforceProjectRules': false }), 'on')
+  assert.equal(await rulesOf({ rules: 'on' }, { 'policy.enforceProjectRules': false }), 'off')
 })
 
 test('the confirmed list and the previewed skills reach the notice, bound to the files', async (t) => {
@@ -172,4 +172,125 @@ test('a failure of DSH keeps its code and shows no text of it', async (t) => {
   assert.deepEqual([failed.code, failed.sessionId], ['attach-failed', SESSION])
   assert.ok(!JSON.stringify(failed.value).includes('/secret/path'))
   assert.match(failed.text, new RegExp(`Session: ${SESSION}`))
+})
+
+// ---- what an approval is bound to ----
+
+/** A root and a linked session that go on after the part the head fingerprint covers,
+ * with whole seconds as file times, which `utimes` can put back exactly. */
+const longFamily = (tree) => family(tree.project, 1).all.map((one, n) => Object.assign(one.prompt('x'.repeat(70 * 1024)).prompt('the end'), { mtimeS: 1780000000 - n }))
+
+/** Change one letter of the last prompt and put the file times back. */
+function editTail(file) {
+  const { atimeMs, mtimeMs } = statSync(file)
+  const text = readFileSync(file, 'utf8')
+  const at = text.lastIndexOf('the end')
+  writeFileSync(file, `${text.slice(0, at)}X${text.slice(at + 1)}`)
+  utimesSync(file, atimeMs / 1000, mtimeMs / 1000)
+  assert.deepEqual([statSync(file).mtimeMs, statSync(file).size], [mtimeMs, Buffer.byteLength(text)])
+}
+
+test('an edit of the same length with the time put back is stale, for the root and a linked session', async (t) => {
+  for (const n of [0, 1]) {
+    const setup = makeService(t, { transcripts: longFamily })
+    const refused = await setup.import({ children: [localOf(1)] }, { between: () => editTail(setup.files[n]) })
+    assert.equal(refused.code, 'stale-preview', `transcript ${n}`)
+    assert.equal(setup.stored.size, 0)
+  }
+})
+
+test('an edit after the last scan and before the first line is read is stale', async (t) => {
+  for (const n of [0, 1]) {
+    let isArmed = false
+    const setup = makeService(t, {
+      transcripts: longFamily,
+      watchStore: (store) => ({ ...store, readLine: async (...args) => {
+        if (isArmed) editTail(setup.files[n])
+        isArmed = false
+        return store.readLine(...args)
+      } }),
+    })
+    const refused = await setup.import({ children: [localOf(1)] }, { between: () => { isArmed = true } })
+    assert.deepEqual([refused.code, isArmed, setup.stored.size], ['stale-preview', false, 0], `transcript ${n}`)
+  }
+})
+
+test('a line that is gone when it is read is stale too', async (t) => {
+  let isArmed = false
+  const setup = makeService(t, { watchStore: (store) => ({ ...store, readLine: async (...args) => {
+    if (isArmed) writeFileSync(setup.files[0], '')
+    return store.readLine(...args)
+  } }) })
+  assert.equal((await setup.import({}, { between: () => { isArmed = true } })).code, 'stale-preview')
+  assert.equal(setup.stored.size, 0)
+})
+
+test('project rules that changed since the preview are stale, for the root and a linked session', async (t) => {
+  const rules = JSON.stringify({ permissions: { deny: ['Read(x)'], ask: ['Bash(rm:*)'] } })
+  const changes = {
+    'a rule that is gone': JSON.stringify({ permissions: { deny: ['Read(x)'] } }),
+    'an ask rule for a deny rule': JSON.stringify({ permissions: { deny: ['Bash(rm:*)'], ask: ['Read(x)'] } }),
+    'a file that cannot be read': '{broken',
+    'no rules': '{}',
+  }
+  for (const project of ['app', 'other']) {
+    const settings = `work/${project}/.claude/settings.json`
+    for (const [name, text] of Object.entries(changes)) {
+      const setup = makeService(t, { files: { [settings]: rules }, transcripts: (tree) => family(tree.project, 1, { childCwd: () => join(tree.floor, 'other') }).all, config: {} })
+      mkdirSync(join(setup.tree.floor, 'other'), { recursive: true })
+      const refused = await setup.import({ children: [localOf(1)] }, { between: () => writeFileSync(join(setup.tree.root, settings), text) })
+      assert.equal(refused.code, 'stale-preview', `${project}: ${name}`)
+      assert.equal(setup.stored.size, 0)
+    }
+  }
+  // The same rules in a file that was written again are no change.
+  const setup = makeService(t, { files: { 'work/app/.claude/settings.json': rules } })
+  const same = await setup.import({}, { between: () => writeFileSync(join(setup.tree.project, '.claude', 'settings.json'), `${rules}\n`) })
+  assert.equal(same.ok, true, same.message)
+})
+
+test('a transcript that was imported is answered without a question, and says what was not recorded', async (t) => {
+  const setup = makeService(t, { transcripts: (tree) => family(tree.project, 1).all })
+  assert.equal((await setup.import()).ok, true)
+  assert.equal(setup.ctx.approval.requests.length, 1)
+  const again = await setup.import({ children: [localOf(1)] }, { answers: [] })
+  assert.equal(setup.ctx.approval.requests.length, 1, 'nobody was asked')
+  const { name } = again.shown.tree.children[0]
+  assert.deepEqual([again.alreadyImported, again.confirmedChildren, again.unrecordedChildren], [true, [], [{ localId: localOf(1), name }]])
+  assert.match(again.text, new RegExp(`NOT recorded for that Session:\\n- ${localOf(1)} as ${name}\\n`))
+  assert.match(again.text, /To make another Session that records them, preview again with `reimport`\./)
+  assert.equal(setup.stored.size, 1)
+  const plainly = await setup.import({}, { answers: [] })
+  assert.deepEqual(plainly.unrecordedChildren, [])
+  assert.doesNotMatch(plainly.text, /NOT recorded/)
+})
+
+test('a preview of one channel confirms nothing in the other', async (t) => {
+  const setup = makeService(t)
+  const { previewToken } = await setup.preview()
+  const { agent, service } = setup
+  const signal = new AbortController().signal
+  const { value } = await service.list({ agent, channel: 'command', args: {}, signal })
+  const session = value.candidates[0].reference
+  setup.ctx.approval.enqueue('allowed-once')
+  const request = { agent, channel: 'command', args: { session, previewToken }, signal, toolName: 'x' }
+  assert.equal((await service.import(request)).code, 'stale-preview')
+  assert.deepEqual([setup.stored.size, setup.ctx.approval.requests.length], [0, 0])
+  // The same token counts once the preview was made there.
+  assert.equal((await service.preview({ agent, channel: 'command', args: { session }, signal })).value.previewToken, previewToken)
+  assert.equal((await service.import(request)).ok, true)
+})
+
+test('the title of the new Session holds no hidden or half character', async (t) => {
+  const title = 'a\u200Db\u061C\u00AD\u{E0041}c \ud800!'
+  const setup = makeService(t, { transcripts: (tree) => [plain(tree.project, 0, { title })] })
+  const done = await setup.import()
+  assert.equal(done.title, 'abc \uFFFD!')
+  assert.equal(setup.stored.get(SESSION).events.find(({ type }) => type === 'session/title').data.title, 'abc \uFFFD!')
+})
+
+test('the notice names the gates of the plugin as they really are', async (t) => {
+  const setup = makeService(t, { deps: { gates: { stopGate: 'refused', costJustification: 'on', modelPolicy: 'off' } }, config: { 'hooks.modelPolicy.enabled': true } })
+  assert.equal((await setup.import()).ok, true)
+  assert.match(noticeOf(setup), /^Gates enabled at import: the cost-justification gate\.\nhook-config-invalid: the stop gate is switched on with settings that are not valid/m)
 })

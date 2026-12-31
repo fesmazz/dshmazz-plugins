@@ -65,6 +65,9 @@ export async function scanTranscript({ store, config }, ref, admission) {
   const charge = admission.reserve(scanCharge(config))
   if (isErr(charge)) return charge
   try {
+    // Before the scan: a change during it then shows as a newer change time.
+    const before = await store.stat(ref)
+    if (isErr(before)) return before
     const tree = await store.scan(ref, { signal: admission.signal })
     if (isErr(tree)) return tree
     const selected = selectChain(tree.value)
@@ -72,7 +75,7 @@ export async function scanTranscript({ store, config }, ref, admission) {
     const { size, mtimeMs, headFingerprint, stable, counts, latest, linkHints } = tree.value
     return ok({
       ref,
-      index: { size, mtimeMs, headFingerprint, stable, counts, latest, linkHints },
+      index: { size, mtimeMs, ctimeMs: before.value.ctimeMs, headFingerprint, stable, counts, latest, linkHints },
       selection: selected.value,
       selectedBytes: selected.value.picks.reduce((sum, { node }) => sum + node.length, 0),
     })
@@ -132,6 +135,27 @@ function figuresOf(model, stats, selectedBytes) {
 }
 
 const maskedOf = (warnings) => warnings.filter(({ code }) => /^secret-(masked|found):/.test(code)).reduce((sum, { count }) => sum + count, 0)
+
+// ---- project rules ----
+
+/**
+ * The project rules of one directory: a digest of the deny and ask rules and of the
+ * settings files that were refused, whose rules are lost.
+ * @param {object} pack - an `InstructionPack`.
+ * @returns {{digest: string, refused: string[]}} `refused` holds `settings-refused` codes.
+ */
+function policyOf({ permissions: { deny, ask }, warnings }) {
+  const refused = warnings.map(({ code }) => code).filter((code) => code.startsWith('settings-refused')).sort()
+  const rules = [deny, ask].map((list) => list.map(({ tool, claudeTool, specifier, source, raw }) => [tool, claudeTool, specifier, source, raw]))
+  return { digest: createHash('sha256').update(JSON.stringify([rules, refused])).digest('hex'), refused }
+}
+
+/** The rules of a chosen linked session, which come from its own directory. */
+async function childPolicy({ config, seam, home, loadPack = loadProjectPack }, cwd) {
+  if (cwd === null) return ok(null)
+  const pack = await loadPack({ cwdLocal: cwd, config, home }, seam)
+  return isErr(pack) ? pack : ok(policyOf(pack.value))
+}
 
 // ---- names ----
 
@@ -228,9 +252,9 @@ async function scanChild(services, node, name, userChoice, admission) {
 }
 
 /**
- * Scan the candidates in turn and charge them all before a line of any is read
- * for its figures. A chosen child that fails stops the preview; another one
- * only gets its reason.
+ * Scan the candidates in turn, then take one charge for the root and the chosen ones
+ * before a line of a linked session is read for its figures. A chosen child that
+ * fails stops the preview; another one only gets its reason.
  */
 async function admitChildren(services, { candidates, names, options, rootBytes }, admission) {
   const { config } = services
@@ -246,11 +270,15 @@ async function admitChildren(services, { candidates, names, options, rootBytes }
       problems.set(node.localId, child.code)
     } else if (isChosen && child.value.cwd === null) {
       return badChild(node.localId, child.value.shownCwd.problem, 'A chosen linked session has no allowed working directory. Give one in `cwds`.')
-    } else (isChosen ? chosen : others).push(child.value)
+    } else if (isChosen) {
+      const policy = await childPolicy(services, child.value.cwd)
+      if (isErr(policy)) return { ...policy, child: node.localId }
+      chosen.push({ ...child.value, policy: policy.value })
+    } else others.push(child.value)
   }
   const totalBytes = chosen.reduce((sum, { scanned }) => sum + scanned.selectedBytes, rootBytes)
   if (totalBytes > config['links.maxTreeBytes']) return tooLarge('The chosen sessions are larger than links.maxTreeBytes. Choose fewer linked sessions.')
-  const charge = admission.reserve(chosen.reduce((sum, { scanned }) => sum + readCharge(scanned.selectedBytes), 0))
+  const charge = admission.reserve(chosen.reduce((sum, { scanned }) => sum + readCharge(scanned.selectedBytes), readCharge(rootBytes)))
   if (isErr(charge)) return charge
 
   // The others are shown for information, so they only use what is left.
@@ -274,19 +302,20 @@ const orderedEntries = (record) => Object.entries(record).sort(([a], [b]) => (a 
 
 /** The options of one preview, complete, so that equal ones compare equal. */
 export const optionsOf = ({ cwd = null, window = null, rules, reimport = false, children = [], cwds = {}, map = {} }, config) => ({
-  // The user's switch wins; without one the configuration decides (hooks-policy 5).
-  cwd, window, rules: rules ?? (config['policy.enforceProjectRules'] === false ? 'off' : 'on'), reimport, children: [...children].sort(), cwds, map,
+  // The configuration can switch the rules off for all, and then no option brings them back (hooks-policy 5).
+  cwd, window, rules: config['policy.enforceProjectRules'] === false ? 'off' : rules ?? 'on', reimport, children: [...children].sort(), cwds, map,
 })
 
 /**
  * The preview key (ui.md 6): everything that one confirmation is bound to.
+ * A file is bound by its change time too, which no program can put back.
  * @param {object} parts - `root`, `children` (the chosen ones), `skills`, `options`.
  * @returns {string} the token of the preview.
  */
 export function keyOf({ root, children, skills, options }) {
-  const file = ({ ref, size, mtimeMs, head, cwd }) => [ref.folderKey, ref.transcriptId, size, mtimeMs, head, cwd]
+  const file = ({ ref, size, mtimeMs, ctimeMs, head, cwd, policy }) => [ref.folderKey, ref.transcriptId, size, mtimeMs, ctimeMs, head, cwd, policy?.digest ?? null]
   const text = JSON.stringify([
-    1, file(root),
+    2, file(root),
     children.map((child) => [child.localId, child.name, ...file(child)]).sort(([a], [b]) => (a < b ? -1 : 1)),
     skills.map(({ name, source, relPath }) => [name, source, relPath].join('\n')).sort(),
     { ...options, cwds: orderedEntries(options.cwds), map: orderedEntries(options.map) },
@@ -294,8 +323,8 @@ export function keyOf({ root, children, skills, options }) {
   return createHash('sha256').update(text).digest('base64url').slice(0, TOKEN_CHARS)
 }
 
-const rootPart = ({ ref, index }, cwd) => ({ ref, size: index.size, mtimeMs: index.mtimeMs, head: index.headFingerprint, cwd })
-const childPart = ({ localId, name, scanned, head, cwd }) => ({ localId, name, ...rootPart(scanned, cwd), head })
+const rootPart = ({ ref, index }, cwd, policy) => ({ ref, size: index.size, mtimeMs: index.mtimeMs, ctimeMs: index.ctimeMs, head: index.headFingerprint, cwd, policy })
+const childPart = ({ localId, name, scanned, head, cwd, policy }) => ({ localId, name, ...rootPart(scanned, cwd, policy), head })
 
 const skillEntriesOf = (pack) => cleanSkillEntries(pack.skills.map(({ name, source, relPath }) => ({ name, source, relPath })))
 
@@ -317,6 +346,7 @@ function rowsOf(nodes, names, { chosen, others, problems }, figures) {
       candidates: node.status === 'ambiguous' ? node.claudeIds : [],
       folderKey: node.folderKey,
       cwd: child?.shownCwd ?? null,
+      refusedSettings: child?.policy?.refused ?? [],
       title: null, lastAt: isoTime(node.lastAtMs), counts: null, estimate: null, selectedBytes: child?.scanned.selectedBytes ?? null,
       ...figures.get(node.localId),
       isSelectable: child !== undefined && child.cwd !== null,
@@ -328,7 +358,7 @@ function rowsOf(nodes, names, { chosen, others, problems }, figures) {
 /**
  * Read a transcript and its linked sessions for one preview.
  *
- * @param {object} services - `store`, `seam`, `config`, `home`, `now`, and
+ * @param {object} services - `store`, `seam`, `config`, `home`, `now`, `gates`, and
  *   `loadPack` for tests.
  * @param {{ref: object, options: object, available: Set<string>|null}} request -
  *   `options` of `optionsOf`.
@@ -338,7 +368,7 @@ function rowsOf(nodes, names, { chosen, others, problems }, figures) {
  *   preview cannot be confirmed.
  */
 export async function previewTree(services, { ref, options, available }, admission) {
-  const { config, seam, home, now, loadPack = loadProjectPack } = services
+  const { config, seam, home, now, gates, loadPack = loadProjectPack } = services
   const { signal } = admission
   if (options.children.length > config['links.maxChildren']) return tooLarge('More linked sessions than links.maxChildren were chosen.')
   const scanned = await scanTranscript(services, ref, admission)
@@ -350,6 +380,9 @@ export async function previewTree(services, { ref, options, available }, admissi
   const read = await readTranscript(services, scanned.value, { window, signal })
   if (isErr(read)) return read
   const model = read.value
+  // The lines of the root name its links, so it is read alone. What is left of it is
+  // as small as the window, and its charge must not stand beside those of the scans.
+  charge.value()
 
   const mapped = await mapDirectory(services, recordedCwds(index), options.cwd ?? undefined)
   const cwd = isErr(mapped) ? null : mapped.value.cwdLocal
@@ -367,7 +400,7 @@ export async function previewTree(services, { ref, options, available }, admissi
   if (isErr(tree)) return tree
   const { chosen, admitted, totalBytes } = tree.value
 
-  const seedOptions = { nowMs: now(), config, toolInfo: { available }, rules: options.rules }
+  const seedOptions = { nowMs: now(), config, toolInfo: { available }, rules: options.rules, gates }
   const linked = Object.fromEntries(chosen.map((child) => [child.localId, linkedEntry(child)]))
   const { stats } = toSeed(model, { ...seedOptions, sessionId: sessionIdFor(ref.transcriptId), cwdLocal: cwd ?? '/', pack: pack.value ?? undefined, linked, skills })
   if (stats.noticeBytes > config['import.seedNoticeMaxBytes']) return tooLarge('The seed notice does not fit. Raise import.seedNoticeMaxBytes or choose fewer linked sessions.')
@@ -389,7 +422,7 @@ export async function previewTree(services, { ref, options, available }, admissi
   }
 
   return ok({
-    token: cwd === null ? null : keyOf({ root: rootPart(scanned.value, cwd), children: chosen.map(childPart), skills, options }),
+    token: cwd === null ? null : keyOf({ root: rootPart(scanned.value, cwd, policyOf(pack.value)), children: chosen.map(childPart), skills, options }),
     root: { ...figuresOf(model, stats, selectedBytes), cwd: showCwd(mapped) },
     children: rowsOf(nodes, names, tree.value, figures),
     totals: { transcripts: 1 + chosen.length, selectedBytes: totalBytes, maxTreeBytes: config['links.maxTreeBytes'], masked: maskedOf(model.diagnostics.warnings) + maskedInChildren },
@@ -414,7 +447,23 @@ async function recheckChild(services, child, signal) {
   const probed = await store.probeHeads([child.ref], { signal })
   if (isErr(probed)) return probed
   const mapped = await mapDirectory(services, child.recorded, child.userChoice)
-  return ok({ ...child, ...stat.value, head: probed.value[0].head, cwd: isErr(mapped) ? null : mapped.value.cwdLocal })
+  const cwd = isErr(mapped) ? null : mapped.value.cwdLocal
+  const policy = await childPolicy(services, cwd)
+  if (isErr(policy)) return policy
+  return ok({ ...child, ...stat.value, head: probed.value[0].head, cwd, policy: policy.value })
+}
+
+/**
+ * True when every file still has the size and the times it had.
+ * @param {{store: object}} services
+ * @param {{ref: object, size: number, mtimeMs: number, ctimeMs: number}[]} files - of `recheckTree`.
+ */
+export async function areUnchanged({ store }, files) {
+  for (const { ref, size, mtimeMs, ctimeMs } of files) {
+    const { ok: isThere, value } = await store.stat(ref)
+    if (!isThere || value.size !== size || value.mtimeMs !== mtimeMs || value.ctimeMs !== ctimeMs) return false
+  }
+  return true
 }
 
 /**
@@ -423,8 +472,9 @@ async function recheckChild(services, child, signal) {
  * @param {{ref: object, options: object, children: object[]}} request -
  *   `children` of `confirmed` of the preview.
  * @param {object} admission
- * @returns {Promise<object>} Result of `{ token, scanned, cwd }`; the token differs
- *   from that of the preview when anything changed.
+ * @returns {Promise<object>} Result of `{ token, scanned, cwd, files }`; the token
+ *   differs from that of the preview when anything changed, and `files` is for
+ *   `areUnchanged` after the lines were read.
  */
 export async function recheckTree(services, { ref, options, children }, admission) {
   const { config, seam, home, loadPack = loadProjectPack } = services
@@ -442,5 +492,6 @@ export async function recheckTree(services, { ref, options, children }, admissio
     checked.push(now.value)
   }
   if (admission.signal.aborted) return aborted()
-  return ok({ token: keyOf({ root: rootPart(scanned.value, cwd), children: checked, skills: skillEntriesOf(pack.value), options }), scanned: scanned.value, cwd })
+  const root = rootPart(scanned.value, cwd, policyOf(pack.value))
+  return ok({ token: keyOf({ root, children: checked, skills: skillEntriesOf(pack.value), options }), scanned: scanned.value, cwd, files: [root, ...checked] })
 }

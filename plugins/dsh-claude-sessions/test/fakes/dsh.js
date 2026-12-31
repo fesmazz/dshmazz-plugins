@@ -546,7 +546,10 @@ export function createAttachments() {
  * In-memory `approval` service. Outcomes are the DSH vocabulary
  * `allowed-once`, `rejected`, `cancelled`, `unavailable`. Policy `never`
  * rejects deterministically; policy `ask` consumes the scripted outcome queue
- * and falls through to fail-closed `unavailable` with no answerer.
+ * and falls through to fail-closed `unavailable` with no answerer. As in
+ * `dsh-user-approval/src/index.ts`, a request outside an open turn throws before
+ * anything is asked, and an aborted signal gives `cancelled`, also while the
+ * question is open. A queued function is called and awaited for its outcome.
  */
 export function createApproval({ policy = 'ask' } = {}) {
   let currentPolicy = policy
@@ -559,11 +562,30 @@ export function createApproval({ policy = 'ask' } = {}) {
     /** Queue outcomes consumed by the next `request` calls, in order. */
     enqueue(...outcomes) { queue.push(...outcomes) },
     async request(request) {
+      if (!isTurnOpen(request.agent.session)) throw new Error('approval.request() outside an open turn')
       requests.push(request)
+      const { signal } = request
+      if (signal?.aborted) return 'cancelled'
       if (currentPolicy === 'never') return 'rejected'
-      return queue.shift() ?? 'unavailable'
+      const next = queue.shift() ?? 'unavailable'
+      const answer = Promise.resolve(typeof next === 'function' ? next(request) : next)
+      if (signal === undefined) return answer
+      return new Promise((resolve, reject) => {
+        signal.addEventListener('abort', () => resolve('cancelled'), { once: true })
+        answer.then(resolve, reject)
+      })
     },
   }
+}
+
+/** True when the last turn event of the log starts a turn. */
+const isTurnOpen = ({ events }) => events.findLast(({ type }) => type === 'turn/start' || type === 'turn/end')?.type === 'turn/start'
+
+/** Open the next turn of a Session, as DSH has it while the agent runs a tool. */
+export function openTurn(session) {
+  const { events } = session
+  if (!isTurnOpen(session)) events.push({ type: 'turn/start', seq: events.length, time: events.at(-1)?.time ?? 0, data: { turn: events.filter(({ type }) => type === 'turn/start').length + 1 } })
+  return session
 }
 
 // ---------------------------------------------------------------------------
@@ -763,9 +785,11 @@ export function createFakeCtx(options = {}) {
     commands,
     logger: { warn() {}, info() {}, error() {} },
     get(name) { return ctx[name] },
-    on(event, handler) {
+    /** `prepend` puts a listener in front of those that are there, as Cordis does. */
+    on(event, handler, options) {
       const list = listeners.get(event) ?? []
-      list.push(handler)
+      if (options === true || options?.prepend === true) list.unshift(handler)
+      else list.push(handler)
       listeners.set(event, list)
       return () => { list.splice(list.indexOf(handler), 1) }
     },

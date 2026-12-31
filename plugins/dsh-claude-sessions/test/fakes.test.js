@@ -19,6 +19,7 @@ import {
   createSystemPrompt,
   createWorkspaceRegistry,
   interpolatePrompt,
+  openTurn,
 } from './fakes/dsh.js'
 
 // ---------------------------------------------------------------------------
@@ -271,13 +272,38 @@ test('attachments, seam and ledger dir are in-memory', async () => {
 test('approval service covers every DSH outcome and the never policy', async () => {
   const approval = createApproval()
   approval.enqueue('allowed-once', 'rejected', 'cancelled')
-  assert.equal(await approval.request({}), 'allowed-once')
-  assert.equal(await approval.request({}), 'rejected')
-  assert.equal(await approval.request({}), 'cancelled')
-  assert.equal(await approval.request({}), 'unavailable')
+  const agent = createAgent({ session: openTurn(createSession('s', {}, [])) })
+  for (const outcome of ['allowed-once', 'rejected', 'cancelled', 'unavailable']) assert.equal(await approval.request({ agent }), outcome)
   approval.setPolicy('never')
-  assert.equal(await approval.request({}), 'rejected')
+  assert.equal(await approval.request({ agent }), 'rejected')
   assert.equal(approval.requests.length, 5)
+})
+
+test('approval needs an open turn and gives cancelled for an aborted signal', async () => {
+  const approval = createApproval()
+  approval.enqueue('allowed-once', () => new Promise(() => {}))
+  const ended = [{ type: 'turn/start', seq: 0, time: 1, data: { turn: 1 } }, { type: 'turn/end', seq: 1, time: 1, data: { turn: 1 } }]
+  for (const events of [[], ended]) await assert.rejects(approval.request({ agent: createAgent({ session: createSession('s', {}, events) }) }), /outside an open turn/)
+  assert.equal(approval.requests.length, 0)
+  const agent = createAgent({ session: openTurn(createSession('s', {}, [])) })
+  assert.equal(await approval.request({ agent, signal: AbortSignal.abort() }), 'cancelled')
+  assert.equal(await approval.request({ agent }), 'allowed-once', 'an aborted request took no answer')
+  const own = new AbortController()
+  const open = approval.request({ agent, signal: own.signal })
+  own.abort()
+  assert.equal(await open, 'cancelled')
+})
+
+test('a prepended listener runs before those that were there', async () => {
+  const ctx = createFakeCtx()
+  const order = []
+  ctx.on('e', () => { order.push('first') })
+  const dispose = ctx.on('e', () => { order.push('front') }, { prepend: true })
+  ctx.on('e', () => { order.push('last') }, { prepend: false })
+  await ctx.serial('e')
+  dispose()
+  ctx.emit('e')
+  assert.deepEqual(order, ['front', 'first', 'last', 'first', 'last'])
 })
 
 test('systemPrompt runs the DSH interpolation rule and honours interpolate:false', () => {

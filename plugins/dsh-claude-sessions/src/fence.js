@@ -62,7 +62,8 @@ const KEPT = [
 const HIDDEN = `(?![${VISIBLE_SIGNS}])[\\p{Cf}\\p{Default_Ignorable_Code_Point}\\u{0}\\u{1B}]`
 const HIDDEN_RE = new RegExp(`(${KEPT})|${HIDDEN}`, 'gu')
 
-const stripHidden = (text) => text.replace(HIDDEN_RE, (_, kept) => kept ?? '')
+/** The text without the characters that a reader cannot see. */
+export const stripHidden = (text) => text.replace(HIDDEN_RE, (_, kept) => kept ?? '')
 
 const KIND_RE = /^[a-z-]{1,24}$/
 

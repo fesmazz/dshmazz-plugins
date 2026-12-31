@@ -62,7 +62,7 @@ export function createGate({ budgetBytes, unload }) {
       /** Take `bytes` of the budget. The value gives them back early. */
       reserve(bytes) {
         // What this work holds already will not come back while it waits.
-        if (own + bytes > budgetBytes) return err('too-large', 'The session needs more memory than import.budgetBytes allows. Use a smaller window or fewer linked sessions.')
+        if (own + bytes > budgetBytes) return err('too-large', 'The session needs more memory than import.budgetBytes allows. Choose fewer linked sessions or raise import.budgetBytes; a smaller `window` does not help.')
         if (used + bytes > budgetBytes) return err('busy', 'Other previews or imports use the memory budget now. Try again when they have ended.')
         used += bytes
         own += bytes
