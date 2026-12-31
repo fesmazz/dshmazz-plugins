@@ -17,6 +17,8 @@ import { uuidOf } from '../fixtures/make-links.js'
 import { makeModel } from '../fixtures/make-model.js'
 
 export const NOW = 1800000000000
+/** The clock of `openLedger`: later than every import of the fixtures, `NOW + n`. */
+export const CLOCK = NOW + 1000
 
 /** A temporary home with a store, a user Claude folder and a DSH data root. */
 export function makeHome(t) {
@@ -24,7 +26,7 @@ export function makeHome(t) {
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const at = { home, store: join(home, '.claude', 'projects'), userClaude: join(home, '.claude'), root: join(home, '.dsh') }
   mkdirSync(at.store, { recursive: true })
-  mkdirSync(at.root)
+  mkdirSync(at.root, { mode: 0o700 })
   at.dir = join(at.root, 'claude-sessions')
   at.file = join(at.dir, 'ledger.json')
   at.regions = [at.store, at.userClaude]
@@ -60,7 +62,7 @@ export function openLedger(at, { config = {}, backend, files = {}, ...rest } = {
     config: normalizeConfig(config, { home: at.home }).config,
     env: { DSH_HOME: at.root },
     files: { readLedger: withFs('readLedger'), writeLedgerAtomic: withFs('writeLedgerAtomic'), setAside: withFs('setAside'), ...files },
-    now: () => NOW,
+    now: () => CLOCK,
     ...rest,
   })
 }

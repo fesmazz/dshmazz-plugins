@@ -152,6 +152,31 @@ test('the time limit keeps the newest Sessions and says so', async (t) => {
   assert.deepEqual(asked, [1234])
 })
 
+test('the time limit keeps the entries of Sessions it did not reach', async (t) => {
+  const at = makeHome(t)
+  const limit = new AbortController()
+  const ledger = openLedger(at, { deadline: () => limit.signal })
+  const sessions = [imported(1), imported(2), imported(3)]
+  for (const entry of [...entriesOf(...sessions), entryFor(7), { ...entryFor(3), session: 'forged' }]) await ledger.recordContinuation(entry)
+  const persistence = await persistenceOf(sessions)
+  const { open } = persistence
+  persistence.open = (id, access) => (id === sessionIdFor(uuidOf(2)) ? (limit.abort(), new Promise(() => {})) : open(id, access))
+  const { value } = await ledger.rebuildLedger({ persistence })
+  assert.deepEqual([value.entries, value.truncated], [3, true])
+  assert.deepEqual(readFile(at).entries, entriesOf(...sessions), 'an entry without a Session stayed, or one of a Session was lost')
+})
+
+test('a limit before the first Session leaves no empty file', async (t) => {
+  const at = makeHome(t)
+  const limit = new AbortController()
+  const ledger = openLedger(at, { deadline: () => limit.signal })
+  await ledger.recordContinuation(entryFor(1))
+  const persistence = await persistenceOf([imported(1)])
+  persistence.open = () => { limit.abort(); return new Promise(() => {}) }
+  assert.equal((await ledger.rebuildLedger({ persistence })).value.truncated, true)
+  assert.deepEqual(readFile(at).entries, [entryFor(1)])
+})
+
 test('a list that fails or never answers leaves the file as it was', async (t) => {
   const at = makeHome(t)
   const limit = new AbortController()
