@@ -195,7 +195,7 @@ export function cleanLine(value, max) {
 /** Project files first, so that a name seen twice keeps the project one. */
 const AREAS = [{ area: 'project', prefix: ['.claude'], label: '' }, { area: 'user', prefix: [], label: '~/' }]
 
-/** The places of one listed folder in both areas, at most `max`. */
+/** The places of one listed folder in both areas, at most `max` of those that `accepts` takes. */
 async function listPlaces(gate, folder, { accepts, max, limitCode }, count) {
   const places = []
   for (const { area, prefix, label } of AREAS) {
@@ -204,9 +204,10 @@ async function listPlaces(gate, folder, { accepts, max, limitCode }, count) {
       count(listed.code)
       continue
     }
-    for (const name of listed.value.filter(accepts)) {
+    const labelBase = `${label}.claude/${folder}`
+    for (const name of listed.value.filter((listedName) => accepts(listedName, labelBase))) {
       if (places.length >= max) count(limitCode)
-      else places.push({ area, name, segments: [...prefix, folder, name], labelBase: `${label}.claude/${folder}` })
+      else places.push({ area, name, segments: [...prefix, folder, name], labelBase })
     }
   }
   return places
@@ -286,6 +287,8 @@ function skillName(value) {
 
 const isWord = (value, words) => typeof value === 'string' && words.includes(value.toLowerCase())
 
+const skillPath = (labelBase, folder) => `${labelBase}/${folder}/SKILL.md`
+
 /** Read one skill: its public definition and what a registration needs besides, or null. */
 async function readSkill(gate, { area, segments, labelBase, name: folder }, count) {
   const file = await readDefinition(gate, area, [...segments, 'SKILL.md'], SKILL_KEYS, count)
@@ -298,7 +301,7 @@ async function readSkill(gate, { area, segments, labelBase, name: folder }, coun
   }
   return {
     definition: {
-      name, description, source: area, relPath: `${labelBase}/${folder}/SKILL.md`, bytes: file.bytes,
+      name, description, source: area, relPath: skillPath(labelBase, folder), bytes: file.bytes,
       ignoredKeys: IGNORED_SKILL_KEYS.filter((key) => Object.hasOwn(file.data, key)),
     },
     place: { area, segments, labelBase, name: folder },
@@ -312,14 +315,18 @@ async function readSkill(gate, { area, segments, labelBase, name: folder }, coun
 }
 
 /**
- * The skills of both areas; the first of a name wins. `isWanted` leaves a
- * definition out before that, so that an unwanted file shadows nothing.
+ * The skills of both areas; the first of a name wins. With `wanted`, only the
+ * skills of these entries are taken; every other file is left out before the
+ * limit and before the names are compared, so that it hides none of them.
  */
-async function scanSkills(gate, count, isWanted = () => true) {
+async function scanSkills(gate, count, wanted = null) {
+  const keys = wanted && new Set(wanted.map(entryKey))
+  const files = wanted && new Set(wanted.map(({ relPath }) => relPath))
+  const accepts = (name, labelBase) => isValidName(name) && (files === null || files.has(skillPath(labelBase, name)))
   const skills = new Map()
-  for (const place of await listPlaces(gate, 'skills', { accepts: isValidName, max: MAX_SKILLS, limitCode: 'skills-limit' }, count)) {
+  for (const place of await listPlaces(gate, 'skills', { accepts, max: MAX_SKILLS, limitCode: 'skills-limit' }, count)) {
     const skill = await readSkill(gate, place, count)
-    if (skill === null || !isWanted(skill.definition)) continue
+    if (skill === null || (keys !== null && !keys.has(entryKey(skill.definition)))) continue
     if (skills.has(skill.definition.name)) count('skill-shadowed')
     else skills.set(skill.definition.name, skill)
   }
@@ -399,13 +406,13 @@ export function createSkillExposure({ config, openProject }) {
    *   | {ok: false, code: string, message: string}>}
    */
   async function exposeSkills(agent, entries, cwdLocal) {
-    const wanted = new Set((Array.isArray(entries) ? entries.slice(0, MAX_SKILLS) : []).filter(isSkillEntry).map(entryKey))
-    if (config['skills.expose'] !== 'imported' || wanted.size === 0) return ok({ exposed: [], warnings: [] })
+    const wanted = (Array.isArray(entries) ? entries : []).filter(isSkillEntry).slice(0, MAX_SKILLS)
+    if (config['skills.expose'] !== 'imported' || wanted.length === 0) return ok({ exposed: [], warnings: [] })
     const project = await openProject(cwdLocal)
     if (isErr(project)) return project
     const counts = new Map()
     const count = (code, by = 1) => counts.set(code, (counts.get(code) ?? 0) + by)
-    const skills = await scanSkills(project.value.gate, () => {}, (definition) => wanted.has(entryKey(definition)))
+    const skills = await scanSkills(project.value.gate, () => {}, wanted)
     const registry = await openRegistry(agent, cwdLocal)
     if (registry === null) return err('skills-unavailable', 'This DSH version offers no skill registration for one agent.')
     const exposed = []

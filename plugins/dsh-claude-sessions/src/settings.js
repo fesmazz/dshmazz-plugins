@@ -229,10 +229,9 @@ function cached(call, text, compute) {
 
 /** Units for one character of shell text that is read here. */
 const LEX_UNITS = 6
-/** Characters without a meaning of their own, taken in one step. */
-const PLAIN_RE = /[^\s'"\\`$;&|<>()#]+/y
-const PLAIN_IN_DOUBLE_RE = /[^"\\`$]+/y
-const REDIRECT_RE = /(?:<<<|<<-?|<>|>>|[<>])[&|]?/y
+/** Characters without a meaning of their own, taken in one step. A blank is a space or a tab, as in the shell, not `\s`. */
+const PLAIN_RE = /[^ \t\n'"\\`$;&|<>()[#]+/y
+const REDIRECT_RE = /[<>]&-|(?:<<<|<>|>>|[<>])[&|]?/y
 /** A file descriptor written directly before a redirection. */
 const DESCRIPTOR_RE = /^(?:\d+|\{\w+\})$/
 
@@ -242,207 +241,211 @@ function takeAt(pattern, text, at) {
   return pattern.exec(text)?.[0] ?? ''
 }
 
-/** Index after the closing quote of the string that starts at `from`; the end of the text without one. */
-function endOfSingle(text, from, escapes) {
-  for (let i = from; i < text.length; i++) {
-    if (escapes && text[i] === '\\') i++
-    else if (text[i] === "'") return i + 1
-  }
-  return text.length + 1
-}
-
-/** Index of the line after a here-document that starts at `from`, or `from` when it never ends. */
-function endOfHeredoc(text, from, { delimiter, stripTabs }) {
-  for (let start = from; start < text.length;) {
-    const newline = text.indexOf('\n', start)
-    const end = newline === -1 ? text.length : newline
-    const line = text.slice(start, end)
-    if ((stripTabs ? line.replace(/^\t+/, '') : line) === delimiter) return Math.min(end + 1, text.length)
-    start = end + 1
-  }
-  return from
-}
-
 /**
- * Collects the simple commands of a shell text. A frame is one level of
- * `$(...)`, `(...)` or backticks; the word around a nested command goes on
- * after it, as in the shell.
+ * Splits shell text in simple commands, on purpose no more: at any construct
+ * beyond them `isSimple` becomes false, and `mentions` decides as well.
  */
 class CommandReader {
   commands = []
-  heredocs = []
-  stack = []
-  frame = CommandReader.newFrame(null)
+  isSimple = true
+  words = []
+  word = null
+  isQuoted = false
+  skipNext = false
 
-  static newFrame(end) {
-    return { end, words: [], word: null, inDouble: false, skipNext: false, heredoc: null }
-  }
+  constructor(text) { this.text = text }
 
-  append(text) {
-    this.frame.word = (this.frame.word ?? '') + text
+  append(text, isQuoted = false) {
+    this.word = (this.word ?? '') + text
+    this.isQuoted ||= isQuoted
   }
 
   endWord() {
-    const { frame } = this
-    if (frame.word === null) return
-    if (frame.heredoc !== null) this.heredocs.push({ delimiter: frame.word, ...frame.heredoc })
-    else if (!frame.skipNext) frame.words.push(frame.word)
-    Object.assign(frame, { word: null, skipNext: false, heredoc: null })
+    if (this.word === null) return
+    if (!this.skipNext) this.words.push(this.word)
+    Object.assign(this, { word: null, isQuoted: false, skipNext: false })
   }
 
   endCommand() {
     this.endWord()
-    if (this.frame.words.length > 0) this.commands.push(this.frame.words)
-    Object.assign(this.frame, { words: [], skipNext: false, heredoc: null })
+    if (this.words.length > 0) this.commands.push(this.words)
+    Object.assign(this, { words: [], skipNext: false })
   }
 
-  enter(end) {
-    this.stack.push(this.frame)
-    this.frame = CommandReader.newFrame(end)
-  }
-
-  /** Close the nearest level that ends with `end`; without one it only ends the command. */
-  leave(end) {
-    if (end === '`') while (this.frame.end !== end && this.stack.length > 0) this.pop()
-    if (this.frame.end === end) this.pop()
-    else this.endCommand()
-  }
-
-  pop() {
-    this.endCommand()
-    this.frame = this.stack.pop()
-  }
-
-  finish() {
-    while (this.stack.length > 0) this.pop()
-    this.endCommand()
-    return this.commands
-  }
-}
-
-/** One step inside double quotes; returns the next index. */
-function readDouble(reader, text, i) {
-  const character = text[i]
-  if (character === '"') {
-    reader.frame.inDouble = false
-    return i + 1
-  }
-  if (character === '\\' && i + 1 < text.length) {
-    reader.append('"\\$`'.includes(text[i + 1]) ? text[i + 1] : text.slice(i, i + 2))
-    return i + 2
-  }
-  if (character === '$' && text[i + 1] === '(') return readNested(reader, i, ')', 2)
-  if (character === '`') return readBacktick(reader, i)
-  const plain = takeAt(PLAIN_IN_DOUBLE_RE, text, i) || character
-  reader.append(plain)
-  return i + plain.length
-}
-
-/** Enter a nested command that is part of the current word. */
-function readNested(reader, i, end, length) {
-  reader.append('$()')
-  reader.enter(end)
-  return i + length
-}
-
-function readBacktick(reader, i) {
-  const isOpen = [reader.frame, ...reader.stack.slice(-1)].some((frame) => frame.end === '`')
-  if (!isOpen) return readNested(reader, i, '`', 1)
-  reader.leave('`')
-  return i + 1
-}
-
-/** One redirection operator: neither it nor the word after it belongs to the command. */
-function readRedirect(reader, text, i) {
-  const { frame } = reader
-  if ('<>'.includes(text[i]) && text[i + 1] === '(') return readNested(reader, i, ')', 2)
-  if (frame.word !== null && DESCRIPTOR_RE.test(frame.word)) frame.word = null
-  reader.endWord()
-  const operator = takeAt(REDIRECT_RE, text, i)
-  if (operator === '<<' || operator === '<<-') frame.heredoc = { stripTabs: operator === '<<-' }
-  else frame.skipNext = true
-  return i + operator.length
-}
-
-/** One step outside double quotes; returns the next index. */
-function readPlain(reader, text, i, meter) {
-  const character = text[i]
-  const next = text[i + 1]
-  switch (character) {
-    case '\n':
-      reader.endCommand()
-      i++
-      for (const heredoc of reader.heredocs.splice(0)) {
-        const end = endOfHeredoc(text, i, heredoc)
-        spend(meter, end === i ? text.length - i : 0)
-        i = end
-      }
-      return i
-    case '\\':
-      reader.append(next ?? '')
-      return i + 2
-    case "'": {
-      const end = endOfSingle(text, i + 1, false)
-      reader.append(text.slice(i + 1, end - 1))
-      return end
+  /** Read the quoted text that starts at `from`; returns the index after its closing quote. */
+  quoted(from, quote, hasEscapes) {
+    const { text } = this
+    let end = from
+    while (end < text.length && text[end] !== quote) {
+      if (quote === '"' && isExpansion(text, end)) this.isSimple = false
+      if (hasEscapes && text[end] === '\\') this.checkJoin(end++)
+      end++
     }
-    case '"':
-      reader.append('')
-      reader.frame.inDouble = true
-      return i + 1
-    case '$':
-      if (next === '(') return readNested(reader, i, ')', 2)
-      if (next === "'") {
-        const end = endOfSingle(text, i + 2, true)
-        reader.append(text.slice(i + 2, end - 1))
-        return end
+    if (end >= text.length) this.isSimple = false
+    const content = text.slice(from, end)
+    this.append(quote === '"' ? content.replace(/\\(?:\n|(["\\$`]))/g, '$1') : content, true)
+    return end + 1
+  }
+
+  /** A joined line may split an operator, which is not followed; after a blank it cannot. */
+  checkJoin(at) {
+    if (this.text[at + 1] === '\n' && at > 0 && !' \t'.includes(this.text[at - 1])) this.isSimple = false
+  }
+
+  /** One redirection operator: neither it nor the word after it belongs to the command. */
+  redirect(at) {
+    if (this.word !== null && !this.isQuoted && DESCRIPTOR_RE.test(this.word)) this.word = null
+    this.endWord()
+    const operator = takeAt(REDIRECT_RE, this.text, at)
+    if (operator === '<' && this.text[at + 1] === '<') this.isSimple = false // a here-document
+    this.skipNext = !operator.endsWith('-') // `>&-` has no target
+    return at + operator.length
+  }
+
+  /** `$` and what belongs to it; the name of a variable is plain text. */
+  dollar(at) {
+    const next = this.text[at + 1]
+    if (next === "'") return this.quoted(at + 2, next, true)
+    if (next === '"') return at + 1
+    if (isExpansion(this.text, at)) this.isSimple = false
+    // `$$` is one parameter, so its second `$` does not start `$'...'`.
+    const token = next === '$' ? '$$' : '$'
+    this.append(token)
+    return at + token.length
+  }
+
+  /** One step; returns the next index. */
+  step(at) {
+    const { text } = this
+    const character = text[at]
+    const next = text[at + 1]
+    switch (character) {
+      case ' ': case '\t':
+        this.endWord()
+        return at + 1
+      case '`': case '(': case ')': case '\n': case ';': case '|':
+        if ('`()'.includes(character)) this.isSimple = false
+        this.endCommand()
+        return at + 1
+      case '&':
+        if (next === '>') this.endWord()
+        else this.endCommand()
+        return at + 1
+      case '\\':
+        this.checkJoin(at)
+        if (next !== '\n') this.append(next ?? '', true)
+        return at + 2
+      case "'": case '"': return this.quoted(at + 1, character, character === '"')
+      case '$': return this.dollar(at)
+      case '<': case '>': return this.redirect(at)
+      case '#': {
+        if (this.word !== null) break
+        const newline = text.indexOf('\n', at)
+        return newline === -1 ? text.length : newline
       }
-      if (next !== '"') reader.append('$')
-      return i + 1
-    case '`': return readBacktick(reader, i)
-    case '(':
-      reader.endCommand()
-      reader.enter(')')
-      return i + 1
-    case ')':
-      reader.leave(')')
-      return i + 1
-    case '&':
-      if (next === '>') reader.endWord()
-      else reader.endCommand()
-      return i + 1
-    case ';': case '|':
-      reader.endCommand()
-      return i + 1
-    case '<': case '>': return readRedirect(reader, text, i)
-    case '#': {
-      if (reader.frame.word !== null) break
-      const newline = text.indexOf('\n', i)
-      return newline === -1 ? text.length : newline
+      case '[':
+        // `name[a b]=c` is one word.
+        if (this.word !== null) this.isSimple = false
+        break
+      default:
     }
-    default:
+    const plain = takeAt(PLAIN_RE, text, at) || character
+    this.append(plain)
+    return at + plain.length
   }
-  const plain = takeAt(PLAIN_RE, text, i)
-  if (plain === '' && character !== '#') {
-    reader.endWord()
-    return i + 1
+}
+
+/** True for the start of an expansion that can hold a command or its own syntax. */
+const isExpansion = (text, at) => text[at] === '`' || (text[at] === '$' && /[({[]/.test(text[at + 1]))
+
+function readCommands(text, meter) {
+  const reader = new CommandReader(text)
+  for (let at = 0; at < text.length;) {
+    const next = reader.step(at)
+    if (!spend(meter, (next - at) * LEX_UNITS)) break
+    at = next
   }
-  reader.append(plain || character)
-  return i + (plain.length || 1)
+  reader.endCommand()
+  return reader
+}
+
+/** Backslashes with the code they escape, the `$` of `$'...'`, quotes, and runs of white space. */
+const NOISE_RE = /\\+(\r?\n|[0-7]{1,3}|x[\dA-Fa-f]{1,2}|u[\dA-Fa-f]{1,4}|U[\dA-Fa-f]{1,8}|c[^\\]|[^])?|\$(?=\\*['"])|['"]+|\s+/g
+const WORD_CHARACTER_RE = /[\p{L}\p{N}\p{M}_]/u
+/** A redirection with a target, which can be long; not a here-document. */
+const REDIRECT_SIGN_RE = />|<<<|(?<!<)<(?!<)/
+/** Longest distance between two words of a rule, unless a redirection starts within it. */
+const MAX_WORD_GAP = 256
+
+/**
+ * A text without quotes and backslashes. `edges[i]` is 1 where an escape stood:
+ * it can mean a separator (`$'a\nb'`), so a word may start or end there.
+ * Decomposed, because composing could merge a sign of the shell with a mark.
+ */
+function bareText(raw) {
+  const source = raw.normalize('NFD')
+  const edges = new Uint8Array(source.length + 1)
+  let text = ''
+  let from = 0
+  NOISE_RE.lastIndex = 0
+  for (let found = NOISE_RE.exec(source); found !== null; found = NOISE_RE.exec(source)) {
+    const [token, escaped = ''] = found
+    text += source.slice(from, found.index)
+    from = found.index + token.length
+    if (token[0] !== '\\') {
+      if (token.trim() === '') text += ' '
+      continue
+    }
+    edges[text.length] = 1
+    // The `$` of `$'...'` can be escaped as well.
+    if (escaped !== '$' || !/['"\\]/.test(source[from])) text += escaped.replace(/\r?\n|['"]/g, '')
+    edges[text.length] = 1
+  }
+  return { text: text + source.slice(from), edges }
+}
+
+/** The ends of the places where `word` stands alone in a bare text. */
+function* wordEnds({ text, edges }, word, isOpen, meter) {
+  const startsInWord = WORD_CHARACTER_RE.test(word[0])
+  const endsInWord = !isOpen && WORD_CHARACTER_RE.test(word[word.length - 1])
+  for (let from = 0; from < text.length;) {
+    const at = text.indexOf(word, from)
+    const searched = (at === -1 ? text.length : at + 1) - from
+    spend(meter, TEXT_UNITS / 2 + (searched / 4) * Math.ceil(word.length / 8))
+    if (at === -1 || meter.left < 0) return
+    const end = at + word.length
+    const isStart = !startsInWord || at === 0 || edges[at] === 1 || !WORD_CHARACTER_RE.test(text[at - 1])
+    const isEnd = !endsInWord || end === text.length || edges[end] === 1 || !WORD_CHARACTER_RE.test(text[end])
+    if (isStart && isEnd) yield end
+    from = at + 1
+  }
 }
 
 /**
- * The simple commands of a shell text as lists of words: quotes and escapes
- * resolved, redirections, comments and here-documents left out. It expands
- * nothing and accepts any text.
+ * True when the leading words of a pattern stand in a bare text in their order
+ * and close together, or when it has none. No syntax is read, so this can only
+ * match too often, except for a word that the shell itself puts together.
  */
-function readCommands(text, meter) {
-  if (!spend(meter, text.length * LEX_UNITS)) return []
-  const reader = new CommandReader()
-  for (let i = 0; i < text.length && meter.left >= 0;) {
-    i = reader.frame.inDouble ? readDouble(reader, text, i) : readPlain(reader, text, i, meter)
+function mentions(bare, pattern, meter) {
+  const [literal] = pattern.split('*')
+  const words = bareText(literal).text.split(' ').filter((word) => word !== '')
+  const isOpen = literal !== pattern && !literal.endsWith(' ')
+  let ends = [0]
+  let unlimitedFrom = 0
+  for (const [index, word] of words.entries()) {
+    const found = []
+    let before = 0
+    for (const end of wordEnds(bare, word, isOpen && index === words.length - 1, meter)) {
+      const start = end - word.length
+      while (ends[before] <= start) before++
+      if (before > 0 && (unlimitedFrom <= start || start - ends[before - 1] <= MAX_WORD_GAP)) found.push(end)
+    }
+    if (meter.left < 0) return true
+    if (found.length === 0) return false
+    ends = found
+    unlimitedFrom = ends.find((end) => REDIRECT_SIGN_RE.test(bare.text.slice(end, end + MAX_WORD_GAP))) ?? Infinity
   }
-  return reader.finish()
+  return true
 }
 
 // ---------------------------------------------------------------------------
@@ -456,97 +459,90 @@ const LEADING_WORDS = new Set([
   'sudo', 'env', 'time', 'timeout', 'nohup', 'nice', 'stdbuf', 'setsid', 'xargs', 'command', 'builtin', 'exec',
   'if', 'then', 'elif', 'else', 'while', 'until', 'do', '!', '{', '}',
 ])
-const ASSIGNMENT_RE = /^[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=/
-const SHELLS = new Set(['sh', 'bash', 'dash', 'zsh', 'ksh'])
+/** Commands and keywords whose words are not a simple command. */
+const OPAQUE_WORDS = new Set(['eval', 'trap', 'coproc', 'function', 'for', 'select', 'case', '[['])
+const ASSIGNMENT_RE = /^[A-Za-z_]\w*\+?=/
+const SHELL_RE = /(?:^|\/)(?:sh|bash|dash|zsh|ksh)$/
 /** An option group of a shell that holds `c`: a later argument is a script. */
 const SCRIPT_OPTION_RE = /^-[A-Za-z]*c[A-Za-z]*$/
-/** More leading words, or scripts inside scripts, are not followed; the command then matches every rule. */
-const MAX_LEADING_WORDS = 256
-const MAX_SCRIPT_DEPTH = 16
+/** With more leading words, or more words after the option of a wrapper, a command is not followed. */
+const MAX_WRAPPED_WORDS = 256
 /** Units for the bookkeeping of one command or one text. */
 const TEXT_UNITS = 32
 /** Above this size an inner `*` is not searched; its fixed start decides. */
 const MAX_GLOB_CHARS = 16 * 1024
 
 const collapse = (text) => text.trim().replace(/\s+/g, ' ')
-/** One form for a name that can be written composed or decomposed. */
 const normalizeText = (text) => text.normalize('NFC')
+
+/** True when a command hands a script to a program: `-c`, also inside an option group of a shell. */
+const hasScript = (command) => command.includes('-c') || (command.some((word) => SHELL_RE.test(word)) && command.some((word) => SCRIPT_OPTION_RE.test(word)))
 
 /**
  * Add a command, and what is left of it after each word that may stand before
- * the real command; false when there are too many. Once a wrapper has options,
- * every later word may be the command, because an option value looks the same.
+ * the real one; false when it is not followed to its end. After the option of a
+ * wrapper every later word may be the command: an option value looks the same.
  */
-function addCommand(command, split, depth) {
-  const words = command.map(collapse)
+function addCommand(command, texts, meter) {
+  // Composed only here: before the text is split it could change a sign of the shell.
+  const words = command.map((word) => normalizeText(collapse(word)))
   const text = words.join(' ')
   let offset = 0
   let wrapped = false
   let inOptions = false
   let isDuration = false
-  for (let at = 0; at <= MAX_LEADING_WORDS; at++) {
-    if (at >= words.length) return true
-    if (!spend(split.meter, TEXT_UNITS + text.length - offset)) return false
+  for (let at = 0; at < words.length; at++) {
+    if (at > MAX_WRAPPED_WORDS || (inOptions && words.length > MAX_WRAPPED_WORDS)) return false
+    if (!spend(meter, TEXT_UNITS + text.length - offset)) return false
     const word = words[at]
-    split.texts.add(text.slice(offset))
-    if (depth !== null && !addScripts(command, at, split, depth)) return false
+    texts.add(text.slice(offset))
+    if (OPAQUE_WORDS.has(word)) return false
     offset += word.length + 1
-    if (LEADING_WORDS.has(word) || ASSIGNMENT_RE.test(word)) {
+    // `env` takes any name.
+    if (LEADING_WORDS.has(word) || ASSIGNMENT_RE.test(command[at]) || (wrapped && word.includes('='))) {
       wrapped = true
       isDuration = word === 'timeout'
       continue
     }
+    // An expansion can be empty: `$X rm` runs `rm`.
+    if (word.includes('$')) return false
     inOptions ||= wrapped && word.startsWith('-')
     if (!inOptions && !isDuration) return true
     isDuration = false
-  }
-  return false
-}
-
-/** Add the commands of the script that the command at `at` hands to a shell. */
-function addScripts(command, at, split, depth) {
-  if (command[at] === 'eval') return addScript(command.slice(at + 1).join(' '), split, depth + 1)
-  if (!SHELLS.has(command[at])) return true
-  if (!spend(split.meter, (command.length - at) * TEXT_UNITS)) return false
-  let isScript = false
-  for (const word of command.slice(at + 1)) {
-    if (SCRIPT_OPTION_RE.test(word)) isScript = true
-    else if (isScript && !addScript(word, split, depth + 1)) return false
   }
   return true
 }
 
 /**
- * Add the commands of a script. Each line is also read alone, so that a quote
- * that stays open where this reader and the shell differ hides no later line.
- */
-function addScript(script, split, depth) {
-  if (depth > MAX_SCRIPT_DEPTH) return false
-  const lines = script.includes('\n') ? script.split('\n') : []
-  return [script, ...lines].every((text) => readCommands(text, split.meter).every((command) => addCommand(command, split, depth)))
-}
-
-/**
- * The texts of a command that a rule is compared with: its simple commands as
- * the shell reads them, and as a second net the whole command and its segments
- * cut at every separator, also inside quotes, as written and without quotes.
+ * What a rule is compared with: the commands as the shell reads them, and as a
+ * second net the raw segments or, when a command is not simple, the `bare` text
+ * for `mentions`. Null when the budget is spent.
  */
 function splitCommand(command, meter) {
-  const incomplete = { texts: new Set(), sorted: [], complete: false, size: 0 }
-  if (!spend(meter, command.length)) return incomplete
-  const joined = normalizeText(command).replace(/\\\r?\n/g, '')
-  const split = { texts: new Set(), meter }
-  if (!addScript(joined, split, 0)) return incomplete
+  const texts = new Set()
+  const reader = readCommands(command, meter)
+  let { isSimple } = reader
+  for (const words of reader.commands) {
+    if (meter.left < 0) break
+    if (!addCommand(words, texts, meter) || hasScript(words)) isSimple = false
+  }
+  if (isSimple) addSegments(command, texts, meter)
+  else spend(meter, command.length * LEX_UNITS)
+  if (meter.left < 0) return null
+  const sorted = [...texts].sort()
+  return { texts, sorted, size: sorted.reduce((sum, text) => sum + text.length, 0), bare: isSimple ? null : bareText(command) }
+}
+
+/** Add the whole command and its parts cut at every separator, also inside quotes, as written and without quotes. */
+function addSegments(command, texts, meter) {
+  const joined = command.replace(/\\\r?\n/g, '')
   for (const view of new Set([joined, joined.replace(/['"\\]/g, '')])) {
-    if (!spend(meter, view.length * LEX_UNITS)) return incomplete
+    if (!spend(meter, view.length * LEX_UNITS)) return
     for (const segment of [view, ...view.split(SEPARATOR_RE)]) {
       const text = collapse(segment)
-      if (text !== '' && !addCommand(text.split(' '), split, null)) return incomplete
+      if (text !== '' && meter.left >= 0) addCommand(text.split(' '), texts, meter)
     }
   }
-  if (meter.left < 0) return incomplete
-  const sorted = [...split.texts].sort()
-  return { texts: split.texts, sorted, complete: true, size: sorted.reduce((sum, text) => sum + text.length, 0) }
 }
 
 /** True when one of the sorted texts starts with `prefix`: a binary search. */
@@ -579,9 +575,11 @@ function matchesPieces(text, pieces, meter) {
 function matchesCommand(specifier, call, ctx, meter) {
   const { command } = call.arguments
   if (typeof command !== 'string') return true
-  const { texts, sorted, complete, size } = cached(call, command, (text) => splitCommand(text, meter))
-  if (!complete || !spend(meter, TEXT_UNITS + specifier.length)) return true
+  const split = cached(call, command, (text) => splitCommand(text, meter))
+  if (split === null || !spend(meter, TEXT_UNITS + specifier.length)) return true
+  const { texts, sorted, size, bare } = split
   const pattern = normalizeText(collapse(specifier)).replace(/ ?:\*$/, ' *')
+  if (bare !== null && mentions(bare, pattern, meter)) return true
   if (!pattern.includes('*')) return texts.has(pattern)
   const pieces = pattern.split('*')
   if (pieces.length === 2 && pieces[1] === '') {
@@ -590,8 +588,8 @@ function matchesCommand(specifier, call, ctx, meter) {
   }
   if (size > MAX_GLOB_CHARS) return someStartsWith(sorted, pieces[0].trimEnd())
   // A final ` *` also stands for no argument at all.
-  const bare = pattern.endsWith(' *') ? pattern.slice(0, -2).split('*') : null
-  return sorted.some((text) => matchesPieces(text, pieces, meter) || (bare !== null && matchesPieces(text, bare, meter)))
+  const unstarred = pattern.endsWith(' *') ? pattern.slice(0, -2).split('*') : null
+  return sorted.some((text) => matchesPieces(text, pieces, meter) || (unstarred !== null && matchesPieces(text, unstarred, meter)))
 }
 
 // ---------------------------------------------------------------------------
