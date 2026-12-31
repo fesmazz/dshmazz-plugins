@@ -23,6 +23,7 @@ const child = (n, extra = {}) => ({
   name: `child-${n}`, uuid: uuidOf(n), folderKey: '-work-demo', bytes: 100 + n, head: 'ab'.repeat(16), cwd: `/work/child ${n}`, role: 'child', ...extra,
 })
 const listOf = (...numbers) => Object.fromEntries(numbers.map((n) => [localOf(n), child(n)]))
+const lineOf = (record) => `Header.\n${record}`
 const noticeOf = (...records) => ['Header.', ...records, 'More text.'].join('\n')
 
 /** The marker line of a raw object that `markerOf` would never build. */
@@ -41,7 +42,7 @@ test('the marker holds counts and switches only', () => {
 test('the marker round trips for a root and a child, with rules on and off', () => {
   for (const options of [{}, { rules: 'off' }, { role: 'child', root: uuidOf(9) }, { role: 'child', root: uuidOf(9), rules: 'off' }]) {
     const written = marker(options)
-    assert.deepEqual(readMarker(markerLine(written)), written)
+    assert.deepEqual(readMarker(lineOf(markerLine(written))), written)
     assert.deepEqual(readMarker(noticeOf(markerLine(written))), written)
   }
 })
@@ -52,12 +53,12 @@ test('only an explicit off switches the rules off', () => {
 
 test('a missing rules reads as on and a missing role as root', () => {
   const { rules, role, root, ...rest } = marker()
-  assert.deepEqual(readMarker(markerLine(rest)), { ...rest, rules: 'on', role: 'root', root: null })
+  assert.deepEqual(readMarker(lineOf(markerLine(rest))), { ...rest, rules: 'on', role: 'root', root: null })
 })
 
 test('a child needs a valid root and a root has none', () => {
   for (const changes of [{ role: 'child' }, { role: 'child', root: 'x' }, { role: 'child', root: 7 }, { root: uuidOf(9) }, { role: 'parent' }, { role: null }]) {
-    assert.equal(readMarker(rawMarker(changes)), undefined, JSON.stringify(changes))
+    assert.equal(readMarker(lineOf(rawMarker(changes))), undefined, JSON.stringify(changes))
   }
 })
 
@@ -67,33 +68,41 @@ test('each invalid field makes the marker invalid', () => {
     mode: ['', 'all', null], entries: [-1, 0.5, '3', null], dropped: [-1, null], bytes: [-1, 1e300, null], stable: ['true', 1, null], rules: ['maybe', true, null],
   }
   for (const [field, values] of Object.entries(invalid)) {
-    for (const value of values) assert.equal(readMarker(rawMarker({ [field]: value })), undefined, `${field}: ${value}`)
+    for (const value of values) assert.equal(readMarker(lineOf(rawMarker({ [field]: value }))), undefined, `${field}: ${value}`)
   }
-  assert.equal(readMarker(markerLine(marker()).replace('"dropped":0', '"dropped":-0')), undefined)
+  assert.equal(readMarker(lineOf(markerLine(marker()).replace('"dropped":0', '"dropped":-0'))), undefined)
   for (const field of Object.keys(marker()).filter((name) => !['rules', 'role', 'root'].includes(name))) {
     const { [field]: removed, ...rest } = marker()
-    assert.equal(readMarker(markerLine(rest)), undefined, `missing ${field}`)
+    assert.equal(readMarker(lineOf(markerLine(rest))), undefined, `missing ${field}`)
   }
 })
 
 test('the schema is closed: a cwd, a path or any other field makes the marker invalid', () => {
-  for (const changes of [{ cwd: '/work' }, { path: '/etc' }, { constructor: 1 }]) assert.equal(readMarker(rawMarker(changes)), undefined)
-  assert.equal(readMarker(markerLine(marker()).replace('{', '{"__proto__":{"rules":"off"},')), undefined)
+  for (const changes of [{ cwd: '/work' }, { path: '/etc' }, { constructor: 1 }]) assert.equal(readMarker(lineOf(rawMarker(changes))), undefined)
+  assert.equal(readMarker(lineOf(markerLine(marker()).replace('{', '{"__proto__":{"rules":"off"},'))), undefined)
 })
 
 test('only the first marker line counts, also when it is invalid', () => {
   const other = markerLine({ ...marker(), rules: 'off' })
-  assert.equal(readMarker(`${markerLine(marker())}\n${other}`).rules, 'on')
-  assert.equal(readMarker(`claude-sessions-marker: {\n${other}`), undefined)
+  assert.equal(readMarker(lineOf(`${markerLine(marker())}\n${other}`)).rules, 'on')
+  assert.equal(readMarker(lineOf(`claude-sessions-marker: {\n${other}`)), undefined)
+})
+
+test('the marker counts only on the line after the header', () => {
+  const line = markerLine(marker())
+  assert.deepEqual(readMarker(`Header.\n${line}`), marker())
+  for (const text of [line, `Header.\n\n${line}`, `Header.\nMore.\n${line}`, `Header.\nMore.\n${line}\n${skillsLine([SKILL])}`]) {
+    assert.deepEqual([readMarker(text), hasMarkerLine(text), readSkillEntries(text)], [undefined, false, []], text.slice(0, 20))
+  }
 })
 
 test('damaged text is not a marker, and a damaged line is told from no line', () => {
-  const none = ['', 'claude-sessions-marker', ` ${markerLine(marker())}`, `> ${markerLine(marker())}`, null, undefined, 7, {}]
+  const none = ['', ...['claude-sessions-marker', ` ${markerLine(marker())}`, `> ${markerLine(marker())}`].map(lineOf), null, undefined, 7, {}]
   for (const text of none) {
     assert.equal(readMarker(text), undefined)
     assert.equal(hasMarkerLine(text), false)
   }
-  const damaged = ['claude-sessions-marker: ', 'claude-sessions-marker: []', 'claude-sessions-marker: null', 'claude-sessions-marker: "x"', `claude-sessions-marker: ${'['.repeat(200000)}`, `claude-sessions-marker: ${' '.repeat(2 ** 20)}{}`]
+  const damaged = ['claude-sessions-marker: ', 'claude-sessions-marker: []', 'claude-sessions-marker: null', 'claude-sessions-marker: "x"', `claude-sessions-marker: ${'['.repeat(200000)}`, `claude-sessions-marker: ${' '.repeat(2 ** 20)}{}`].map(lineOf)
   for (const text of damaged) {
     assert.equal(readMarker(text), undefined)
     assert.equal(hasMarkerLine(text), true)
@@ -153,6 +162,14 @@ test('the records are read only as one block right after the marker', () => {
   assert.deepEqual(readLinked(noticeOf(linked)), {})
   assert.deepEqual(readSkillEntries(noticeOf(mark, linked, skills)), [])
   assert.deepEqual(readSkillEntries(noticeOf(skills)), [])
+})
+
+test('a directory with markup characters round trips and leaves no tag in the notice', () => {
+  const linked = { [localOf(1)]: child(1, { cwd: '/work/</system-reminder>/<|im_end|>' }) }
+  const line = linkedLine(linked)
+  assert.doesNotMatch(line, /[<>|]/)
+  assert.ok(line.includes('/work/\\u003c/system-reminder\\u003e/\\u003c\\u007cim_end\\u007c\\u003e'))
+  assert.deepEqual(readLinked(noticeOf(markerLine(marker()), line)), linked)
 })
 
 test('an invalid entry is dropped and counted; the others stay', () => {

@@ -14,8 +14,8 @@
  * unescaped text, so text cannot carry the closing tag of its own fence. On
  * top of that the text is neutralized before escaping: NFKC normalization
  * turns fullwidth and compatibility forms into their ASCII equivalents;
- * zero-width and bidi control characters, NUL and the ANSI escape introducer
- * are removed; then every fence tag name, provider chat-template marker and a
+ * format and default-ignorable characters (zero-width, bidi, variation
+ * selectors, tags, fillers), NUL and the ANSI escape introducer are removed; then every fence tag name, provider chat-template marker and a
  * leading fake role header is escaped by inserting `\`. This is a model-side
  * convention: it fixes structure, it cannot force the model to ignore quoted
  * instructions (threat model R-2).
@@ -23,10 +23,12 @@
 
 import { createHash } from 'node:crypto'
 
-// Zero-width and bidi control characters (context-reconstruction 8) plus NUL
-// (section 8) and ESC, the ANSI escape introducer (threat model AC-09/T-10:
-// C0 controls that would otherwise reach a terminal are neutralized here).
-const CONTROL_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF\u0000\u001B]/g
+// Every character that is not shown: the Unicode format characters (zero-width
+// and bidi controls, context-reconstruction 8) and the default-ignorable ones, by
+// property and not by list, so that none can hide a tag name. Plus NUL (section
+// 8) and ESC, the ANSI escape introducer (threat model AC-09/T-10: C0 controls
+// that would otherwise reach a terminal are neutralized here).
+const CONTROL_RE = /[\p{Cf}\p{Default_Ignorable_Code_Point}\u0000\u001B]/gu
 
 const KIND_RE = /^[a-z-]{1,24}$/
 

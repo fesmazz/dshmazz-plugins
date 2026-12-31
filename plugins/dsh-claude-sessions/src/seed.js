@@ -122,9 +122,8 @@ class SeedWriter {
     this.step = 0
     this.messages = 0
     this.calls = 0
-    /** An assistant message exists in the open step, or in the open turn. */
-    this.stepAnswered = false
-    this.turnAnswered = false
+    /** An assistant message exists in the open turn, and then also in its open step. */
+    this.answered = false
     /** Quoted messages that wait for the next step. */
     this.pending = []
     this.textBytes = 0
@@ -153,14 +152,13 @@ class SeedWriter {
   startTurn() {
     this.turn++
     this.step = 0
-    this.turnAnswered = false
+    this.answered = false
     this.add('turn/start', { turn: this.turn })
     this.startStep()
   }
 
   startStep() {
     this.step++
-    this.stepAnswered = false
     this.add('step/start', { turn: this.turn, step: this.step })
   }
 
@@ -192,7 +190,7 @@ class SeedWriter {
 
   /** A human prompt opens a turn, unless the first turn still waits for one. */
   prompt(content, tsMs) {
-    if (this.turn > 1 || this.turnAnswered) {
+    if (this.turn > 1 || this.answered) {
       this.endTurn()
       this.at(tsMs)
       this.startTurn()
@@ -204,7 +202,7 @@ class SeedWriter {
 
   /** An assistant message answers the open step or opens the next one. */
   assistant(content, model, tsMs) {
-    if (this.stepAnswered) {
+    if (this.answered) {
       this.endStep()
       this.startStep()
     }
@@ -212,8 +210,7 @@ class SeedWriter {
     this.at(tsMs)
     const source = { kind: 'model', provider: PROVIDER, model: typeof model === 'string' && MODEL_RE.test(model) ? model : 'unknown' }
     this.add('assistant/message', { turn: this.turn, step: this.step, message: this.message('assistant', content, source), stream: [] }, { surfaceOp: 'append' })
-    this.stepAnswered = true
-    this.turnAnswered = true
+    this.answered = true
   }
 
   callBlock({ dsh, arguments: args }) {

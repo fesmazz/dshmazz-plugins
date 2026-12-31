@@ -648,6 +648,8 @@ export function createSessionLookup(sessions = []) {
     byId,
     get(id) { return byId.get(id) },
     add(session) { byId.set(session.id, session) },
+    /** The Session is closed: DSH finds it no longer by its id. */
+    release(id) { byId.delete(id) },
     parentChain(session, maxDepth = 8) {
       const chain = []
       const seen = new Set()

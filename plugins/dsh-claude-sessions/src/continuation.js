@@ -14,7 +14,8 @@
  * They decide whether instructions and project rules reach a Session, so they
  * are read back strictly and only from that place: `noticeTextOf` picks the
  * plugin's own notice out of the events, and the readers accept only the
- * unbroken block of lines above. The same words anywhere else are plain text.
+ * unbroken block of lines above, with the marker on the second line. The same
+ * words anywhere else are plain text.
  *
  * `createLedger` keeps the list of continued Sessions outside the Claude store
  * (session-import.md 4.6). It reaches the file through the functions of
@@ -49,6 +50,8 @@ const MAX_CWD_CHARS = 4096
 const MARKER_PREFIX = 'claude-sessions-marker: '
 const SKILLS_PREFIX = 'claude-sessions-skills: '
 const LINKED_PREFIX = 'claude-sessions-linked: '
+/** The marker stands right after the one line of the notice header. */
+const MARKER_LINE = 1
 
 const SCHEMA_RE = /^\d{1,4}\.\d{1,4}$/
 const TEAMMATE_NAME_RE = /^[a-z][a-z0-9-]{0,31}$/
@@ -133,13 +136,11 @@ function parseRecord(line, prefix) {
   }
 }
 
-/** The marker line and the record lines that follow it without a gap. */
+/** The marker on its fixed line and the record lines that follow it without a gap. */
 function recordLines(text) {
   if (typeof text !== 'string') return []
-  const lines = text.split('\n')
-  const start = lines.findIndex((line) => line.startsWith(MARKER_PREFIX))
-  if (start === -1) return []
-  const [marker, second = '', third = ''] = lines.slice(start, start + 3)
+  const [marker = '', second = '', third = ''] = text.split('\n', MARKER_LINE + 3).slice(MARKER_LINE)
+  if (!marker.startsWith(MARKER_PREFIX)) return []
   if (second.startsWith(SKILLS_PREFIX)) return third.startsWith(LINKED_PREFIX) ? [marker, second, third] : [marker, second]
   return second.startsWith(LINKED_PREFIX) ? [marker, second] : [marker]
 }
@@ -150,7 +151,7 @@ function readRecord(text, prefix) {
 }
 
 /**
- * True when the text holds a marker line, valid or not. A notice with a line
+ * True when the text holds a marker line at its place, valid or not. A notice with a line
  * that `readMarker` refuses is a damaged import, not an ordinary Session.
  */
 export function hasMarkerLine(text) {
@@ -245,9 +246,14 @@ export function checkLinked(linked, maxChildren = DEFAULT_MAX_CHILDREN) {
   return { linked: Object.fromEntries(kept), dropped: source.length - kept.length }
 }
 
-/** The linked-sessions line for a list that `checkLinked` returned. */
+/**
+ * The linked-sessions line for a list that `checkLinked` returned. A directory
+ * name is not plugin text, so the characters of tags are written as JSON escapes;
+ * they can only stand inside a string, so the parsed value is the same.
+ */
 export function linkedLine(linked) {
-  return LINKED_PREFIX + JSON.stringify(linked)
+  const escaped = JSON.stringify(linked).replace(/[<>|]/g, (character) => `\\u00${character.charCodeAt(0).toString(16)}`)
+  return LINKED_PREFIX + escaped
 }
 
 /**

@@ -67,9 +67,9 @@ test('a Session without its own marker is reported as unverified and left alone'
   const marker = { v: 1, transcript: ID, importedAtMs: 1, schema: '1.1', mode: 'whole', entries: 1, dropped: 0, bytes: 1, stable: true, rules: 'on', role: 'root', root: null }
   const cases = [
     ['no notice', undefined],
-    ['a damaged marker', 'claude-sessions-marker: {'],
-    ['the marker of another transcript', markerLine({ ...marker, transcript: uuidOf(3) })],
-    ['the marker of a child', markerLine({ ...marker, role: 'child', root: uuidOf(3) })],
+    ['a damaged marker', 'Header.\nclaude-sessions-marker: {'],
+    ['the marker of another transcript', `Header.\n${markerLine({ ...marker, transcript: uuidOf(3) })}`],
+    ['the marker of a child', `Header.\n${markerLine({ ...marker, role: 'child', root: uuidOf(3) })}`],
   ]
   for (const [name, notice] of cases) {
     const setup = makeImport(t)
@@ -79,7 +79,7 @@ test('a Session without its own marker is reported as unverified and left alone'
     assert.deepEqual(writesOf(setup.journal), [], name)
   }
   const setup = makeImport(t)
-  plant(setup, SESSION, { notice: markerLine(marker) })
+  plant(setup, SESSION, { notice: `Header.\n${markerLine(marker)}` })
   assert.equal((await setup.run()).value.verified, true, 'the control case')
 })
 
