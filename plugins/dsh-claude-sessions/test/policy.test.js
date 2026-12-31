@@ -311,7 +311,7 @@ test('10,000 rules, a 1 MB pattern and backtracking shapes end within a fixed ti
 test('the packs of a joined entry share one work budget', async (t) => {
   const { openImported, tree } = makePolicy(t)
   const agent = await openImported()
-  const deny = Array.from({ length: 45 }, () => ({ tool: 'bash', specifier: `${'*a'.repeat(200)}!`, raw: '', source: 'project' }))
+  const deny = Array.from({ length: 7 }, () => ({ tool: 'bash', specifier: `*${'a'.repeat(500)}b*x`, raw: '', source: 'project' }))
   const pack = { state: 'marked', rules: { deny, ask: [] }, cwdLocal: tree.project, projectRoot: tree.project }
   const decide = async (sources) => {
     const { onPreExecute } = createRulePolicy({ governedBy: () => ({ ...pack, sources }), seam: tree.seam, home: tree.home, report() {} })
