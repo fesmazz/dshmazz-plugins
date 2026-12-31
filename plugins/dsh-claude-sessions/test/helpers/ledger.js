@@ -83,7 +83,11 @@ export const entryFor = (n, options) => ledgerEntryOf(markerFor(n, options), ses
  */
 export async function persistenceOf(sessions) {
   const fake = createSessionPersistence()
-  for (const { header, events } of sessions) await (await fake.create(header)).append(events)
+  for (const { header, events } of sessions) {
+    const handle = await fake.create({ version: 4, createdAt: 0, isSeeded: false, ...header })
+    await handle.append(events.map((event, seq) => ({ ...event, seq })))
+    await handle.close()
+  }
   const reads = []
   return {
     ...fake,
@@ -94,7 +98,7 @@ export async function persistenceOf(sessions) {
         ...handle,
         async read(offset, length) {
           reads.push({ id, access, offset, length })
-          return { events: await handle.read(offset, length) }
+          return handle.read(offset, length)
         },
       }
     },
