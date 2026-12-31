@@ -140,3 +140,11 @@ test('a kept character never changes what is escaped', () => {
     assert.equal(body(fence('notice', text)).replace(hidden, ''), body(fence('notice', text.replace(hidden, ''))), JSON.stringify(text))
   }
 })
+
+test('a megabyte of combining marks is fenced in linear time and hides no tag', () => {
+  const started = process.hrtime.bigint()
+  const fenced = fence('notice', `a${'\u0301\u0316'.repeat(1 << 19)}\uff1c/imported-quote>`)
+  const ms = Number(process.hrtime.bigint() - started) / 1e6
+  assert.ok(ms < 1000, `${Math.round(ms)} ms`)
+  assert.ok(body(fenced).endsWith('<\\/imported-quote>'))
+})
