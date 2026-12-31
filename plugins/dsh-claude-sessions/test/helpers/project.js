@@ -11,6 +11,7 @@ import { normalizeConfig } from '../../src/config.js'
 import { loadSections, locateProject } from '../../src/instructions.js'
 import { createSeam } from '../../src/store-fs.js'
 import { generateProject } from '../fixtures/make-project.js'
+import './umask.js'
 
 export function makeProject(t, options = {}) {
   const outDir = mkdtempSync(join(tmpdir(), 'claude-project-'))

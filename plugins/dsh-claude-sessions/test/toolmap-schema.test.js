@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { mapCall } from '../src/toolmap.js'
 import { DSH_SCHEMAS, PLUGIN_TOOLS, listRows } from '../src/toolmap-table.js'
 import { census, formatCensus, publicName, publicToolName, MAX_OPEN_CALLS } from '../scripts/tool-key-census.js'
+import './helpers/umask.js'
 
 // Tool-mapping 3.8 (criteria 2 and 4): the table's schema copy and every golden
 // call against the DSH schema fixture. The fixture header says where the schemas

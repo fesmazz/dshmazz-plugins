@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { sanitizeText, sanitizeInput } from '../src/normalize.js'
 import { runLines } from './fixtures/golden-harness.js'
+import './helpers/umask.js'
 
 // AC-15 (threat model T-16): the sanitizing walk over decoded values. The
 // prototype is frozen for the whole module so any attempted pollution writes

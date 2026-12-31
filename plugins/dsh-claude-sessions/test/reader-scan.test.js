@@ -7,6 +7,7 @@ import { createSeam } from '../src/store-fs.js'
 import { createStore } from '../src/store.js'
 import { normalizeConfig } from '../src/config.js'
 import { FLAGS } from '../src/reader.js'
+import './helpers/umask.js'
 
 // transcript-reader.md criterion 3, 7 and the reader-scan table: counts, the
 // oversize path, bad JSON, blank lines, CRLF, BOM, a torn tail, duplicate

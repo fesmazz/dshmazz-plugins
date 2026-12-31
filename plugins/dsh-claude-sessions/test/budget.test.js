@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { runLines } from './fixtures/golden-harness.js'
+import './helpers/umask.js'
 
 // AC-14 (context-reconstruction.md section 5): the size budget. Per-block caps
 // cut with an omission note, tool results shrink to 2 KiB, whole turns are

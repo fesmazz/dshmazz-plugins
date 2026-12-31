@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { redact, PATTERN_BOUNDS } from '../src/redact.js'
 import { runLines } from './fixtures/golden-harness.js'
+import './helpers/umask.js'
 
 // AC-13: every class of 5a, built at run time so no token-shaped literal exists
 // in the repository (AC-34 scans for them), both modes, no matched text in any

@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createSeam } from '../src/store-fs.js'
+import './helpers/umask.js'
 
 // AC-01 and AC-02 (threat model): a world-writable transcript is refused, a
 // foreign owner and a group-writable file warn, and a symlink, FIFO, directory,

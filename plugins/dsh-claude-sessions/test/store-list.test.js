@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { createSeam } from '../src/store-fs.js'
 import { createStore } from '../src/store.js'
 import { normalizeConfig } from '../src/config.js'
+import './helpers/umask.js'
 
 // transcript-reader.md criterion 5, 10, 12 and the store-list table: head and
 // tail probe, partial windows, title order, the candidate cap, a symlinked

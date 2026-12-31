@@ -4,6 +4,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:f
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { generate, generateScale, SCENARIO_IDS, TYPE_NAMES } from './fixtures/make-transcript.js'
+import './helpers/umask.js'
 
 const UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/g
 const LOCAL_RE = /\blocal_[0-9a-f]{6,64}\b/g

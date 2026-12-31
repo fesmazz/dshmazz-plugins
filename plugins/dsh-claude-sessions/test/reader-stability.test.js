@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { createSeam } from '../src/store-fs.js'
 import { createStore } from '../src/store.js'
 import { normalizeConfig } from '../src/config.js'
+import './helpers/umask.js'
 
 // AC-03 and the reader-stability table: a file that grows, shrinks or is
 // replaced during the scan yields `stable: false` and at most the initial size

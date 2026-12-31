@@ -15,6 +15,7 @@ import { ledgerEntryOf } from '../../src/ledger.js'
 import { createSessionPersistence } from '../fakes/dsh.js'
 import { uuidOf } from '../fixtures/make-links.js'
 import { makeModel } from '../fixtures/make-model.js'
+import './umask.js'
 
 export const NOW = 1800000000000
 /** The clock of `openLedger`: later than every import of the fixtures, `NOW + n`. */
