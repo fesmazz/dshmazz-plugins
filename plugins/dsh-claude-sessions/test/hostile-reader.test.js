@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { createSeam } from '../src/store-fs.js'
 import { createStore } from '../src/store.js'
 import { normalizeConfig } from '../src/config.js'
+import './helpers/umask.js'
 
 // AC-04: every cap holds with a typed code and bounded memory on hostile input
 // (line, file, node count, distinct type keys, scan time) and hostile shapes

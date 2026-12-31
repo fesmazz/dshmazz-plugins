@@ -32,7 +32,7 @@ const ledgerText = (...entries) => serializeLedger(entries, { nowMs: CLOCK }).te
 
 test('the module exports three functions and its codes are registered', () => {
   assert.deepEqual(Object.keys(ledgerFs).sort(), ['readLedger', 'setAside', 'writeLedgerAtomic'])
-  for (const code of ['ledger-path-refused', 'ledger-untrusted', 'ledger-corrupt', 'ledger-write-failed', 'ledger-discarded', 'ledger-mismatch']) {
+  for (const code of ['ledger-path-refused', 'ledger-place-unsafe', 'ledger-untrusted', 'ledger-corrupt', 'ledger-write-failed', 'ledger-discarded', 'ledger-mismatch']) {
     assert.ok(hasCode(code), code)
   }
 })
@@ -156,32 +156,101 @@ test('a file swapped between the check and the open is not read', async (t) => {
   assert.equal((await readLedger(at.file, { regions: at.regions, fs: spy.fs })).code, 'io-error')
 })
 
+test('a file that is being replaced is read again and keeps its entries', async (t) => {
+  // A rename can take the last name of the file while it is looked at.
+  const at = withFile(t, ledgerText(...Array.from({ length: 49 }, (_, n) => entryFor(n))))
+  let looks = 0
+  const spy = spyFs({ lstat: bendStats(at.file, () => (looks++ === 0 ? { nlink: 0 } : {})) })
+  const result = await openLedger(at, { backend: spy.fs }).recordContinuation(entryFor(50))
+  assert.deepEqual([result.value?.entries, result.value?.warnings], [50, []])
+  assert.deepEqual(readdirSync(at.dir), ['ledger.json'])
+})
+
+test('a refused file that is gone a moment later is no evidence against the new one', async (t) => {
+  const old = { 'a loose mode': (path) => chmodSync(path, 0o644), 'a second name': (path) => linkSync(path, `${path}-backup`), 'too large': (path) => writeFileSync(path, 'x'.repeat(5000)) }
+  for (const [name, spoil] of Object.entries(old)) {
+    const at = withFile(t, ledgerText(entryFor(9)))
+    spoil(at.file)
+    let looks = 0
+    const spy = spyFs({
+      lstat: async (real, path, ...rest) => {
+        const stats = await real(path, ...rest)
+        if (path === at.file && looks++ === 0) {
+          writeFileSync(join(at.home, 'next'), ledgerText(entryFor(1)), { mode: 0o600 })
+          renameSync(join(at.home, 'next'), at.file)
+        }
+        return stats
+      },
+    })
+    const read = await readLedger(at.file, { regions: at.regions, maxBytes: 4000, fs: spy.fs })
+    assert.deepEqual(read, { ok: true, value: ledgerText(entryFor(1)) }, name)
+  }
+})
+
+test('a file without a name in every try is unreadable, never bad', async (t) => {
+  const at = withFile(t, ledgerText(entryFor(1)))
+  const spy = spyFs({ lstat: bendStats(at.file, () => ({ nlink: 0 })) })
+  assert.equal((await readLedger(at.file, { regions: at.regions, fs: spy.fs })).code, 'io-error')
+  assert.equal((await openLedger(at, { backend: spy.fs }).recordContinuation(entryFor(2))).code, 'ledger-write-failed')
+  assert.deepEqual([sessionsIn(at), readdirSync(at.dir)], [[entryFor(1).session], ['ledger.json']])
+})
+
 test('a loose or foreign directory stops the ledger, and nothing is written', async (t) => {
   for (const mode of [0o755, 0o770, 0o707]) {
     const at = withFile(t)
     chmodSync(at.dir, mode)
-    assert.equal((await writeLedgerAtomic(at.file, 'x', { regions: at.regions })).code, 'ledger-untrusted', mode.toString(8))
+    assert.equal((await writeLedgerAtomic(at.file, 'x', { regions: at.regions })).code, 'ledger-place-unsafe', mode.toString(8))
     assert.deepEqual(readdirSync(at.dir), [])
   }
   const at = withFile(t)
   const spy = spyFs({ lstat: bendStats(at.dir, ({ uid }) => ({ uid: uid + 1 })) })
-  assert.equal((await writeLedgerAtomic(at.file, 'x', { regions: at.regions, fs: spy.fs })).code, 'ledger-untrusted')
+  assert.equal((await writeLedgerAtomic(at.file, 'x', { regions: at.regions, fs: spy.fs })).code, 'ledger-place-unsafe')
   assert.deepEqual(spy.named('open', 'rename', 'mkdir'), [])
 })
 
 test('a data root that a stranger can change is refused', async (t) => {
   const at = makeHome(t)
   chmodSync(at.root, 0o777)
-  assert.equal((await writeLedgerAtomic(at.file, 'x', { regions: at.regions })).code, 'ledger-untrusted')
-  for (const mode of [0o770, 0o775, 0o720]) {
+  assert.equal((await writeLedgerAtomic(at.file, 'x', { regions: at.regions })).code, 'ledger-place-unsafe')
+  for (const mode of [0o757, 0o702, 0o722]) {
     chmodSync(at.root, mode)
-    assert.equal((await writeLedgerAtomic(at.file, 'x', { regions: at.regions })).code, 'ledger-untrusted', mode.toString(8))
+    assert.equal((await writeLedgerAtomic(at.file, 'x', { regions: at.regions })).code, 'ledger-place-unsafe', mode.toString(8))
   }
   assert.ok(!existsSync(at.dir))
   chmodSync(at.root, 0o755)
   const spy = spyFs({ stat: bendStats(at.root, () => ({ uid: 12345 })) })
-  assert.equal((await writeLedgerAtomic(at.file, 'x', { regions: at.regions, fs: spy.fs })).code, 'ledger-untrusted')
+  assert.equal((await writeLedgerAtomic(at.file, 'x', { regions: at.regions, fs: spy.fs })).code, 'ledger-place-unsafe')
   assert.ok(!existsSync(at.dir))
+})
+
+test('a data root of an ordinary login with umask 002 is used, and what is made in it is private', async (t) => {
+  const umask = process.umask(0o002)
+  t.after(() => process.umask(umask))
+  for (const mode of [0o775, 0o770, 0o1777]) {
+    const at = makeHome(t)
+    chmodSync(at.root, mode)
+    assert.ok((await openLedger(at).recordContinuation(entryFor(1))).ok, mode.toString(8))
+    assert.deepEqual([modeOf(at.dir), modeOf(at.file), sessionsIn(at)], [0o700, 0o600, [entryFor(1).session]])
+  }
+})
+
+test('an unsafe place is its own condition: the file is not called damaged and stays', async (t) => {
+  const spoilers = { root: (at) => chmodSync(at.root, 0o777), directory: (at) => chmodSync(at.dir, 0o755) }
+  for (const [name, spoil] of Object.entries(spoilers)) {
+    const at = withFile(t, ledgerText(entryFor(1)))
+    spoil(at)
+    const ledger = openLedger(at)
+    const view = await ledger.continuedIn({ persistence: await persistenceOf([]) }, [])
+    assert.deepEqual([view.state, view.warnings], ['unreadable', ['ledger-place-unsafe']], name)
+    assert.equal((await ledger.recordContinuation(entryFor(2))).code, 'ledger-place-unsafe', name)
+    assert.equal((await ledger.rebuildLedger({ persistence: await persistenceOf([]) })).code, 'ledger-place-unsafe', name)
+    assert.deepEqual([readdirSync(at.dir), sessionsIn(at)], [['ledger.json'], [entryFor(1).session]], name)
+    // Not remembered: a repaired place works in the same run.
+    chmodSync(at.root, 0o700)
+    chmodSync(at.dir, 0o700)
+    assert.ok((await ledger.recordContinuation(entryFor(2))).ok, name)
+    assert.equal(sessionsIn(at).length, 2, name)
+  }
 })
 
 // ---- size and content ----

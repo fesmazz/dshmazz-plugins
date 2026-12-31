@@ -20,8 +20,11 @@
 import fs from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { registerCodes } from './codes.js'
 import { DEFAULT_MAX_BYTES, LEDGER_FILE, isInside } from './ledger.js'
 import { err, ok } from './result.js'
+
+registerCodes('ledger-fs', { 'ledger-place-unsafe': 'error' })
 
 /** Reads of a file that is replaced meanwhile. */
 const MAX_READ_TRIES = 5
@@ -40,6 +43,8 @@ class Refusal extends Error {
 
 const refusePath = (message) => new Refusal('ledger-path-refused', message)
 const distrust = (message) => new Refusal('ledger-untrusted', message)
+/** Says nothing about the file in it, which may be healthy. */
+const unsafePlace = (message) => new Refusal('ledger-place-unsafe', message)
 
 async function settle(work) {
   try {
@@ -108,18 +113,22 @@ async function assertOutside(api, dir, regions) {
 const isMine = (stats) => stats.uid === process.getuid?.()
 const isPrivate = (stats) => (stats.mode & 0o077) === 0
 
-/** The data root must belong to the DSH user or to root, and no stranger may
- * replace a folder in it. */
+/**
+ * The data root must belong to the DSH user or to root, and the world may not
+ * replace a folder in it. Its group may: a login with umask 002 makes every folder
+ * so. A member of the group could only put a folder of their own in the place of
+ * ours, which `assertDirectory` refuses.
+ */
 function assertRoot(stats) {
   if (!stats.isDirectory()) throw refusePath('the ledger has no data directory')
   // The sticky bit keeps others from replacing what is not theirs.
-  const isOpenToOthers = (stats.mode & 0o022) !== 0 && (stats.mode & 0o1000) === 0
-  if (isOpenToOthers || !(isMine(stats) || stats.uid === 0)) throw distrust('another user can change the data directory')
+  const isOpenToOthers = (stats.mode & 0o002) !== 0 && (stats.mode & 0o1000) === 0
+  if (isOpenToOthers || !(isMine(stats) || stats.uid === 0)) throw unsafePlace('another user can change the data directory')
 }
 
 function assertDirectory(stats) {
   if (stats.isSymbolicLink() || !stats.isDirectory()) throw refusePath('the ledger directory is a link or no directory')
-  if (!isMine(stats) || !isPrivate(stats)) throw distrust('the ledger directory must be private (owner only, mode 0700)')
+  if (!isMine(stats) || !isPrivate(stats)) throw unsafePlace('the ledger directory must be private (owner only, mode 0700)')
 }
 
 /**
@@ -160,6 +169,12 @@ function assertFile(stats, maxBytes) {
   if (stats.size > maxBytes) throw new Refusal('ledger-corrupt', 'the ledger file is too large')
 }
 
+/** True when `found` is still the file under its name. */
+async function isInPlace(api, file, found) {
+  const now = await ifPresent(api.lstat(file))
+  return now !== undefined && now.nlink !== 0 && isSameFile(now, found)
+}
+
 /** Read at most `maxBytes`, whatever the size was a moment ago. */
 async function readBounded(handle, maxBytes) {
   const chunks = []
@@ -173,14 +188,8 @@ async function readBounded(handle, maxBytes) {
   }
 }
 
-/**
- * One try to read the file.
- * @returns {Promise<{text: string|null}|undefined>} undefined when the file was
- *   replaced meanwhile: what was seen then says nothing about the ledger.
- */
-async function tryRead({ promises: api, constants }, file, maxBytes) {
-  const found = await ifPresent(api.lstat(file))
-  if (found === undefined) return { text: null }
+/** Read the file that `found` describes, or undefined when it was replaced. */
+async function readFound({ promises: api, constants }, file, found, maxBytes) {
   assertFile(found, maxBytes)
   let handle
   try {
@@ -192,12 +201,31 @@ async function tryRead({ promises: api, constants }, file, maxBytes) {
   }
   try {
     const opened = await handle.stat()
-    // Without a name the open file is the one that a rename has just replaced.
     if (!isSameFile(found, opened) || opened.nlink === 0) return undefined
     assertFile(opened, maxBytes)
     return { text: await readBounded(handle, maxBytes) }
   } finally {
     await handle.close()
+  }
+}
+
+/**
+ * One try to read the file.
+ * @returns {Promise<{text: string|null}|undefined>} undefined when the file was
+ *   replaced meanwhile: what was seen then says nothing about the ledger.
+ */
+async function tryRead(backend, file, maxBytes) {
+  const api = backend.promises
+  const found = await ifPresent(api.lstat(file))
+  if (found === undefined) return { text: null }
+  // Without a name it is the file that a rename has just replaced.
+  if (found.nlink === 0) return undefined
+  try {
+    return await readFound(backend, file, found, maxBytes)
+  } catch (error) {
+    // A refusal counts only against the file that is still there.
+    if (error instanceof Refusal && !(await isInPlace(api, file, found))) return undefined
+    throw error
   }
 }
 
@@ -208,8 +236,9 @@ async function tryRead({ promises: api, constants }, file, maxBytes) {
  *   `regions` are the folders the ledger may not lie in; `fs` replaces `node:fs`
  *   in tests.
  * @returns {Promise<object>} Result of the text, null when there is no file; or
- *   `ledger-path-refused`, `ledger-untrusted` (link, special file, foreign owner,
- *   loose mode), `ledger-corrupt` (too large) or `io-error`, which says nothing
+ *   `ledger-path-refused`, `ledger-place-unsafe` (others can change the data root
+ *   or the ledger directory), `ledger-untrusted` (link, special file, foreign
+ *   owner, loose mode), `ledger-corrupt` (too large) or `io-error`, which says nothing
  *   about the content; a file that is replaced during every try is one.
  */
 export function readLedger(path, { regions, maxBytes = DEFAULT_MAX_BYTES, fs: backend = fs } = {}) {
@@ -246,7 +275,7 @@ async function removeStaleTemps(api, dir, nowMs) {
  * @param {{regions: string[], nowMs?: number, fs?: object}} options - as for
  *   `readLedger`; without the time `nowMs` no temporary file counts as old.
  * @returns {Promise<object>} Result of null, or `ledger-path-refused`,
- *   `ledger-untrusted` or `io-error`.
+ *   `ledger-place-unsafe` or `io-error`.
  */
 export function writeLedgerAtomic(path, text, { regions, nowMs = 0, fs: backend = fs } = {}) {
   const { promises: api, constants } = backend

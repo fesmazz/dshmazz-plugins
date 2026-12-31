@@ -229,3 +229,18 @@ test('a stored parent that hangs is left after the time cap', async (t) => {
   assert.equal(governedBy(await opening).state, 'unreadable')
   assert.deepEqual(delivery.codes, ['listener-timeout', 'ancestor-unresolved'])
 })
+
+test('a stored parent that hung once is read again for the next agent', async (t) => {
+  const { deadline, expire } = manualDeadline()
+  const deadlines = [deadline]
+  let opens = 0
+  const delivery = makeDelivery(t, {
+    services: { deadline: (ms) => (deadlines.shift() ?? AbortSignal.timeout)(ms), persistence: { open: () => (opens++ === 0 ? new Promise(() => {}) : boom()) } },
+  })
+  const lost = (id) => plainSession(id, '/work', { origin: 'subagent', parentSession: 'gone' })
+  const opening = openSafely(delivery, lost('a'))
+  expire()
+  await opening
+  assert.equal(governedBy(await delivery.open(lost('b'))).state, 'unreadable')
+  assert.equal(opens, 2)
+})

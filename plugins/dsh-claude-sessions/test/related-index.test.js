@@ -8,6 +8,7 @@ import { createSeam } from '../src/store-fs.js'
 import { createStore } from '../src/store.js'
 import { normalizeConfig } from '../src/config.js'
 import { generate } from '../test/fixtures/make-transcript.js'
+import './helpers/umask.js'
 
 // transcript-reader.md criterion 17 and the related-index table: probeHeads and
 // relatedIndex over the generated linked sets L01-L05, hostile ids, probe
