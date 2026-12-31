@@ -75,11 +75,13 @@ test('sessions.prepare accepts a valid seed', () => {
   assert.equal(session.id, 'claude-test')
   assert.equal(session.header.cwd, '/Users/example/work/demo-test')
   assert.equal(session.eventAt(0).type, 'turn/start')
-  assert.equal(session.snapshotEvents().length, validEvents().length)
+  // DSH closes the seed of a detached Session with a marker of its own.
+  assert.equal(session.snapshotEvents().length, validEvents().length + 1)
+  assert.equal(session.snapshotEvents().at(-1).type, 'session/end-seed')
 })
 
 test('sessions.prepare accepts a balanced tool round', () => {
-  assert.equal(prepare(toolEvents()).snapshotEvents().length, toolEvents().length)
+  assert.equal(prepare(toolEvents()).snapshotEvents().length, toolEvents().length + 1)
 })
 
 test('sessions.prepare rejects a gap in seq', () => {
@@ -157,9 +159,33 @@ test('sessions.prepare rejects a surface event without a surfaceOp and a non-app
 test('sessions.prepare rejects a non-absolute header cwd and a duplicate id', () => {
   assert.throws(() => prepare(validEvents(), 'claude-test', { cwd: 'relative/path', createdAt: 1000 }), /absolute path/)
 
+  // `prepare` stores nothing; only an entered Session takes its id.
   const store = createSessions()
-  store.prepare('claude-test', { seed: validEvents(), meta: { cwd: '/Users/example/work/demo-test', createdAt: 1000 } })
-  assert.throws(() => store.prepare('claude-test', { seed: validEvents(), meta: { cwd: '/Users/example/work/demo-test', createdAt: 1000 } }), /already exists/)
+  const options = { seed: validEvents(), meta: { cwd: '/Users/example/work/demo-test', createdAt: 1000 } }
+  store.prepare('claude-test', options)
+  const leave = store.enter(store.prepare('claude-test', options))
+  assert.throws(() => store.prepare('claude-test', options), /already exists/)
+  leave()
+  assert.doesNotThrow(() => store.prepare('claude-test', options))
+})
+
+test('sessions.prepare copies the seed and leaves the caller its own events', () => {
+  const events = validEvents()
+  const session = prepare(events)
+  events[0].data.turn = 7
+  assert.equal(session.eventAt(0).data.turn, 1)
+  assert.throws(() => { session.eventAt(0).data.turn = 9 }, TypeError)
+})
+
+test('sessions.prepare rejects surface metadata in the wrong place and bad source events', () => {
+  const marked = validEvents()
+  marked[0].surfaceOp = 'append'
+  assert.throws(() => prepare(marked), /not surface-eligible/)
+  for (const sources of [[], [5, 5], [6], [99], 'x']) {
+    const events = toolEvents()
+    events[6].sourceEventSeqs = sources
+    assert.throws(() => prepare(events), /distinct earlier events/, JSON.stringify(sources))
+  }
 })
 
 // ---------------------------------------------------------------------------
@@ -180,20 +206,57 @@ test('sessionPersistence rejects duplicate ids and lists its sessions', async ()
   assert.equal((await persistence.list()).length, 1)
 
   const readHandle = await persistence.open('claude-x', 'read')
-  assert.equal((await readHandle.read()).length, 1)
+  const { eventState, events } = await readHandle.read(0, 16)
+  assert.deepEqual([eventState, events.length, Object.isFrozen(events[0].data)], ['shared-frozen', 1, true])
+  assert.deepEqual(Object.keys(await persistence.stat('claude-x')).sort(), ['eventCount', 'header', 'revision'])
 })
 
-test('workspaceRegistry, attachments, seam and ledger dir are in-memory', async () => {
-  const registry = createWorkspaceRegistry()
-  const workspace = registry.create('/Users/example/work/demo')
-  workspace.attachSession('s1')
-  assert.equal(registry.create('/Users/example/work/demo'), workspace)
-  assert.deepEqual(workspace.members, ['s1'])
+test('sessionPersistence handles refuse what DSH refuses', async () => {
+  const persistence = createSessionPersistence()
+  const header = { version: 4, id: 'claude-x', createdAt: 0, isSeeded: false }
+  const event = (seq) => ({ type: 'turn/start', seq, time: 1, data: { turn: 1 } })
+  await assert.rejects(() => persistence.create(header, { signal: AbortSignal.abort() }), { name: 'AbortError' })
+  assert.equal(persistence.store.size, 0)
+  const writer = await persistence.create(header)
+  await assert.rejects(() => persistence.create(header), { name: 'SessionAlreadyExistsError' })
+  await assert.rejects(() => persistence.open('claude-x', 'write'), { name: 'SessionAlreadyOwnedError' })
+  await assert.rejects(() => persistence.open('missing', 'read'), { name: 'SessionPersistenceNotFoundError' })
+  await assert.rejects(() => writer.append([event(1)]), /seq mismatch/)
+  await assert.rejects(() => writer.append([{ ...event(0), data: undefined }]), TypeError)
+  const reader = await persistence.open('claude-x', 'read')
+  await assert.rejects(() => reader.append([event(0)]), { name: 'SessionReadOnlyError' })
+  await writer.append([event(0)])
+  await writer.close()
+  await writer.close()
+  await assert.rejects(() => writer.flush(), { name: 'SessionHandleClosedError' })
+  assert.equal((await persistence.open('claude-x', 'write')).access, 'write')
+})
 
+test('workspaceRegistry takes existing directories and only their own Sessions', async () => {
+  const persistence = createSessionPersistence()
+  const registry = createWorkspaceRegistry({ persistence, isDirectory: (path) => path !== '/work/gone' })
+  for (const [id, cwd] of [['s1', '/work/a'], ['s2', '/work/a'], ['s3', '/work/b']]) {
+    await (await persistence.create({ version: 4, id, createdAt: 0, cwd, isSeeded: false })).close()
+  }
+  await assert.rejects(() => registry.create('work/a'), TypeError)
+  await assert.rejects(() => registry.create('/work/gone'), { code: 'ENOENT' })
+  const workspace = await registry.create('/work/a')
+  assert.equal(await registry.create('/work/a'), workspace)
+  for (const id of ['s1', 's2', 's1']) await workspace.attachSession(id)
+  assert.deepEqual(workspace.sessionIds, ['s2', 's1'])
+  await assert.rejects(() => workspace.attachSession('missing'), /unknown/)
+  await assert.rejects(() => workspace.attachSession('s3'), /does not belong/)
+  await workspace.insertSessionBefore('s1', 's2')
+  assert.deepEqual(registry.list()[0].sessionIds, ['s1', 's2'])
+})
+
+test('attachments, seam and ledger dir are in-memory', async () => {
   const attachments = createAttachments()
   const ref = await attachments.saveImage({ data: Buffer.from('x'), mediaType: 'image/png', name: 'n.png' })
   assert.equal(ref.mediaType, 'image/png')
   assert.equal(attachments.saved.length, 1)
+  assert.equal((await attachments.saveImage({ data: Buffer.from('x'), mediaType: 'image/png' })).attachmentId, ref.attachmentId)
+  await assert.rejects(() => attachments.saveImage({ data: 'x', mediaType: 'image/png' }), { name: 'AttachmentError' })
 
   const seam = createSeam({ 'a.txt': 'hello' })
   assert.equal(seam.readFile('a.txt').toString(), 'hello')
