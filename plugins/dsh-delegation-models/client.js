@@ -32,7 +32,7 @@ window.__ModuleLoader__.load({
       'rates.add': '+ Add model',
       'rates.custom': 'Custom JSON',
       'rates.applyJson': 'Apply JSON',
-      'rates.peak': 'Peak hours cost what `peak` in the JSON below says: {hours} UTC.',
+      'rates.peak': 'Peak hours cost what `peak` in the JSON below says: {hours} UTC. A change of a row above takes its `peak` away.',
       'rates.saved': 'Rates saved.',
       'source.title': 'Auto-configure from a file or paste',
       'source.sub': 'The agent maps rules to the bundled categories; the source is remembered and re-applied when it changes.',
@@ -111,7 +111,7 @@ window.__ModuleLoader__.load({
       'rates.add': '+ 添加模型',
       'rates.custom': '自定义 JSON',
       'rates.applyJson': '应用 JSON',
-      'rates.peak': '高峰时段按下方 JSON 中的 `peak` 计价：UTC {hours}。',
+      'rates.peak': '高峰时段按下方 JSON 中的 `peak` 计价：UTC {hours}。修改上方某行会移除该行的 `peak`。',
       'rates.saved': '费率已保存。',
       'source.title': '从文件或粘贴自动配置',
       'source.sub': 'Agent 将规则映射到内置分类；来源会被记住，来源变化时重新应用。',
@@ -334,7 +334,7 @@ window.__ModuleLoader__.load({
               )),
             ),
         h('div', { style: S.note },
-          `${t('usage.balance')} ${data.balance === null ? '—' : money(data.balance.total, currency)}`,
+          `${t('usage.balance')} ${data.balance === null ? '—' : money(data.balance.total, data.balance.currency ?? currency)}`,
           ` · ${t('usage.cost')} ${money(data.totals?.cost, currency)}`,
           ` · ${t('usage.tokens')} ${trimTokens(data.totals?.usage?.totalTokens ?? 0)}`,
         ),
@@ -392,7 +392,7 @@ window.__ModuleLoader__.load({
       const tiers = data.catalog.tiers
 
       function update(index, patch) {
-        setRows((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, ...patch } : row))
+        setRows((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, ...patch, peak: undefined } : row))
       }
 
       function addRow() {

@@ -107,11 +107,13 @@ test('the profile and the rows of a session survive a restart, and a reset takes
 
 test('the overrides of 200 sessions are kept, those that changed last', async (t) => {
   const { post, get } = host(t)
-  for (let i = 0; i < 201; i += 1) await post('overrides', { sessionId: `s${i}`, profile: 'x' })
-  await post('overrides', { sessionId: 's1', profile: 'y' })
-  await post('overrides', { sessionId: 'new', profile: 'z' })
+  await post('profiles', { profiles: { 'lead::planning': { tier: 'light', ...ROUTE }, ...rows } })
+  const [x, y] = ['lead::planning', 'subagent::review']
+  for (let i = 0; i < 201; i += 1) await post('overrides', { sessionId: `s${i}`, profile: x })
+  await post('overrides', { sessionId: 's1', profile: y })
+  await post('overrides', { sessionId: 'new', profile: y })
   const profileOf = async (id) => (await get(`state?sessionId=${id}`)).body.overrides?.profile
-  assert.deepEqual(await Promise.all(['s0', 's1', 's2', 's3', 'new'].map(profileOf)), [undefined, 'y', undefined, 'x', 'z'])
+  assert.deepEqual(await Promise.all(['s0', 's1', 's2', 's3', 'new'].map(profileOf)), [undefined, y, undefined, x, y])
 })
 
 test('a save of the rows keeps the allowlist that it does not name', async (t) => {
@@ -188,4 +190,33 @@ test('the state says nothing of the teammates while no session is live', async (
   assert.equal((await host(t, { agents: [] }).get('state')).body.teammates, undefined)
   assert.equal((await host(t).get('state')).body.teammates.mode, 'native-unselected')
   assert.equal((await host(t, { agents: [] }).get('monitor')).status, 404)
+})
+
+test('a session whose profile was removed from the rows uses the default again', async (t) => {
+  const { post, get, run, prompt, started } = host(t)
+  const other = { 'reviewer::review': { tier: 'premium', provider: 'deepseek-official', model: 'deepseek-v4-pro' } }
+  await post('profiles', { profiles: { ...rows, ...other }, defaultProfile: 'reviewer::review' })
+  await run('set_delegation_profile', { profile: 'subagent::review' })
+  await post('profiles', { profiles: other })
+  assert.match(prompt(), /Current delegation default: reviewer::review\./)
+  await run('delegate_model', { description: 'd', prompt: 'p' })
+  assert.equal(started[0].agentOptions.model, 'deepseek-v4-pro')
+  assert.equal((await get('monitor?sessionId=main')).body.enforcement.sessionProfile, null)
+})
+
+test('a closed subagent that lives again while its log is read is read once more', async (t) => {
+  let reads = 0
+  let listeners
+  const services = {
+    subagents: { listDescendants: async () => [{ id: 'child', path: 'child' }] },
+    sessionQuery: { readSession: async () => {
+      reads += 1
+      if (reads === 1) listeners['agent/created']({ agent: agentOf('child') })
+      return { events: Array.from({ length: reads }, () => call(1)), inheritedEventCount: 0 }
+    } },
+  }
+  const app = host(t, { services })
+  listeners = app.listeners
+  const tokens = async () => (await app.get('usage?sessionId=main')).body.totals.usage.totalTokens
+  assert.deepEqual([await tokens(), await tokens(), await tokens(), reads], [1, 2, 2, 2])
 })

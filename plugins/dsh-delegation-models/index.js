@@ -467,7 +467,13 @@ export function apply(ctx, rawConfig) {
   const store = createStateStore(defaultStateDirectory(ctx.get('profileContext')))
   let state = store.read()
   const getConfig = () => mergedConfig(rawConfig, state)
-  const overridesOf = (session) => state.sessions[sessionIdOf(session)]
+  /** The overrides of a session, without a profile that was removed from the rows since. */
+  const overridesById = (id) => {
+    const overrides = state.sessions[id]
+    if (overrides?.profile === undefined || Object.hasOwn(catalogForSession(ctx, getConfig(), overrides).profiles, overrides.profile)) return overrides
+    return { ...overrides, profile: undefined }
+  }
+  const overridesOf = (session) => overridesById(sessionIdOf(session))
   /** Change the overrides of a session; they survive a restart of DSH. */
   const setOverrides = (id, change) => {
     const { [id]: existing = { rows: {} }, ...others } = state.sessions
@@ -557,7 +563,7 @@ export function apply(ctx, rawConfig) {
       availableModels: availableModels(state, await liveModels(ctx)),
       bundledRates: BUNDLED_RATES,
       teammates: teammateCapability(ctx, sessionId === undefined ? undefined : ctx.agents.get(sessionId)),
-      overrides: state.sessions[sessionId] ?? null,
+      overrides: overridesById(sessionId) ?? null,
       policy: profilesToPolicy(state.profiles),
     }),
     'POST profiles': async ({ body }) => {
@@ -589,7 +595,7 @@ export function apply(ctx, rawConfig) {
     'GET monitor': async ({ sessionId }) => {
       const report = await reportFor(sessionId)
       if (report === undefined) return noSession()
-      const overrides = state.sessions[report.sessionId]
+      const overrides = overridesById(report.sessionId)
       return {
         ...report,
         enforcement: {

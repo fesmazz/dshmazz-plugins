@@ -31,6 +31,11 @@
   of Token & Balance is there again.
 - The monitor counts subagents that have ended, prices each call with its own model and
   time, and leaves out what a fork copied from its parent.
+- A session whose profile is gone from the rows uses the default again. Its delegations
+  failed.
+- A state file that cannot be read is kept as `state.json.unreadable` when the next
+  change writes a new one.
+- The balance in the monitor has its own currency and not that of the rates.
 - The prompt names the routes of the session and not those that it overrides.
 - Saving the rows keeps the list of allowed models. A new source keeps the time of the
   last apply, and a default row that is gone is no default any more.

@@ -38,7 +38,7 @@ const OLD_SNAPSHOT = JSON.stringify([
 ])
 
 /** True for a stored card that is the old snapshot, which the user never changed. */
-export const isOldSnapshot = (card) => JSON.stringify(card?.models) === OLD_SNAPSHOT
+export const isOldSnapshot = (card) => card?.currency === 'USD' && JSON.stringify(card.models) === OLD_SNAPSHOT
 
 const NUMERIC_FIELDS = ['input', 'cacheRead', 'cacheWrite', 'output']
 

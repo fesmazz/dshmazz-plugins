@@ -62,7 +62,7 @@ test('only the unchanged old snapshot is taken for it', () => {
     { provider: 'deepseek-account', model: 'deepseek-flash', input: 0.28, cacheRead: 0.028, cacheWrite: 0.28, output: 1.1 },
     { provider: 'deepseek-account', model: 'deepseek-v4-pro', input: 0.55, cacheRead: 0.055, cacheWrite: 0.55, output: 2.2 },
   ]
-  assert.deepEqual([isOldSnapshot({ models: old }), isOldSnapshot({ models: [{ ...old[0], input: 0.3 }, old[1]] }), isOldSnapshot(undefined)], [true, false, false])
+  assert.deepEqual([isOldSnapshot({ currency: 'USD', models: old }), isOldSnapshot({ currency: 'CNY', models: old }), isOldSnapshot({ currency: 'USD', models: [{ ...old[0], input: 0.3 }, old[1]] }), isOldSnapshot(undefined)], [true, false, false, false])
 })
 
 test('costOf returns undefined for an unrated route', () => {

@@ -35,6 +35,8 @@ function routeOf(agent) {
 export function createSessionAgents(service, agents) {
   /** Session id of a closed subagent to its usage records. */
   const closed = new Map()
+  /** Agents created so far. */
+  let created = 0
 
   /** What a fork copied from its parent was paid there. */
   const ownRecords = (events, inherited = 0) => usageRecords(events.slice(inherited))
@@ -49,6 +51,7 @@ export function createSessionAgents(service, agents) {
 
   async function closedRecords(id) {
     if (closed.has(id)) return closed.get(id)
+    const before = created
     let records
     try {
       const { events, inheritedEventCount } = await service('sessionQuery').readSession(id)
@@ -56,6 +59,8 @@ export function createSessionAgents(service, agents) {
     } catch {
       return []
     }
+    // The subagent may live again since the read began, and the records are old then.
+    if (created !== before) return records
     closed.set(id, records)
     if (closed.size > MAX_CLOSED) closed.delete(closed.keys().next().value)
     return records
@@ -93,7 +98,10 @@ export function createSessionAgents(service, agents) {
 
   return {
     /** An agent that lives again adds to its log. */
-    onCreated({ agent }) { closed.delete(String(agent.session.id)) },
+    onCreated({ agent }) {
+      created += 1
+      closed.delete(String(agent.session.id))
+    },
 
     /** The rows that `summarizeAgents` takes, the session itself first. */
     async read(root) {

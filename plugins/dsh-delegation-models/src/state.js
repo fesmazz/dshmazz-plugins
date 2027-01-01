@@ -5,7 +5,7 @@
  * none is known, so tests and the headless host never require a writable home. Writes are atomic (temp file + rename).
  */
 
-import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { BUNDLED_RATES, isOldSnapshot } from './rates.js'
 
@@ -26,14 +26,17 @@ export function defaultState() {
   }
 }
 
+const isPath = (value) => typeof value === 'string' && value.length > 0
+
 /**
  * Resolve the default state directory from the harness environment.
- * @param profileContext - the service of DSH that describes the running profile. `dsh web`
- *   tells the directory only there.
+ * @param profileContext - the service of DSH that describes the running profile. A DSH that
+ *   has none tells the directory in its environment or arguments.
  */
 export function defaultStateDirectory(profileContext) {
+  if (isPath(profileContext?.dir)) return profileContext.dir
   const profile = process.env.DSH_PROFILE_DIR
-  if (profile !== undefined && profile.length > 0) return profile
+  if (isPath(profile)) return profile
   // The desktop host passes its profile directory as an argv entry rather than
   // exporting DSH_PROFILE_DIR; use it when it is a real directory.
   for (const arg of process.argv) {
@@ -45,7 +48,7 @@ export function defaultStateDirectory(profileContext) {
       // Not the profile directory.
     }
   }
-  return typeof profileContext?.dir === 'string' ? profileContext.dir : undefined
+  return undefined
 }
 
 /**
@@ -56,14 +59,17 @@ export function defaultStateDirectory(profileContext) {
 export function createStateStore(directory) {
   const path = directory === undefined ? undefined : join(directory, 'delegation-models', 'state.json')
   let memory = defaultState()
+  let isUnreadable = false
 
   function read() {
     if (path === undefined) return memory
     try {
       const parsed = JSON.parse(readFileSync(path, 'utf8'))
-      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return defaultState()
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) throw new TypeError('no state document')
+      isUnreadable = false
       return { ...defaultState(), ...parsed, ...isOldSnapshot(parsed.rates) ? { rates: BUNDLED_RATES } : {} }
-    } catch {
+    } catch (error) {
+      isUnreadable = error.code !== 'ENOENT'
       return defaultState()
     }
   }
@@ -75,6 +81,7 @@ export function createStateStore(directory) {
       return next
     }
     mkdirSync(join(path, '..'), { recursive: true })
+    if (isUnreadable) copyFileSync(path, `${path}.unreadable`)
     const temporary = `${path}.tmp`
     writeFileSync(temporary, `${JSON.stringify(next, null, 2)}\n`, 'utf8')
     renameSync(temporary, path)

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -43,6 +43,8 @@ test('a corrupt file falls back to the default state', () => {
     store.write({ defaultProfile: 'x' })
     writeFileSync(store.path, '{not json', 'utf8')
     assert.deepEqual(store.read(), defaultState())
+    store.write({ defaultProfile: 'y' })
+    assert.equal(readFileSync(`${store.path}.unreadable`, 'utf8'), '{not json', 'its text is kept beside the new file')
   })
 })
 
@@ -73,7 +75,8 @@ test('the state is in the profile that DSH runs, also when only its service name
   const before = process.env.DSH_PROFILE_DIR
   try {
     process.env.DSH_PROFILE_DIR = '/from-env'
-    assert.equal(defaultStateDirectory({ dir: '/from-service' }), '/from-env')
+    assert.equal(defaultStateDirectory({ dir: '/from-service' }), '/from-service')
+    assert.equal(defaultStateDirectory(undefined), '/from-env')
     delete process.env.DSH_PROFILE_DIR
     assert.equal(defaultStateDirectory({ dir: '/from-service' }), '/from-service')
     assert.equal(defaultStateDirectory(undefined), undefined)

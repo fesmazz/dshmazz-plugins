@@ -85,7 +85,8 @@ default for cost estimates. The Rates tab can reset to the snapshot, edit values
 apply a custom JSON card (`{ version: 1, currency, unit, models: [{ provider, model,
 input, cacheRead, cacheWrite, output }] }`). A model may have a second price in
 `peak`, with the same four fields; it counts in the `peakHoursUtc` (`[[1, 4], ...]`)
-and on the `peakWeekdaysUtc` (0 is Sunday) of the card. Validation rejects missing fields, negative numbers and
+and on the `peakWeekdaysUtc` (0 is Sunday) of the card. A change of a row in the table
+takes its `peak` away. Validation rejects missing fields, negative numbers and
 duplicate routes. Costs are estimates, never billing.
 
 ## Auto-configure
