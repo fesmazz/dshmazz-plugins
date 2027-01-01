@@ -82,7 +82,7 @@ test('the real bytes of every file count: one byte less than needed is refused',
   const steps = {
     create: (store) => store.create(pageInput({ html: 'é' })),
     update: (store, id) => store.update({ id, baseVersion: 1, html: 'two' }),
-    title: (store, id) => store.update({ id, baseVersion: 1, title: 'A longer title' }),
+    title: (store, id) => store.update({ id, baseVersion: 1, title: 'Ä lönger title' }),
     restore: async (store, id) => store.restore({ id, version: 1, baseVersion: 2 }),
   }
   for (const [name, step] of Object.entries(steps)) {

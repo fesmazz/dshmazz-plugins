@@ -488,7 +488,8 @@ export function createStoreFiles({ dataRoot, backend = fs, lockWaitMs = LOCK_WAI
    * One window is left. If this process is suspended right before it takes version `n`
    * out, and another one writes a real version `n` in that time, readers find version `n`
    * damaged from the move until it is put back. If this process ends in between, the next
-   * cleanup puts it back. The version is not lost.
+   * cleanup puts it back. The version is not lost,
+   * unless two cleanups are late at once while a third process writes: accepted.
    * @returns {Promise<Map<string, number>>} the bytes that each artifact takes after that.
    */
   async function cleanUp(root, assertHeld) {
