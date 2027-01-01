@@ -1,6 +1,6 @@
 # Artifacts and app testing: documentation index
 
-Status: the plan is approved for waves W0 and W1; W2 to W6 wait for approval. Plugin: `@fesmazz/dsh-artifacts` (`plugins/dsh-artifacts/`); W1 (package, contracts, store) is built and reviewed, and the plugin adds nothing to DSH yet.
+Status: the plan is approved for waves W0 and W1; W2 to W6 wait for approval. Plugin: `@fesmazz/dsh-artifacts` (`plugins/dsh-artifacts/`); W1 (package, contracts, store) is built, reviewed and merged, and the plugin adds nothing to DSH yet.
 
 It is meant to let an agent in DeepSeek Harness (DSH) make HTML pages that open inside the harness and keep their versions, test web apps
 with a headless browser, and, if a trial succeeds, operate a separate desktop to test desktop apps.
