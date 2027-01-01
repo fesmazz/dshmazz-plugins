@@ -115,12 +115,27 @@ export async function storedMarker(persistence, sessionId, signal) {
   }
 }
 
-/** The Workspace that lists the Session as a member, if any. */
-function workspaceOf(workspaces, sessionId) {
+/**
+ * The folder of a Workspace. Since DSH 0.4 a Workspace has an environment with a
+ * main directory and no path of its own. When neither can be read, its title
+ * still tells the user which one it is.
+ */
+function pathOf(workspaces, { path, defaultEnvironmentId, title }) {
+  if (path !== undefined) return path
   try {
-    return workspaces.list().find(({ sessionIds }) => sessionIds.includes(sessionId))
+    return workspaces.environments.mainDirectory(defaultEnvironmentId)
   } catch {
-    return undefined
+    return title
+  }
+}
+
+/** The folder of the Workspace that lists the Session as a member, or null. */
+function placeOf(workspaces, sessionId) {
+  try {
+    const workspace = workspaces.list().find(({ sessionIds }) => sessionIds.includes(sessionId))
+    return workspace === undefined ? null : pathOf(workspaces, workspace)
+  } catch {
+    return null
   }
 }
 
@@ -134,7 +149,7 @@ async function answerExisting({ persistence, workspaces }, transcriptId, session
   const verified = marker?.transcript === transcriptId && marker.role === 'root'
   return ok({
     sessionId,
-    workspacePath: workspaceOf(workspaces, sessionId)?.path ?? null,
+    workspacePath: placeOf(workspaces, sessionId),
     title: null,
     counts: verified ? { entries: marker.entries, dropped: marker.dropped } : {},
     warnings: [],
@@ -298,7 +313,7 @@ function warningsOf(model, pack, stats) {
 /** `create` refused. When the Session may exist, the answer names it. */
 function createFailure(error, sessionId, signal) {
   if (isAbort(error, signal)) return aborted()
-  if (error?.name === 'SessionFormatUnsupportedError') return unsupported()
+  if (error?.name === 'SessionFormatUnsupportedError' || error?.name === 'SessionFormatError') return unsupported()
   if (error?.name === 'SessionAlreadyExistsError') return err('id-collision', 'Another import took the Session id. Nothing was overwritten; import again.')
   return withSession(err('persist-failed', 'The Session could not be created. If it appears in DSH, delete it.'), sessionId)
 }
@@ -338,7 +353,7 @@ async function attach(workspaces, sessionId, cwd) {
   try {
     const workspace = await workspaces.create(cwd)
     await workspace.attachSession(sessionId)
-    return ok(workspace.path)
+    return ok(pathOf(workspaces, workspace))
   } catch {
     return withSession(err('attach-failed', 'The Session is stored but is not in its Workspace. Another import does not add it; preview again with `reimport` to make a second Session.'), sessionId)
   }

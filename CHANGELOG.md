@@ -6,11 +6,20 @@ releases and repository-level changes.
 
 ## Unreleased
 
+### Security
+- `@fesmazz/dsh-token-balance` 1.4.0 puts its data route behind the login of DSH
+  ([changelog](plugins/dsh-token-balance/CHANGELOG.md)).
+- `@fesmazz/dsh-delegation-models` 0.4.0 puts its routes behind the login of DSH
+  ([changelog](plugins/dsh-delegation-models/CHANGELOG.md)).
+
+### Fixed
+- `@fesmazz/dsh-delegation-models` 0.4.0: `delegate_model` works on DSH 0.2.2 and later.
+
 ### Added
 - New plugin `@fesmazz/dsh-claude-sessions`, not released yet: continues a Claude Code
   session in DSH from its transcript
   ([changelog](plugins/dsh-claude-sessions/CHANGELOG.md),
-  [user guide](docs/claude-sessions.md)).
+  [user guide](docs/claude-sessions.md)). It runs on DSH 0.2.2-rc.5 to 0.4.
 - UI proposal for V1.1 and V1.2, with rendered mockups in
   [`docs/mockups/v1.1/`](docs/mockups/v1.1/README.md): profiles settings, file
   auto-configuration, and session model/cost tracking.

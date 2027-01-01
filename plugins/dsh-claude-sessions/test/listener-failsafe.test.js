@@ -5,7 +5,7 @@ import { continuation, governedBy, refreshContinuation } from '../src/deliver.js
 import '../src/import.js'
 import { loadPack } from '../src/instructions.js'
 import { rulesText } from '../src/notice-template.js'
-import { createSession, createSessions } from './fakes/dsh.js'
+import { createSession, pluginSessions } from './fakes/dsh.js'
 import { importedSession, makeDelivery, plainSession, rulesFile, skillFile, skillOf, withNotice } from './helpers/delivery.js'
 
 // AC-51: the listener runs for every agent of the Host, so whatever breaks
@@ -134,7 +134,7 @@ test('an older load never overwrites a newer one', async (t) => {
 
 test('failing services around the pack are contained', async (t) => {
   const cases = {
-    skills: { exposeSkills: boom }, parents: { sessions: { get: boom, prepare: createSessions().prepare } }, tools: { tools: { get: boom } },
+    skills: { exposeSkills: boom }, parents: { sessions: { get: boom, prepare: pluginSessions().prepare } }, tools: { tools: { get: boom } },
   }
   for (const [name, services] of Object.entries(cases)) {
     const delivery = makeDelivery(t, { files: FILES, services })
@@ -157,7 +157,7 @@ test('a payload without a usable agent is contained', async (t) => {
 })
 
 test('the canary reports a changed accessor once, at registration', async (t) => {
-  const { prepare } = createSessions()
+  const { prepare } = pluginSessions()
   const broken = [boom, undefined, (...args) => ({ ...prepare(...args), snapshotEvents: undefined }), (...args) => ({ ...prepare(...args), header: {} })]
   assert.deepEqual(makeDelivery(t).codes, [])
   for (const change of broken) assert.deepEqual(makeDelivery(t, { services: { sessions: { get() {}, prepare: change } } }).codes, ['marker-read-canary-failed'])

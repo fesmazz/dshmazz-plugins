@@ -9,6 +9,7 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { ancestryOf, governedBy, registerDelivery, rootIdOf } from '../../src/deliver.js'
 import { registerHooks } from '../../src/hooks.js'
+import { sessionsOf } from '../../src/host.js'
 import { createLinkBoard } from '../../src/links-board.js'
 import { createChildLimits } from '../../src/links-limit.js'
 import { createMessageBound } from '../../src/links-messages.js'
@@ -29,9 +30,10 @@ export const treeOf = (count, options) => (at) => family(at.project, count, opti
 /** Register the delivery, the rules, the tool limit and the teammates on `ctx`. */
 export function wire(ctx, { config, seam, home, rowConfig, count = () => {} }) {
   const board = createLinkBoard()
-  registerDelivery(ctx, { config, seam, home, count, linkText: board.textFor, sessions: ctx.sessions, persistence: ctx.sessionPersistence, subagents: ctx.subagents, agents: ctx.agents, tools: ctx.tools })
+  registerDelivery(ctx, { config, seam, home, count, linkText: board.textFor, sessions: sessionsOf(ctx), persistence: ctx.sessionPersistence, subagents: ctx.subagents, agents: ctx.agents, tools: ctx.tools })
   const limits = createChildLimits({ tools: ctx.tools, ancestryOf, namesOf: ctx.subagents.namesOf })
   const teammates = createTeammates({ subagents: ctx.subagents, agents: ctx.agents, limits })
+  ctx.on('agent/created', teammates.onCreated, { prepend: true })
   ctx.on('agent/created', limits.onCreated)
   ctx.tools.guard(limits.guard)
   ctx.on('agent/pre-step', teammates.onPreStep, { prepend: true })

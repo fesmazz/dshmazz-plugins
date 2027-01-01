@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { visibleTools } from '../src/host.js'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { isErr } from '../src/result.js'
@@ -73,7 +74,7 @@ test('a child sees and can use the tools of the root and no other one', async (t
     let seen
     const ran = []
     await setup.message(nameOf(setup, n), async (agent) => {
-      seen = setup.ctx.tools.definitions(agent).map(({ name }) => name)
+      seen = visibleTools(setup.ctx.tools, agent).map(({ name }) => name)
       for (const name of [...TOOL_NAMES, 'deploy']) if ((await setup.run(agent, name)).ran) ran.push(name)
     })
     assert.deepEqual([seen.sort(), ran.sort()], [['read', 'send_message'], ['read', 'send_message']])

@@ -11,9 +11,14 @@
  * DSH gives each new subagent a first message and a turn. A restored child must
  * wait instead, so `createTeammates` has an `agent/pre-step` listener that takes
  * this message out of the step. DSH then ends the turn without a call of the model.
+ *
+ * DSH before 0.3 asks the provider for the history of a child and starts it with that.
+ * Later ones start every child empty, so its history is added to the stored log after
+ * the first turn, while no agent of it lives. DSH reads the log when the child gets work.
  */
 
 import { registerCodes } from './codes.js'
+import { noticeTextOf, readMarker } from './continuation.js'
 import { cleanWarnings } from './display.js'
 import { LOCAL_ID_PATTERN } from './format.js'
 import { readCharge } from './gate.js'
@@ -33,6 +38,9 @@ registerCodes('links-restore', {
 
 const PROVIDER = 'claude-import'
 const LABEL = 'Restored linked session'
+/** How long a new child may take to end its first, empty turn and to close. */
+const CLOSE_TIMEOUT_MS = 30_000
+const CLOSE_POLL_MS = 20
 const labelOf = (localId) => `${LABEL} ${localId}`
 /** What a child is told in the case that DSH does not ask our listener. */
 const STANDBY_TEXT = 'Continue standing by; wait for instructions.'
@@ -43,6 +51,8 @@ const changed = () => err('child-changed', 'The transcript is not the one that w
 const changedBeside = () => err('child-changed', 'A file beside the transcript of the linked session, such as that of its title, changed while it was read. Restore it again.')
 /** The user was asked about this linked session alone and just now, so the question is what has to be repeated. */
 export const stale = () => err('stale-preview', 'A transcript, a file beside it, the project rules or the model changed after you were asked, so nothing was restored. Restore it again; the question then shows it as it is now.')
+const noHistory = () => failed('The linked session was started, but its history could not be added, so the teammate is empty. Preview the original session again and confirm it with `reimport`, then restore it in the new Session.')
+const unconfirmed = () => new Error('claude-sessions: only a confirmed linked session can be restored')
 const failed = (message) => err('child-failed', message)
 const noTeammates = () => err('unsupported-dsh', 'DSH could not list the teammates of this Session. Nothing was restored.')
 export const tooMany = () => err('too-large', 'This Session would have more restored linked sessions than links.maxChildren.')
@@ -58,9 +68,14 @@ export const isRestoredRow = ({ kind, depth, label }) => depth === 1 && (kind ==
 /** The name of a direct teammate. A diagnostic row has it only as its path. */
 export const teammateName = ({ name, path }) => name ?? path
 
-const isStandby = ({ source, content }) => source?.kind === 'user' && content?.[0]?.text === STANDBY_TEXT
+/** Since 0.3 DSH sends the first message as one of the parent and puts a line with its name before the text. */
+const isStandby = ({ source, content }) => ['user', 'agent-message'].includes(source?.kind) && content?.some(({ text }) => text === STANDBY_TEXT) === true
 /** Notices of DSH, such as that of the directory, are no work for the child. */
 const isWork = (message) => ['user', 'agent-message'].includes(message.source?.kind) && !isStandby(message)
+
+/** True for a child that DSH started through our provider. One that was forked from it has a copy of its events first. */
+const isOurs = (session) => session.header.origin === 'subagent'
+  && session.snapshotEvents(session.inheritedEventCount).some(({ type, data }) => type === 'subagent/descriptor' && data.provider === PROVIDER)
 
 /**
  * The provider of restored children for `ctx.subagents` and the start of one child.
@@ -80,13 +95,20 @@ export function createTeammates({ subagents, agents, limits }) {
     name: PROVIDER,
     capabilities: Object.freeze({ agentOptions: false, agentPreset: false, outputSchema: false, depthLimit: true }),
     inheritsParentContext: false,
-    /** Any other start through this provider has no seed and fails. */
+    continuable: true,
+    /** DSH before 0.3 asks here. Any other start through this provider has no seed and fails. */
     async prepareContinuable({ sessionId, parent }) {
       const seed = seeds.get(sessionId)
-      if (seed === undefined || seed.parent !== parent) throw new Error('claude-sessions: only a confirmed linked session can be restored')
+      if (seed === undefined || seed.parent !== parent) throw unconfirmed()
+      seed.isGiven = true
       return { seed: seed.events }
     },
   })
+
+  /** Since 0.3 DSH asks nobody before such a start. A throw here fails it, and then there is no child. */
+  async function onCreated({ agent: { session }, source }) {
+    if (source === 'startup' && !seeds.has(session.id) && isOurs(session)) throw unconfirmed()
+  }
 
   async function onPreStep({ agent, messages }, next) {
     const { id } = agent.session
@@ -106,12 +128,13 @@ export function createTeammates({ subagents, agents, limits }) {
 
   /**
    * Start one child and wait until it is idle again.
-   * @returns {Promise<object>} Result of `{isIdle}`; `isIdle` is false when the
-   *   child took a turn of its own.
+   * @returns {Promise<object>} Result of `{isIdle, hasHistory}`; `isIdle` is false when
+   *   the child took a turn of its own, `hasHistory` when DSH did not ask for the seed.
    */
   async function start({ childId, parent, localId, name, cwd, events, allow, signal }) {
     limits.set(childId, allow)
-    seeds.set(childId, { events, parent })
+    const seed = { events, parent, isGiven: false }
+    seeds.set(childId, seed)
     waiting.add(childId)
     let activation
     try {
@@ -130,21 +153,24 @@ export function createTeammates({ subagents, agents, limits }) {
     } finally {
       seeds.delete(childId)
     }
-    return settle(activation, childId, signal)
+    if (seed.isGiven) return settle(activation, childId, signal)
+    // Without its history the child is nothing, so an abort does not end this waiting.
+    const settled = await settle(activation, childId, AbortSignal.timeout(CLOSE_TIMEOUT_MS))
+    return isErr(settled) ? settled : ok({ ...settled.value, hasHistory: false })
   }
 
   /** The child exists now, so an abort only ends the waiting. */
   async function settle({ result }, childId, signal) {
-    const ended = result.then(({ stopReason }) => ok({ isIdle: !waiting.has(childId) || stopReason === 'refusal' }), () => failed('The linked session was restored but did not come to rest.'))
+    const ended = result.then(({ stopReason }) => ok({ isIdle: !waiting.has(childId) || stopReason === 'refusal', hasHistory: true }), () => failed('The linked session was restored but did not come to rest.'))
       .finally(() => waiting.delete(childId))
     const stopped = new Promise((resolve) => {
-      signal.addEventListener('abort', () => resolve(ok({ isIdle: true })), { once: true })
-      if (signal.aborted) resolve(ok({ isIdle: true }))
+      signal.addEventListener('abort', () => resolve(ok({ isIdle: true, hasHistory: true })), { once: true })
+      if (signal.aborted) resolve(ok({ isIdle: true, hasHistory: true }))
     })
     return Promise.race([ended, stopped])
   }
 
-  return Object.freeze({ provider, onPreStep, childrenOf, start, limits, agentOf: (id) => agents.get(id) })
+  return Object.freeze({ provider, onCreated, onPreStep, childrenOf, start, limits, agentOf: (id) => agents.get(id) })
 }
 
 /** Errors of DSH become codes: their text can name paths. */
@@ -201,6 +227,51 @@ export async function isSameFile(services, entry, { size, mtimeMs, ctimeMs }, si
   return now.value.size > size || (now.value.mtimeMs === mtimeMs && now.value.ctimeMs === ctimeMs)
 }
 
+/** True when no agent of the child lives, so that its log has no other writer. */
+async function isClosed({ teammates }, childId) {
+  const end = Date.now() + CLOSE_TIMEOUT_MS
+  while (teammates.agentOf(childId) !== undefined) {
+    if (Date.now() > end) return false
+    await new Promise((resolve) => { setTimeout(resolve, CLOSE_POLL_MS) })
+  }
+  return true
+}
+
+/** The events of a seed as they follow those of a log: DSH counts events and turns through all of it. */
+function following(events, log) {
+  const turns = log.findLast(({ type }) => type === 'turn/start')?.data.turn ?? 0
+  return events.map(({ seq, data, sourceEventSeqs, ...event }) => ({
+    ...event,
+    seq: seq + log.length,
+    data: typeof data.turn === 'number' ? { ...data, turn: data.turn + turns } : data,
+    ...(sourceEventSeqs !== undefined && { sourceEventSeqs: sourceEventSeqs.map((source) => source + log.length) }),
+  }))
+}
+
+/**
+ * Add the history of a child to its stored log.
+ * @returns {Promise<boolean>} false when it is not there. Nothing is written when the
+ *   marker would stand too late in the log to be found again.
+ */
+async function addHistory(services, childId, { events, stats }) {
+  if (!await isClosed(services, childId)) return false
+  try {
+    const handle = await services.persistence.open(childId, 'write')
+    try {
+      const { events: log } = await handle.read()
+      const added = following(events, log)
+      if (readMarker(noticeTextOf([...log, ...added]))?.transcript !== stats.marker.transcript) return false
+      await handle.append(added)
+      await handle.flush()
+      return true
+    } finally {
+      await handle.close()
+    }
+  } catch {
+    return false
+  }
+}
+
 /** Convert a scanned child to its seed and start it. */
 async function restoreChild(services, { agent, marker, allow, approval }, { localId, entry, file, scanned }, signal) {
   const childId = services.newId()
@@ -219,6 +290,7 @@ async function restoreChild(services, { agent, marker, allow, approval }, { loca
 
   const started = await services.teammates.start({ childId, parent: agent, localId, name: entry.name, cwd: entry.cwd, events, allow, signal })
   if (isErr(started)) return started
+  if (!started.value.hasHistory && !await addHistory(services, childId, built.value.seed)) return noHistory()
   const late = started.value.isIdle ? [] : [{ code: 'child-not-idle', count: 1 }]
   const recorded = await services.ledger.recordContinuation(ledgerEntryOf(stats.marker, childId)).catch(() => undefined)
   if (recorded?.ok !== true) late.push({ code: 'ledger-write-failed', count: 1 })

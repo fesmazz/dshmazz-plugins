@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { emptyUsage, pickAxisMax, projectOf, sessionBreakdown, sessionKind, sumUsage } from '../src/usage.js'
+import { emptyUsage, pickAxisMax, projectOf, sessionBreakdown, sessionKind, sumUsage, usageRecords } from '../src/usage.js'
 
 test('emptyUsage starts every counter at zero', () => {
   assert.deepEqual(emptyUsage(), {
@@ -93,4 +93,12 @@ test('sessionBreakdown adds a category aggregation', () => {
   ]), () => 1)
   assert.equal(breakdown.sessions[0].kind !== undefined, true)
   assert.deepEqual(breakdown.categories.map((category) => category.name).sort(), ['chat', 'sub-agent'])
+})
+
+test('the call that writes the summary of a long session counts with its own model', () => {
+  const events = [
+    { type: 'compaction/summary', time: 5, data: { model: 'deepseek-v4-pro', usage: { inputTokens: 3, outputTokens: 2 } } },
+    { type: 'compaction/summary', time: 6, data: { model: 'deepseek-v4-pro' } },
+  ]
+  assert.deepEqual(usageRecords(events).map(({ model, totalTokens }) => [model, totalTokens]), [['deepseek-v4-pro', 5]])
 })

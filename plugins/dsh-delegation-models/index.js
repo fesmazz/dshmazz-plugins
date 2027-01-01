@@ -2,13 +2,9 @@
  * Host half of the Delegation Models plugin.
  *
  * V1.1 adds one persistent state document (profiles, rates, auto-configure
- * source) and same-origin routes the Web UI reads and writes:
- *
- *   GET  /dsh-delegation-models/state
- *   POST /dsh-delegation-models/profiles
- *   POST /dsh-delegation-models/rates
- *   POST /dsh-delegation-models/source
- *   POST /dsh-delegation-models/overrides
+ * source, session overrides) and routes below `/api/dsh-delegation-models` that the
+ * Web UI reads and writes. They belong to the API channel of DSH, which checks the
+ * login and the origin of each request.
  *
  * Two model-facing tools use the same state: `delegate_model` starts a
  * continuable subagent on a routed model (named profile, agent-type/task-type
@@ -20,27 +16,25 @@
 import { CATALOG } from './src/catalog.js'
 import { detectTeammateRouting } from './src/capabilities.js'
 import { assertAllowed, buildCatalog, normalizeConfig, resolveRoute } from './src/policy.js'
+import { createSessionAgents } from './src/session-agents.js'
 import { mergeProfileRow, normalizeProfiles, profileKey, profilesToPolicy } from './src/profiles.js'
 import { buildParseMessage, buildRepairMessage, extractJson, normalizeParsed, PARSE_SYSTEM, pickParseRoute, REPAIR_SYSTEM } from './src/parse.js'
 import { BUNDLED_RATES, validateRateCard } from './src/rates.js'
 import { summarizeAgents } from './src/report.js'
 import { createStateStore, defaultStateDirectory } from './src/state.js'
-import { sumUsage } from './src/usage.js'
 import { createSourceWatcher } from './src/watcher.js'
 
 /** Cordis plugin name. */
 export const name = 'delegation-models'
 
-/** Tool, delegation, prompt and HTTP carrier services. */
-export const inject = ['agents', 'tools', 'subagents', 'systemPrompt', 'webServer']
+/** Tool, delegation, prompt and authenticated API services. */
+export const inject = ['agents', 'tools', 'subagents', 'systemPrompt', 'connection']
 
 const DELEGATE_TOOL = 'delegate_model'
 const PROFILE_TOOL = 'set_delegation_profile'
-const ROUTE_PREFIX = '/dsh-delegation-models'
-const BODY_LIMIT = 1_000_000
-
-/** Per-session state: a named profile and/or row overrides, keyed by Session id. */
-const sessionOverrides = new Map()
+const ROUTE_PREFIX = '/api/dsh-delegation-models'
+/** Sessions whose overrides are kept; the one that changed longest ago is forgotten first. */
+const MAX_SESSIONS = 200
 
 /** Recent successful delegations per Session, for the monitor. */
 const delegationLog = new Map()
@@ -52,11 +46,6 @@ function isText(value) {
 function sessionIdOf(session) {
   const id = session?.id ?? session?.header?.id
   return typeof id === 'string' ? id : undefined
-}
-
-function overridesOf(session) {
-  const id = sessionIdOf(session)
-  return id === undefined ? undefined : sessionOverrides.get(id)
 }
 
 /** Convert the declaration shorthand into the JSON Schema the registry accepts. */
@@ -110,9 +99,9 @@ function catalogFor(ctx, config) {
 }
 
 /** Apply the session row overrides on top of the catalog. */
-function catalogForSession(ctx, config, session) {
+function catalogForSession(ctx, config, overrides) {
   const catalog = catalogFor(ctx, config)
-  const rows = overridesOf(session)?.rows
+  const rows = overrides?.rows
   if (rows === undefined) return catalog
   for (const [key, override] of Object.entries(rows)) {
     const base = catalog.profiles[key]
@@ -140,46 +129,48 @@ function profileLines(catalog, overrides) {
   return lines.join('\n')
 }
 
-/** Detect how this build can route teammate models. */
+/** A live session that is no subagent, when a request names none. */
+const firstRoot = (agents) => agents.list().find(({ session }) => session.header?.origin !== 'subagent')
+
+/** Detect how this build can route teammate models; undefined while no session is live to look at. */
 function teammateCapability(ctx, agent) {
-  let schemas = []
+  const scope = agent ?? firstRoot(ctx.agents)
+  if (scope === undefined) return undefined
+  let tools = []
   try {
-    const scope = agent ?? ctx.agents.roots()[0]
-    if (scope !== undefined) schemas = ctx.tools.schemas(scope)
+    // DSH 0.3 and later give the definitions of the tools, earlier ones their schemas.
+    tools = typeof ctx.tools.schemas === 'function' ? ctx.tools.schemas(scope) : ctx.tools.getAll(scope)
   } catch {
-    schemas = []
+    tools = []
   }
-  let modelSelection = false
-  try {
-    modelSelection = ctx.get('subagentModelSelection')?.current?.()?.enabled === true
-  } catch {
-    modelSelection = false
-  }
-  return detectTeammateRouting({ schemas, modelSelection })
+  return detectTeammateRouting({ schemas: tools })
+}
+
+const TEAMMATE_LINES = {
+  patched: 'For a teammate delegation, pass provider, model and reasoning_effort from the matching teammate profile row to `spawn_teammate`.',
+  native: 'Teammates are continuable subagents; pass the route of the matching teammate row to `subagent`.',
+  'native-unselected': 'Teammates are continuable subagents, and `subagent` takes no model on this harness; use `delegate_model` with the matching teammate row.',
+  unpatched: 'Teammate route overrides do not apply on this harness build (stock `spawn_teammate`); use `delegate_model` for model-specific work.',
+  unsupported: 'Use `delegate_model` for model-specific work.',
 }
 
 /** The policy block rendered only for scopes that can see `delegate_model`. */
-function promptText(ctx, config, delegateTool, context) {
-  const scope = context === null || context === undefined ? undefined : context.scope
-  if (ctx.tools.get(DELEGATE_TOOL, scope) !== delegateTool) return ''
-  const catalog = catalogFor(ctx, config)
-  if (Object.keys(catalog.profiles).length === 0) return ''
-  const agent = context === null || context === undefined ? undefined : context.agent
+function promptText(ctx, config, overridesOf, delegateTool, context) {
+  if (ctx.tools.get(DELEGATE_TOOL, context?.scope) !== delegateTool) return ''
+  const agent = context?.agent
   const overrides = agent === undefined ? undefined : overridesOf(agent.session)
+  const catalog = catalogForSession(ctx, config, overrides)
+  if (Object.keys(catalog.profiles).length === 0) return ''
   const current = overrides?.profile ?? catalog.defaultProfile
-  const capability = teammateCapability(ctx, agent)
+  const { mode } = teammateCapability(ctx, agent)
   return [
     'Delegation model policy:',
     profileLines(catalog, overrides),
     overrides?.profile === undefined ? `Current delegation default: ${current}.` : `This session was instructed to use profile "${current}" for delegations.`,
-    'When the user names a model, profile, agent type or task type for a delegation, honor it: pass provider+model (and reasoning_effort when named) to `subagent`, or call `delegate_model` with the profile name or agent_type/task_type.',
+    `When the user names a model, profile, agent type or task type for a delegation, honor it: ${mode === 'native' ? 'pass provider+model (and reasoning_effort when named) to `subagent`, or ' : ''}call \`delegate_model\` with provider+model, the profile name or agent_type/task_type.`,
     'When no model is named, call `delegate_model` with the default profile instead of letting the delegation inherit the Lead\'s route.',
     `When the user asks to use one model for all delegations in this session, call \`${PROFILE_TOOL}\` with that profile and use it for later delegations.`,
-    capability.mode === 'patched'
-      ? 'For a teammate delegation, pass provider, model and reasoning_effort from the matching teammate profile row to `spawn_teammate`.'
-      : teammateCapability(ctx, agent).mode.startsWith('native')
-        ? 'Teammates are continuable subagents with native model selection; pass the matching teammate row route through the subagent path.'
-        : 'Teammate route overrides do not apply on this harness build (stock `spawn_teammate`); use `delegate_model` for model-specific work.',
+    TEAMMATE_LINES[mode],
     'Changing the route without naming an effort uses the selected model default.',
   ].join('\n')
 }
@@ -211,10 +202,10 @@ function resolveRequestedRoute(catalog, args, sessionProfile) {
 }
 
 /** Build the `delegate_model` tool for the current state. */
-function delegateTool(ctx, getConfig) {
+function delegateTool(ctx, getConfig, overridesOf) {
   return {
     name: DELEGATE_TOOL,
-    description: 'Start a continuable subagent delegation on a routed model. Use it when the user names a model, profile, agent type or task type for a delegation, or when the default (cheap) profile should apply instead of inheriting the Lead model. The child is a durable continuable subagent: the returned subagentId accepts send_message to steer it while running or continue it after it finishes. Supply profile, agent_type+task_type, or provider+model (and reasoning_effort) together.',
+    description: 'Start a continuable subagent delegation on a routed model. Use it when the user names a model, profile, agent type or task type for a delegation, or when the default (cheap) profile should apply instead of inheriting the Lead model. The child is a durable continuable subagent: send_message with the returned name steers it while running or continues it after it finishes. Supply profile, agent_type+task_type, or provider+model (and reasoning_effort) together.',
     parameters: parametersToSchema({
       description: { type: 'string', required: true, description: 'A short (3-5 word) description of the delegated task, for display.' },
       prompt: { type: 'string', required: true, description: 'The complete, self-contained task for the subagent.' },
@@ -224,6 +215,7 @@ function delegateTool(ctx, getConfig) {
       provider: { type: 'string', description: 'Explicit LLM provider route; supply together with model to override the profile.' },
       model: { type: 'string', description: 'Explicit model id; supply together with provider to override the profile.' },
       reasoning_effort: { type: 'string', description: 'Adapter-owned reasoning effort for the route. Omit to use the profile effort or the model default.' },
+      name: { type: 'string', description: 'Optional name for the subagent: 1 to 32 lower-case letters, digits or hyphens, starting with a letter. Omitted, the harness picks one.' },
       cwd: { type: 'string', description: 'Initial child working directory; omitted inherits the parent directory.' },
     }),
     output: {
@@ -232,6 +224,7 @@ function delegateTool(ctx, getConfig) {
         additionalProperties: false,
         properties: {
           subagentId: { type: 'string' },
+          name: { type: 'string' },
           profile: { type: 'string' },
           provider: { type: 'string' },
           model: { type: 'string' },
@@ -241,7 +234,7 @@ function delegateTool(ctx, getConfig) {
       },
       render: (_args, value) => [{
         type: 'text',
-        text: `started subagent ${value.subagentId} on ${value.provider}/${value.model}${value.reasoningEffort === undefined ? '' : ` @ ${value.reasoningEffort}`}`,
+        text: `started subagent ${value.name ?? value.subagentId} on ${value.provider}/${value.model}${value.reasoningEffort === undefined ? '' : ` @ ${value.reasoningEffort}`}`,
       }],
     },
     isConcurrencySafe: () => true,
@@ -249,8 +242,9 @@ function delegateTool(ctx, getConfig) {
       const parent = exec.agent
       if (parent === undefined) throw new Error(`${DELEGATE_TOOL} requires a calling agent`)
       const config = getConfig()
-      const catalog = catalogForSession(ctx, config, parent.session)
-      const route = resolveRequestedRoute(catalog, args, overridesOf(parent.session)?.profile)
+      const overrides = overridesOf(parent.session)
+      const catalog = catalogForSession(ctx, config, overrides)
+      const route = resolveRequestedRoute(catalog, args, overrides?.profile)
       assertAllowed(route, catalog.allowedModels)
       const llm = ctx.get('llm')
       if (llm !== undefined && typeof llm.resolveCallConfig === 'function') {
@@ -265,19 +259,24 @@ function delegateTool(ctx, getConfig) {
       if (Array.isArray(providers) && !providers.includes(backend)) {
         throw new Error(`subagent provider "${backend}" is not registered; available providers: ${providers.join(', ') || '(none)'}`)
       }
+      const maxDepth = ctx.subagents.resolveMaxDepth?.()
+      const request = {
+        prompt: [{ type: 'text', text: String(args.prompt) }],
+        parent,
+        ...(isText(args.cwd) ? { cwd: args.cwd } : {}),
+        ...(maxDepth === undefined ? {} : { maxDepth }),
+        agentOptions: {
+          provider: route.provider,
+          model: route.model,
+          ...(route.reasoningEffort === undefined ? {} : { reasoningEffort: route.reasoningEffort }),
+        },
+      }
       const activation = await ctx.subagents.startActivation({
         provider: backend,
         label: String(args.description),
-        request: {
-          prompt: [{ type: 'text', text: String(args.prompt) }],
-          parent,
-          ...(isText(args.cwd) ? { cwd: args.cwd } : {}),
-          agentOptions: {
-            provider: route.provider,
-            model: route.model,
-            ...(route.reasoningEffort === undefined ? {} : { reasoningEffort: route.reasoningEffort }),
-          },
-        },
+        ...(isText(args.name) ? { name: args.name } : {}),
+        ...request,
+        request, // DSH 0.2.1 has these fields here, later ones have them beside `provider`.
         signal: exec.signal,
         delivery: 'parent',
       })
@@ -298,6 +297,7 @@ function delegateTool(ctx, getConfig) {
       }
       return {
         subagentId: activation.childId,
+        ...(isText(activation.name) ? { name: activation.name } : {}),
         provider: route.provider,
         model: route.model,
         ...(route.profile === undefined ? {} : { profile: route.profile }),
@@ -308,7 +308,7 @@ function delegateTool(ctx, getConfig) {
 }
 
 /** Build the `set_delegation_profile` tool for the current state. */
-function profileTool(ctx, getConfig) {
+function profileTool(ctx, getConfig, overridesOf, setOverrides) {
   return {
     name: PROFILE_TOOL,
     description: 'Record the delegation model profile for the rest of this session, or clear it. Use it when the user asks that subsequent delegations use a specific model or profile.',
@@ -332,51 +332,20 @@ function profileTool(ctx, getConfig) {
       if (parent === undefined) throw new Error(`${PROFILE_TOOL} requires a calling agent`)
       const id = sessionIdOf(parent.session)
       if (id === undefined) throw new Error(`${PROFILE_TOOL} requires a Session identity`)
-      const existing = sessionOverrides.get(id) ?? { rows: {} }
       if (args.clear === true) {
-        sessionOverrides.set(id, { ...existing, profile: undefined })
+        setOverrides(id, { profile: undefined })
         return { cleared: true }
       }
-      const catalog = catalogFor(ctx, getConfig())
+      const catalog = catalogForSession(ctx, getConfig(), overridesOf(parent.session))
       const name = isText(args.profile) ? args.profile : catalog.defaultProfile
       if (name === undefined) throw new Error('no delegation profile is configured')
       if (!Object.hasOwn(catalog.profiles, name)) {
         throw new Error(`unknown delegation profile "${name}"; available profiles: ${Object.keys(catalog.profiles).join(', ') || '(none)'}`)
       }
-      sessionOverrides.set(id, { ...existing, profile: name })
+      setOverrides(id, { profile: name })
       return { profile: name }
     },
   }
-}
-
-function writeJson(res, status, body) {
-  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
-  res.end(JSON.stringify(body))
-}
-
-function readJson(req) {
-  return new Promise((resolve, reject) => {
-    let size = 0
-    const chunks = []
-    req.on('data', (chunk) => {
-      size += chunk.length
-      if (size > BODY_LIMIT) {
-        reject(new Error('request body too large'))
-        req.destroy()
-        return
-      }
-      chunks.push(chunk)
-    })
-    req.on('end', () => {
-      try {
-        const text = Buffer.concat(chunks).toString('utf8')
-        resolve(text.length === 0 ? {} : JSON.parse(text))
-      } catch {
-        reject(new Error('invalid JSON body'))
-      }
-    })
-    req.on('error', reject)
-  })
 }
 
 function normalizeAllowedModels(value) {
@@ -398,8 +367,19 @@ function normalizeSource(value) {
   }
 }
 
-/** Unique exact routes the client may offer for overrides. */
-function availableModels(state) {
+/** The routes that DSH can call now; none when its catalog cannot be read. */
+async function liveModels(ctx) {
+  try {
+    const llm = ctx.get('llm')
+    const lists = await Promise.allSettled(llm.listProviders().map(({ id }) => llm.listModels(id)))
+    return lists.flatMap(({ value = [] }) => value).map(({ provider, id }) => ({ provider, model: id }))
+  } catch {
+    return []
+  }
+}
+
+/** Unique exact routes the client may offer: those of DSH, or of the rate card without them, and those in use. */
+function availableModels(state, live) {
   const seen = new Set()
   const list = []
   const add = (provider, model) => {
@@ -409,90 +389,10 @@ function availableModels(state) {
     seen.add(key)
     list.push({ provider, model })
   }
-  for (const rate of state.rates?.models ?? []) add(rate.provider, rate.model)
+  for (const route of live.length > 0 ? live : state.rates?.models ?? []) add(route.provider, route.model)
   for (const row of Object.values(state.profiles ?? {})) add(row.provider, row.model)
   for (const route of state.allowedModels ?? []) add(route.provider, route.model)
   return list
-}
-
-/** Committed events of one live Session, or an empty list when unreadable. */
-function eventsOf(session) {
-  try {
-    return typeof session?.snapshotEvents === 'function' ? session.snapshotEvents() : []
-  } catch {
-    return []
-  }
-}
-
-/** The route an agent currently runs on. */
-function routeOf(agent) {
-  const options = agent?.options
-  if (options !== undefined && isText(options.provider) && isText(options.model)) {
-    return { provider: options.provider, model: options.model }
-  }
-  try {
-    const request = agent?.session?.requestContext?.()
-    if (request !== undefined && isText(request.provider) && isText(request.model)) {
-      return { provider: request.provider, model: request.model }
-    }
-  } catch {
-    // Fall through to an unknown route.
-  }
-  return {}
-}
-
-/** Role and display name for one live agent. */
-function identityOf(ctx, agent, root) {
-  if (String(agent.id) === String(root.id)) return { role: 'lead', name: 'lead' }
-  try {
-    const membership = ctx.get('agentTeams')?.membership?.(agent)
-    if (membership !== undefined) return { role: membership.role, name: membership.name ?? String(agent.id) }
-  } catch {
-    // Not a Team member.
-  }
-  const title = agent?.session?.header?.title
-  return { role: 'subagent', name: isText(title) ? title : String(agent.id) }
-}
-
-/** Live agents under one root, including the root. */
-function agentsUnder(ctx, root) {
-  const rootId = String(root.id)
-  const list = []
-  for (const agent of ctx.agents.list()) {
-    let current = agent
-    let depth = 0
-    let under = false
-    while (current !== undefined && depth < 12) {
-      if (String(current.id) === rootId) { under = true; break }
-      const parentId = current.session?.header?.parentSession
-      if (parentId === undefined) break
-      current = ctx.agents.get(parentId)
-      depth += 1
-    }
-    if (under) list.push(agent)
-  }
-  return list
-}
-
-/** Balance from the Token & Balance plugin route, cached briefly. */
-let balanceCache = { at: 0, value: null }
-async function tokenBalance(ctx, sessionId) {
-  const now = Date.now()
-  if (balanceCache.at !== 0 && now - balanceCache.at < 30_000) return balanceCache.value
-  try {
-    const origin = ctx.webServer.getOrigin()
-    const query = sessionId === undefined ? '' : `?sessionId=${encodeURIComponent(sessionId)}`
-    const response = await fetch(`${origin}/dsh-token-balance${query}`, {
-      headers: { accept: 'application/json' },
-      signal: AbortSignal.timeout(4_000),
-    })
-    if (!response.ok) return null
-    const value = await response.json()
-    balanceCache = { at: now, value }
-    return value
-  } catch {
-    return null
-  }
 }
 
 /** The route used to parse rules: the default row, the first row, then the Lead default. */
@@ -541,12 +441,13 @@ async function parseRules(ctx, state, text, signal) {
   const route = parseRouteFor(ctx, state)
   if (route === undefined) throw new Error('no model route is configured for parsing; add a profile or a default model')
   const first = await streamReply(ctx, route, PARSE_SYSTEM, buildParseMessage(text), 8192, signal)
+  const deepseek = route.provider.startsWith('deepseek') ? route.provider : undefined
   const snippet = () => first.reply.replace(/\s+/g, ' ').slice(0, 240)
-  const repairOnce = async () => normalizeParsed(extractJson((await streamReply(ctx, route, REPAIR_SYSTEM, buildRepairMessage(first.reply), 4096, signal)).reply))
+  const repairOnce = async () => normalizeParsed(extractJson((await streamReply(ctx, route, REPAIR_SYSTEM, buildRepairMessage(first.reply), 4096, signal)).reply), deepseek)
   let result
   let didRepair = false
   try {
-    result = normalizeParsed(extractJson(first.reply))
+    result = normalizeParsed(extractJson(first.reply), deepseek)
   } catch (error) {
     if (first.reply.trim().length === 0) {
       throw new Error(`the parser model returned no text${first.reason?.kind === 'max-tokens' ? ' (max tokens reached)' : ''}`)
@@ -563,11 +464,32 @@ async function parseRules(ctx, state, text, signal) {
 }
 
 export function apply(ctx, rawConfig) {
-  const store = createStateStore(defaultStateDirectory())
+  const store = createStateStore(defaultStateDirectory(ctx.get('profileContext')))
   let state = store.read()
   const getConfig = () => mergedConfig(rawConfig, state)
-  const delegate = delegateTool(ctx, getConfig)
-  const profile = profileTool(ctx, getConfig)
+  /** The overrides of a session, without a profile that was removed from the rows since. */
+  const overridesById = (id) => {
+    const overrides = state.sessions[id]
+    if (overrides?.profile === undefined || Object.hasOwn(catalogForSession(ctx, getConfig(), overrides).profiles, overrides.profile)) return overrides
+    return { ...overrides, profile: undefined }
+  }
+  const overridesOf = (session) => overridesById(sessionIdOf(session))
+  /** Change the overrides of a session; they survive a restart of DSH. */
+  const setOverrides = (id, change) => {
+    const { [id]: existing = { rows: {} }, ...others } = state.sessions
+    const kept = Object.entries(others).slice(1 - MAX_SESSIONS)
+    state = store.write({ sessions: { ...Object.fromEntries(kept), [id]: { ...existing, ...change } } })
+    return state.sessions[id]
+  }
+  /** Replace the rows. A default that is not among them any more would name nothing. */
+  const applyProfiles = (profiles, change = {}) => {
+    const defaultProfile = 'defaultProfile' in change ? change.defaultProfile : state.defaultProfile
+    state = store.write({ ...change, profiles, defaultProfile: Object.hasOwn(profiles, defaultProfile ?? '') ? defaultProfile : undefined })
+  }
+  const delegate = delegateTool(ctx, getConfig, overridesOf)
+  const profile = profileTool(ctx, getConfig, overridesOf, setOverrides)
+  const sessionAgents = createSessionAgents((name) => ctx.get(name), ctx.agents)
+  ctx.on('agent/created', sessionAgents.onCreated)
 
   const watcher = createSourceWatcher({
     onChange: async (text) => {
@@ -577,8 +499,7 @@ export function apply(ctx, rawConfig) {
           state = store.write({ source: { ...state.source, lastError: result.errors.join('; ') } })
           return
         }
-        state = store.write({
-          profiles: result.profiles,
+        applyProfiles(result.profiles, {
           source: { ...state.source, text, appliedAt: new Date().toISOString(), lastError: undefined },
         })
       } catch (error) {
@@ -605,226 +526,132 @@ export function apply(ctx, rawConfig) {
     () => ctx.systemPrompt.section({
       name: 'delegation:models',
       order: ctx.systemPrompt.getSectionOrder('TOOL_SUBAGENT'),
-      text: (context) => promptText(ctx, getConfig(), delegate, context),
+      text: (context) => promptText(ctx, getConfig(), overridesOf, delegate, context),
     }),
     'delegation-models: prompt',
   )
 
-  const routes = [
-    {
-      method: 'GET',
-      path: `${ROUTE_PREFIX}/state`,
-      handler: async (req, res) => {
-        const url = new URL(req.url ?? '/', 'http://local')
-        const sessionId = url.searchParams.get('sessionId') ?? undefined
-        writeJson(res, 200, {
-          ok: true,
-          catalog: CATALOG,
-          state: {
-            profiles: state.profiles,
-            defaultProfile: state.defaultProfile,
-            allowedModels: state.allowedModels,
-            rates: state.rates,
-            source: state.source,
-          },
-          availableModels: availableModels(state),
-          bundledRates: BUNDLED_RATES,
-          teammates: teammateCapability(ctx),
-          overrides: sessionId === undefined ? null : sessionOverrides.get(sessionId) ?? null,
-          policy: profilesToPolicy(state.profiles),
-        })
-      },
-    },
-    {
-      method: 'POST',
-      path: `${ROUTE_PREFIX}/profiles`,
-      handler: async (req, res) => {
-        const body = await readJson(req)
-        const result = normalizeProfiles(body.profiles)
-        if (!result.ok) {
-          writeJson(res, 400, { ok: false, errors: result.errors })
-          return
-        }
-        const defaultProfile = isText(body.defaultProfile) ? body.defaultProfile : undefined
-        if (defaultProfile !== undefined && !Object.hasOwn(result.profiles, defaultProfile)) {
-          writeJson(res, 400, { ok: false, errors: [`defaultProfile "${defaultProfile}" is not a profile row`] })
-          return
-        }
-        state = store.write({
-          profiles: result.profiles,
-          defaultProfile,
-          allowedModels: normalizeAllowedModels(body.allowedModels),
-        })
-        writeJson(res, 200, { ok: true, state: { profiles: state.profiles, defaultProfile: state.defaultProfile } })
-      },
-    },
-    {
-      method: 'POST',
-      path: `${ROUTE_PREFIX}/rates`,
-      handler: async (req, res) => {
-        const body = await readJson(req)
-        const result = validateRateCard(body.rates)
-        if (!result.ok) {
-          writeJson(res, 400, { ok: false, errors: result.errors })
-          return
-        }
-        state = store.write({ rates: result.card })
-        writeJson(res, 200, { ok: true, rates: state.rates })
-      },
-    },
-    {
-      method: 'POST',
-      path: `${ROUTE_PREFIX}/source`,
-      handler: async (req, res) => {
-        const body = await readJson(req)
-        const source = normalizeSource(body.source)
-        if (source === undefined) {
-          writeJson(res, 400, { ok: false, errors: ['source must be { kind: "file"|"paste", path?, text?, autoApply? }'] })
-          return
-        }
-        state = store.write({ source })
-        armWatcher()
-        writeJson(res, 200, { ok: true, source: state.source })
-      },
-    },
-    {
-      method: 'GET',
-      path: `${ROUTE_PREFIX}/usage`,
-      handler: async (req, res) => {
-        const url = new URL(req.url ?? '/', 'http://local')
-        const requested = url.searchParams.get('sessionId') ?? undefined
-        const root = requested === undefined ? ctx.agents.roots()[0] : ctx.agents.get(requested)
-        if (root === undefined) {
-          writeJson(res, 404, { ok: false, errors: ['no live Session for the requested id'] })
-          return
-        }
-        const agents = agentsUnder(ctx, root).map((agent) => {
-          const identity = identityOf(ctx, agent, root)
-          const route = routeOf(agent)
-          return {
-            id: String(agent.id),
-            name: identity.name,
-            role: identity.role,
-            provider: route.provider,
-            model: route.model,
-            usage: sumUsage(eventsOf(agent.session)),
-          }
-        })
-        const report = summarizeAgents(agents, state.rates)
-        const token = await tokenBalance(ctx, String(root.id))
-        writeJson(res, 200, {
-          ok: true,
-          sessionId: String(root.id),
-          currency: state.rates.currency,
-          balance: token?.balance ?? null,
-          ...report,
-        })
-      },
-    },
-    {
-      method: 'GET',
-      path: `${ROUTE_PREFIX}/monitor`,
-      handler: async (req, res) => {
-        const url = new URL(req.url ?? '/', 'http://local')
-        const requested = url.searchParams.get('sessionId') ?? undefined
-        const root = requested === undefined ? ctx.agents.roots()[0] : ctx.agents.get(requested)
-        if (root === undefined) {
-          writeJson(res, 404, { ok: false, errors: ['no live Session for the requested id'] })
-          return
-        }
-        const sessionId = String(root.id)
-        const agents = agentsUnder(ctx, root).map((agent) => {
-          const identity = identityOf(ctx, agent, root)
-          const route = routeOf(agent)
-          return {
-            id: String(agent.id),
-            name: identity.name,
-            role: identity.role,
-            status: agent.status ?? null,
-            provider: route.provider,
-            model: route.model,
-            usage: sumUsage(eventsOf(agent.session)),
-          }
-        })
-        const report = summarizeAgents(agents, state.rates)
-        const token = await tokenBalance(ctx, sessionId)
-        const overrides = sessionOverrides.get(sessionId)
-        writeJson(res, 200, {
-          ok: true,
-          sessionId,
-          currency: state.rates.currency,
-          balance: token?.balance ?? null,
-          ...report,
-          enforcement: {
-            teammates: teammateCapability(ctx),
-            sessionProfile: overrides?.profile ?? null,
-            sessionRows: overrides?.rows ?? {},
-            profileRows: Object.keys(state.profiles ?? {}).length,
-            delegations: delegationLog.get(sessionId) ?? [],
-          },
-        })
-      },
-    },
-    {
-      method: 'POST',
-      path: `${ROUTE_PREFIX}/parse`,
-      handler: async (req, res) => {
-        const body = await readJson(req)
-        const text = isText(body.text) ? body.text : state.source?.text
-        if (!isText(text)) {
-          writeJson(res, 400, { ok: false, errors: ['text is required (or save a source first)'] })
-          return
-        }
-        try {
-          const result = await parseRules(ctx, state, text, AbortSignal.timeout(60_000))
-          if (!result.ok) {
-            writeJson(res, 422, { ok: false, errors: result.errors })
-            return
-          }
-          writeJson(res, 200, { ok: true, route: result.route, profiles: result.profiles })
-        } catch (error) {
-          writeJson(res, 502, { ok: false, errors: [error instanceof Error ? error.message : String(error)] })
-        }
-      },
-    },
-    {
-      method: 'POST',
-      path: `${ROUTE_PREFIX}/overrides`,
-      handler: async (req, res) => {
-        const body = await readJson(req)
-        if (!isText(body.sessionId)) {
-          writeJson(res, 400, { ok: false, errors: ['sessionId is required'] })
-          return
-        }
-        const existing = sessionOverrides.get(body.sessionId) ?? { rows: {} }
-        const rows = body.rows !== null && typeof body.rows === 'object' && !Array.isArray(body.rows) ? body.rows : existing.rows
-        sessionOverrides.set(body.sessionId, {
-          profile: isText(body.profile) ? body.profile : existing.profile,
-          rows,
-        })
-        writeJson(res, 200, { ok: true, overrides: sessionOverrides.get(body.sessionId) })
-      },
-    },
-  ]
-
-  for (const route of routes) {
-    ctx.effect(
-      () => ctx.webServer.register({
-        kind: 'exact',
-        path: route.path,
-        handler: async (req, res) => {
-          if (req.method !== route.method) {
-            writeJson(res, 405, { ok: false, errors: [`method ${String(req.method)} is not allowed`] })
-            return
-          }
-          try {
-            await route.handler(req, res)
-          } catch (error) {
-            writeJson(res, 500, { ok: false, errors: [error instanceof Error ? error.message : String(error)] })
-          }
-        },
-      }),
-      `delegation-models: route ${route.path}`,
-    )
+  /** The session of a request, or the first one, with the report on its agents. */
+  async function reportFor(sessionId) {
+    const root = sessionId === undefined ? firstRoot(ctx.agents) : ctx.agents.get(sessionId)
+    if (root === undefined) return undefined
+    const agents = await sessionAgents.read(root)
+    return {
+      ok: true,
+      sessionId: String(root.id),
+      currency: state.rates.currency,
+      balance: await ctx.get('tokenBalance')?.readBalance().catch(() => null) ?? null,
+      ...summarizeAgents(agents, state.rates),
+    }
   }
+
+  const refuse = (status, ...errors) => ({ status, body: { ok: false, errors } })
+  const noSession = () => refuse(404, 'no live Session for the requested id')
+
+  /** `METHOD path` to a handler of `{sessionId, body}` that gives the body of the answer, or `{status, body}`. */
+  const routes = {
+    'GET state': async ({ sessionId }) => ({
+      ok: true,
+      catalog: CATALOG,
+      state: {
+        profiles: state.profiles,
+        defaultProfile: state.defaultProfile,
+        allowedModels: state.allowedModels,
+        rates: state.rates,
+        source: state.source,
+      },
+      availableModels: availableModels(state, await liveModels(ctx)),
+      bundledRates: BUNDLED_RATES,
+      teammates: teammateCapability(ctx, sessionId === undefined ? undefined : ctx.agents.get(sessionId)),
+      overrides: overridesById(sessionId) ?? null,
+      policy: profilesToPolicy(state.profiles),
+    }),
+    'POST profiles': async ({ body }) => {
+      const result = normalizeProfiles(body.profiles)
+      if (!result.ok) return refuse(400, ...result.errors)
+      const defaultProfile = isText(body.defaultProfile) ? body.defaultProfile : undefined
+      if (defaultProfile !== undefined && !Object.hasOwn(result.profiles, defaultProfile)) return refuse(400, `defaultProfile "${defaultProfile}" is not a profile row`)
+      applyProfiles(result.profiles, {
+        defaultProfile,
+        // A save that does not speak of the allowlist leaves it as it is.
+        ...body.allowedModels === undefined ? {} : { allowedModels: normalizeAllowedModels(body.allowedModels) },
+      })
+      return { ok: true, state: { profiles: state.profiles, defaultProfile: state.defaultProfile } }
+    },
+    'POST rates': async ({ body }) => {
+      const result = validateRateCard(body.rates)
+      if (!result.ok) return refuse(400, ...result.errors)
+      state = store.write({ rates: result.card })
+      return { ok: true, rates: state.rates }
+    },
+    'POST source': async ({ body }) => {
+      const source = normalizeSource(body.source)
+      if (source === undefined) return refuse(400, 'source must be { kind: "file"|"paste", path?, text?, autoApply? }')
+      state = store.write({ source: { ...source, ...state.source?.appliedAt === undefined ? {} : { appliedAt: state.source.appliedAt } } })
+      armWatcher()
+      return { ok: true, source: state.source }
+    },
+    'GET usage': async ({ sessionId }) => await reportFor(sessionId) ?? noSession(),
+    'GET monitor': async ({ sessionId }) => {
+      const report = await reportFor(sessionId)
+      if (report === undefined) return noSession()
+      const overrides = overridesById(report.sessionId)
+      return {
+        ...report,
+        enforcement: {
+          teammates: teammateCapability(ctx, ctx.agents.get(report.sessionId)),
+          sessionProfile: overrides?.profile ?? null,
+          sessionRows: overrides?.rows ?? {},
+          profileRows: Object.keys(state.profiles ?? {}).length,
+          delegations: delegationLog.get(report.sessionId) ?? [],
+        },
+      }
+    },
+    'POST parse': async ({ body }) => {
+      const text = isText(body.text) ? body.text : state.source?.text
+      if (!isText(text)) return refuse(400, 'text is required (or save a source first)')
+      try {
+        const result = await parseRules(ctx, state, text, AbortSignal.timeout(60_000))
+        return result.ok ? { ok: true, route: result.route, profiles: result.profiles } : refuse(422, ...result.errors)
+      } catch (error) {
+        return refuse(502, error instanceof Error ? error.message : String(error))
+      }
+    },
+    'POST overrides': async ({ body }) => {
+      if (!isText(body.sessionId)) return refuse(400, 'sessionId is required')
+      const isRows = body.rows !== null && typeof body.rows === 'object' && !Array.isArray(body.rows)
+      return {
+        ok: true,
+        overrides: setOverrides(body.sessionId, {
+          ...isRows ? { rows: body.rows } : {},
+          // null takes the profile of the session away.
+          ...isText(body.profile) || body.profile === null ? { profile: body.profile ?? undefined } : {},
+        }),
+      }
+    },
+  }
+
+  for (const [key, handler] of Object.entries(routes)) {
+    const [method, path] = key.split(' ')
+    ctx.connection.fetch.register({
+      path: `${ROUTE_PREFIX}/${path}`,
+      methods: [method],
+      requestBody: 'buffered',
+      fetch: (request) => answer(request, handler),
+    })
+  }
+}
+
+/** Run a route handler for a request that DSH has admitted. */
+async function answer(request, handler) {
+  let result
+  try {
+    const body = request.method === 'POST' ? JSON.parse(await request.text() || '{}') : {}
+    if (body === null || typeof body !== 'object') throw new SyntaxError('invalid JSON body')
+    result = await handler({ sessionId: new URL(request.url).searchParams.get('sessionId') ?? undefined, body })
+  } catch (error) {
+    result = { status: error instanceof SyntaxError ? 400 : 500, body: { ok: false, errors: [error instanceof Error ? error.message : String(error)] } }
+  }
+  const { status = 200, body = result } = result
+  return Response.json(body, { status, headers: { 'cache-control': 'no-store' } })
 }

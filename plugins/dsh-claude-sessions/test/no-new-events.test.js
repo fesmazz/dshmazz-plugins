@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
 import { SEED_EVENT_TYPES, validateSeed } from '../src/seed.js'
-import { createSessions } from './fakes/dsh.js'
+import { pluginSessions } from './fakes/dsh.js'
 import { MODEL_NAMES, makeModel } from './fixtures/make-model.js'
 import { CWD, SESSION_ID, seedOf } from './helpers/seed.js'
 
@@ -26,6 +26,6 @@ test('every fixture model gives a seed of these types that DSH accepts', () => {
     const { header, events } = seedOf(model)
     assert.deepEqual(events.filter(({ type }) => !TEN.includes(type)), [], name)
     assert.deepEqual(validateSeed(events, header), { ok: true, value: true }, name)
-    assert.doesNotThrow(() => createSessions().prepare(SESSION_ID, { seed: events, meta: { cwd: CWD, createdAt: header.createdAt } }), name)
+    assert.doesNotThrow(() => pluginSessions().prepare(SESSION_ID, { seed: events, meta: { cwd: CWD, createdAt: header.createdAt } }), name)
   }
 })

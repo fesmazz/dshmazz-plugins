@@ -46,3 +46,11 @@ test('normalizeApiKeyBalance reports an unavailable account without inventing a 
 test('walletsOf drops malformed wallet entries', () => {
   assert.deepEqual(walletsOf([{ currency: 'USD' }, null, 'x']), [{ currency: 'USD', balance: null }])
 })
+
+test('the wallet in the currency of the prices is the one that is shown', () => {
+  const wallets = [{ currency: 'CNY', balance: '1' }, { currency: 'USD', balance: '2' }]
+  const shown = (currency) => normalizeAccountBalance({ status: 'ready', value: wallets }, currency).total
+  assert.deepEqual([shown('USD'), shown('CNY'), shown('EUR'), shown(undefined)], ['2', '1', '1', '1'])
+  const body = { balance_infos: [{ currency: 'CNY', total_balance: '1' }, { currency: 'USD', total_balance: '2' }] }
+  assert.deepEqual([normalizeApiKeyBalance(body, 'USD').total, normalizeApiKeyBalance(body).total], ['2', '1'])
+})

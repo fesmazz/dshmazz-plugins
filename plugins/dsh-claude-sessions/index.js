@@ -13,7 +13,7 @@ import { commandDefinition, guideSection } from './src/commands.js'
 import { normalizeConfig } from './src/config.js'
 import { ancestryOf, governedBy, refreshContinuation, registerDelivery, rootIdOf } from './src/deliver.js'
 import { registerHooks } from './src/hooks.js'
-import { isSupportedHost, serviceOf } from './src/host.js'
+import { isSupportedHost, serviceOf, sessionsOf } from './src/host.js'
 import { openProject } from './src/instructions.js'
 import { createLinkBoard } from './src/links-board.js'
 import { createChildLimits } from './src/links-limit.js'
@@ -54,7 +54,7 @@ export function apply(ctx, rawConfig) {
   const board = createLinkBoard()
   registerDelivery(ctx, {
     config, seam, home,
-    sessions: serviceOf(ctx, 'sessions'),
+    sessions: sessionsOf(ctx),
     persistence: serviceOf(ctx, 'sessionPersistence'),
     tools: serviceOf(ctx, 'tools'),
     agents,
@@ -73,6 +73,8 @@ export function apply(ctx, rawConfig) {
   // A restored linked session: its tools are limited before its first turn, which is empty.
   const limits = createChildLimits({ tools: serviceOf(ctx, 'tools'), ancestryOf, namesOf: subagents.namesOf })
   const teammates = createTeammates({ subagents, agents, limits })
+  // First of all listeners: the others read the marker that this history holds.
+  ctx.on('agent/created', teammates.onCreated, { prepend: true })
   ctx.on('agent/created', async (payload) => {
     await limits.onCreated(payload)
     // Not awaited: it only adds lines to a later prompt, and DSH would hold the agent for it.

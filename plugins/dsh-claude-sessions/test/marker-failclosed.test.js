@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { continuation, governedBy } from '../src/deliver.js'
 import { loadPack } from '../src/instructions.js'
-import { createSessions } from './fakes/dsh.js'
+import { pluginSessions } from './fakes/dsh.js'
 import { importedSession, makeDelivery, plainSession, withNotice } from './helpers/delivery.js'
 import { allowFirst, makePolicy } from './helpers/policy.js'
 
@@ -76,7 +76,7 @@ test('a subagent of a damaged Session, and one without a known parent, stay gove
 })
 
 test('the canary at the start reports a missing accessor once', (t) => {
-  const { prepare } = createSessions()
+  const { prepare } = pluginSessions()
   const { codes, logged } = makeDelivery(t, { services: { sessions: { get() {}, prepare: (...args) => ({ ...prepare(...args), snapshotEvents: undefined }) } } })
   assert.deepEqual([codes, logged], [['marker-read-canary-failed'], ['claude-sessions: marker-read-canary-failed']])
 })

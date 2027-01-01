@@ -35,8 +35,8 @@ import { err, isErr, ok } from './result.js'
 
 /** `source.kind` of every message this plugin writes into a Session. */
 export const SOURCE_KIND = 'claude-sessions'
-/** The seed notice is looked for in this many leading events. */
-export const NOTICE_WINDOW = 16
+/** The seed notice is looked for in this many leading events. Since DSH 0.3 those of a restored child's start come first. */
+export const NOTICE_WINDOW = 32
 /** Highest re-import suffix; after it the caller answers `id-collision`. */
 export const MAX_IMPORTS = 9
 /** Entries in the skills line. */

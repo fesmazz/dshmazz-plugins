@@ -17,6 +17,7 @@
 
 import { registerCodes } from './codes.js'
 import { denial } from './denial.js'
+import { visibleTools } from './host.js'
 
 registerCodes('links-limit', {
   restrict: 'error',
@@ -37,7 +38,7 @@ const TEXTS = Object.freeze({
 
 /**
  * @param {object} services
- * @param {{definitions: Function}} services.tools - `ctx.tools`.
+ * @param {object} services.tools - `ctx.tools`.
  * @param {(agent: object) => {session: object, marker?: object, isUncertain?: boolean}[]} services.ancestryOf - of deliver.js.
  * @param {(agent: object) => {self: string}|undefined} [services.namesOf] - of `ctx.subagents`.
  */
@@ -48,7 +49,7 @@ export function createChildLimits({ tools, ancestryOf, namesOf }) {
   /** The agents whose context has the restriction. */
   const restricted = new WeakSet()
 
-  const namesFor = (agent) => tools.definitions(agent).map(({ name }) => name)
+  const namesFor = (agent) => visibleTools(tools, agent).map(({ name }) => name)
 
   /**
    * Put the limit on a live agent. DSH then hides the other tools; the guard

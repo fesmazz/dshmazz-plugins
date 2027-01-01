@@ -127,16 +127,21 @@ export function isPeak(timeMs, rates = DEFAULT_RATES) {
   return rates.peakHoursUtc.some(([start, end]) => hour >= start && hour < end)
 }
 
-/** Resolve the list-price row for one model, falling back to the flash row. */
+/** Earlier model names that DeepSeek bills as Flash (see `docs` of the rate table). */
+const isFlashAlias = (model) => /^deepseek-v4-flash\b/.test(model)
+
+/** The list-price row of one model, or undefined when the table has no price for it. */
 export function modelRates(rates, model) {
-  if (rates.models[model] !== undefined) return rates.models[model]
-  if (rates.models['deepseek-flash'] !== undefined) return rates.models['deepseek-flash']
-  return Object.values(rates.models)[0]
+  return rates.models[model] ?? (isFlashAlias(model) ? rates.models['deepseek-flash'] : undefined)
 }
 
-/** The peak or off-peak row that applies at `timeMs`. */
+/** True when the table has a price for the model. */
+export const isPriced = (rates, model) => modelRates(rates, model) !== undefined
+
+/** The peak or off-peak row that applies at `timeMs`; undefined without a price. */
 export function ratesFor(rates, model, timeMs) {
   const definition = modelRates(rates, model)
+  if (definition === undefined) return undefined
   return isPeak(timeMs, rates) ? definition.peak : definition.offPeak
 }
 
@@ -146,11 +151,12 @@ export function ratesFor(rates, model, timeMs) {
  * @param model - provider model id.
  * @param timeMs - epoch milliseconds of the request.
  * @param usage - token counts, in the harness spelling.
- * @returns cost in `rates.currency`, or 0 for malformed input.
+ * @returns cost in `rates.currency`, or 0 for malformed input and for a model without a price.
  */
 export function costOfUsage(rates, model, timeMs, usage) {
   if (usage === null || typeof usage !== 'object') return 0
   const row = ratesFor(rates, model, timeMs)
+  if (row === undefined) return 0
   const perMillion = 1_000_000
   const cost =
     (finiteNumber(usage.inputTokens, 0) * row.cacheMiss +
