@@ -7,6 +7,9 @@
  *   may also require what the browser module table of DSH offers;
  * - `shelf.js` takes from `node:fs` only functions that read, each by its name;
  * - network globals only in `client.js`, which asks the routes of this plugin;
+ * - no raw HTML and no script address in `client.js`, which has the origin of DSH, and no
+ *   `allow-same-origin` anywhere (threat model, T1 and T22);
+ * - no route on the web server of DSH, which asks for no login (page-and-tab.md, section 5);
  * - no renamed import from a file or network module, and no loading at run time.
  *
  * It reads text and does not parse, so it is a guard against mistakes and not
@@ -46,12 +49,18 @@ const IMPORT_RE = new RegExp([
 const DYNAMIC_IMPORT_RE = new RegExp(String.raw`(?<![.\w$])import${GAP}\(`, 'g')
 /** `require` with anything but one plain text, or given to something else. */
 const OPEN_REQUIRE_RE = new RegExp(String.raw`(?<![.\w$])require\b(?!${GAP}\(${GAP}(['"])[^'"\n]+\1${GAP}\))`, 'g')
+/** How DSH hands `require` to a browser file: a parameter and no use of it. */
+const REQUIRE_PARAMETER = 'factory(require) {'
 const HIDDEN_LOAD_RE = /\b(?:getBuiltinModule|createRequire|eval)\b|\bnew\s+Function\b|\bprocess\s*(?:\?\.|\.)\s*(?:binding|_linkedBinding|dlopen)\b|\bprocess\s*(?:\?\.\s*)?\[|\{[^{}]*\b(?:binding|dlopen)\b[^{}]*\}\s*=\s*process\b/g
 const LISTEN_RE = /\b(?:createServer|createSocket)\s*\(|\.listen\s*\(/g
 
 const NET_GLOBALS = 'fetch|WebSocket|WebSocketStream|EventSource|XMLHttpRequest|WebTransport|RTCPeerConnection|sendBeacon'
 /** A network global by its bare name (not as a property or a key), or through the global object. */
 const NET_GLOBAL_RE = new RegExp(String.raw`(?<![.\w$'"-])(?:${NET_GLOBALS})\b(?!\s*:)|\b(?:globalThis|global|window|self|navigator)\s*(?:\?\.|\.)\s*(?:${NET_GLOBALS})\b|\b(?:globalThis|global)\s*(?:\?\.\s*)?\[`, 'g')
+
+const RAW_HTML_RE = /\b(?:dangerouslySetInnerHTML|innerHTML|outerHTML|insertAdjacentHTML|createContextualFragment|setHTMLUnsafe|parseHTMLUnsafe|DOMParser|srcdoc|srcDoc)\b|\bdocument\s*\.\s*write(?:ln)?\b|javascript:/g
+const SAME_ORIGIN_RE = /allow-same-origin/g
+const OPEN_ROUTE_RE = /\bwebServer\b/g
 
 /** True when a match stands in a line that is a comment from its start. */
 function isInComment(text, index) {
@@ -90,10 +99,16 @@ export function scanCode(text, file) {
     else if (!(file === 'client.js' && BROWSER_MODULES.has(specifier))) report(index, 'imports a package')
   }
   reportAll(DYNAMIC_IMPORT_RE, 'loads a module at run time')
-  reportAll(OPEN_REQUIRE_RE, 'loads a module whose name cannot be checked')
+  for (const { index } of text.matchAll(OPEN_REQUIRE_RE)) {
+    const isParameter = file === 'client.js' && text.startsWith(REQUIRE_PARAMETER, index - 'factory('.length)
+    if (!isParameter && !isInComment(text, index)) report(index, 'loads a module whose name cannot be checked')
+  }
   reportAll(HIDDEN_LOAD_RE, 'loads code in a way that cannot be checked')
   if (!NET_OWNERS.has(file)) reportAll(LISTEN_RE, 'opens a port')
   if (file !== 'client.js') reportAll(NET_GLOBAL_RE, 'uses the network')
+  else reportAll(RAW_HTML_RE, 'puts raw HTML or a script address into the page of DSH')
+  reportAll(SAME_ORIGIN_RE, 'would give a page the origin of DSH')
+  reportAll(OPEN_ROUTE_RE, 'uses the web server of DSH, which asks for no login')
   return problems
 }
 

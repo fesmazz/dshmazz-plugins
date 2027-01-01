@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Artefatos",
-    "description": "Páginas HTML feitas pelo agente, guardadas com as suas versões. Em desenvolvimento: ainda não acrescenta nada ao DSH."
+    "description": "Páginas HTML feitas pelo agente, guardadas com as suas versões, em uma aba ao lado da conversa. Em desenvolvimento: as páginas ficam ocultas até que o teste de segurança passe no seu navegador."
   }
 }

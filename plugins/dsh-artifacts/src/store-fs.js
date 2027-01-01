@@ -134,6 +134,12 @@ export function createStoreFiles({ dataRoot, backend = fs, lockWaitMs = LOCK_WAI
     return (await ifPresent(api.lstat(path)))?.isDirectory() === true
   }
 
+  /** The real path of a folder outside the store, or undefined when there is none. */
+  async function realFolder(path) {
+    const real = await ifPresent(api.realpath(path))
+    return real !== undefined && await isFolder(real) ? real : undefined
+  }
+
   // ---- reading ----
 
   /**
@@ -503,5 +509,5 @@ export function createStoreFiles({ dataRoot, backend = fs, lockWaitMs = LOCK_WAI
     return new Map(sizes.filter((entry) => entry !== undefined))
   }
 
-  return { openRoot, readArtifact, readAll, bytesOf, readVersionFile, commitArtifact, commitVersion, commitMeta, discard, withLock, cleanUp }
+  return { openRoot, realFolder, readArtifact, readAll, bytesOf, readVersionFile, commitArtifact, commitVersion, commitMeta, discard, withLock, cleanUp }
 }

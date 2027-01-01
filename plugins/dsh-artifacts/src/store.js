@@ -367,6 +367,27 @@ export function createStore({ dataRoot, limits, now = Date.now, backend, lockWai
       }, 'store-place-unsafe')
     },
 
+    /** Whether the store folder can be used now; one that does not exist yet can. */
+    place() {
+      return answer(async () => {
+        await files.openRoot()
+        return {}
+      }, 'store-place-unsafe')
+    },
+
+    /**
+     * The real path of a Session's folder, by which artifacts know their workspace (TL-1).
+     * @param {unknown} folder - the `cwd` of the Session header.
+     * @returns {Promise<object>} `workspace`, or `no-workspace`.
+     */
+    workspaceOf(folder) {
+      return answer(async () => {
+        const workspace = isWorkspace(folder) ? await files.realFolder(folder) : undefined
+        if (!isWorkspace(workspace)) throw new Refusal('no-workspace')
+        return { workspace }
+      }, 'no-workspace')
+    },
+
     /** The change number of this start (ST-18). */
     revision: () => ok({ revision: changes }),
 

@@ -64,6 +64,18 @@ test('a network global is refused outside the browser file', () => {
   for (const text of ['ctx.connection.fetch.register(route)', 'const route = { path, fetch: answer }', '// fetch the page\n', '/**\n * fetch of a route\n */', "const name = 'fetch'", 'prefetch(x)']) assert.ok(!isRefused(text), text)
 })
 
+test('raw HTML and script addresses are refused in the browser file', () => {
+  for (const text of ['<div dangerouslySetInnerHTML={x} />', 'node.innerHTML = title', 'node.outerHTML = x', "node.insertAdjacentHTML('beforeend', x)", 'document.write(x)', 'document.writeln(x)', 'range.createContextualFragment(x)', 'new DOMParser()', "h('iframe', { srcDoc: x })", "const href = 'javascript:x'"]) assert.ok(isRefused(text, 'client.js'), text)
+  for (const text of ["h('p', null, title)", 'node.textContent = title', "h('iframe', { src })", '// no innerHTML here']) assert.ok(!isRefused(text, 'client.js'), text)
+})
+
+test('a page with the origin of DSH and a route without a login are refused everywhere', () => {
+  for (const file of ['client.js', 'src/page.js', 'src/routes.js', 'index.js']) {
+    assert.ok(isRefused("const sandbox = 'allow-scripts allow-same-origin'", file), file)
+    assert.ok(isRefused('ctx.webServer.register(route)', file), file)
+  }
+})
+
 test('programs, workers, packages and loading at run time are refused everywhere', () => {
   for (const text of [
     "import { spawn } from 'node:child_process'", "import { Worker } from 'node:worker_threads'", "import vm from 'vm'",
@@ -73,6 +85,11 @@ test('programs, workers, packages and loading at run time are refused everywhere
   ]) for (const file of ['src/store-fs.js', 'src/launcher.js', 'src/proxy.js', 'index.js', 'client.js']) assert.ok(isRefused(text, file), `${file}: ${text}`)
   assert.ok(!isRefused("const react = require('react')", 'client.js'))
   assert.ok(isRefused("const react = require('react')", 'index.js'))
+  // The parameter by which DSH gives `require` is no use of it.
+  const wrapper = (body) => `load({\n  factory(require) {\n    ${body}\n  },\n})`
+  assert.ok(!isRefused(wrapper("const react = require('react')"), 'client.js'))
+  for (const body of ['const load = require', 'run(require)', 'factory(require)', "require('fs')"]) assert.ok(isRefused(wrapper(body), 'client.js'), body)
+  assert.ok(isRefused(wrapper(''), 'src/tool.js'))
   assert.ok(!isRefused("import x from '../index.js'"))
 })
 

@@ -3,8 +3,6 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import * as plugin from '../index.js'
-import { createDsh, DSH_VERSIONS } from './fakes/dsh.js'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const readText = (file) => readFileSync(join(ROOT, file), 'utf8')
@@ -26,7 +24,7 @@ test('the bundle patch inserts this package', () => {
 test('every exported file ships', () => {
   assert.ok(existsSync(join(ROOT, manifest.exports['.'])))
   assert.ok(existsSync(join(ROOT, manifest.exports['./icon'])))
-  assert.deepEqual(manifest.files, ['index.js', 'src/*.js', 'cordis.patch.yml', 'locale/*.json', 'icon.svg', 'CHANGELOG.md'])
+  assert.deepEqual(manifest.files, ['index.js', 'client.js', 'src/*.js', 'cordis.patch.yml', 'locale/*.json', 'icon.svg', 'CHANGELOG.md'])
 })
 
 test('the texts exist in English and Portuguese with the same keys', () => {
@@ -36,15 +34,3 @@ test('the texts exist in English and Portuguese with the same keys', () => {
     assert.ok(Object.values(meta).every((value) => typeof value === 'string' && value.length > 0))
   }
 })
-
-for (const version of DSH_VERSIONS) {
-  test(`on ${version} the plugin adds nothing and does not throw`, () => {
-    for (const config of [undefined, null, {}, 'wrong', { 'artifacts.enabled': 'maybe' }]) {
-      const { ctx, recorded } = createDsh(version)
-      assert.equal(plugin.apply(ctx, config), undefined)
-      assert.deepEqual(recorded(), { tools: [], guards: 0, routes: [], tabs: [], slots: [], skills: [] })
-    }
-    assert.equal(plugin.name, 'artifacts')
-    assert.deepEqual(plugin.inject, [])
-  })
-}

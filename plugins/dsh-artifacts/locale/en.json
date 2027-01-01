@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Artifacts",
-    "description": "HTML pages made by the agent, kept with their versions. In development: it adds nothing to DSH yet."
+    "description": "HTML pages made by the agent, kept with their versions, in a tab beside the chat. In development: pages stay hidden until the safety test has passed for your browser."
   }
 }
