@@ -27,7 +27,7 @@ import { posix } from 'node:path'
 import { registerCodes } from './codes.js'
 import { denial } from './denial.js'
 import { isOk } from './result.js'
-import { createMeter, matchPermissions, pathArguments } from './settings.js'
+import { MAX_PATHS, absolutePath, createMeter, matchPermissions, pathArguments } from './settings.js'
 
 registerCodes('policy', {
   'rule-ask': 'info',
@@ -35,9 +35,6 @@ registerCodes('policy', {
   'rule-deny': 'info',
 })
 
-/** Paths of one call that are resolved; a call with more is not followed. */
-export const MAX_PATHS = 256
-const MAX_PATH_CHARS = 8192
 /** Missing directories above a new file that are followed. */
 const MAX_MISSING_LEVELS = 64
 
@@ -68,12 +65,6 @@ async function realPathOf(path, { realpath, lstat }) {
     current = posix.dirname(current)
   }
   return null
-}
-
-function absolutePath(path, base) {
-  if (path.length > MAX_PATH_CHARS || path.includes('\0') || path.startsWith('~')) return null
-  if (path.startsWith('/')) return posix.resolve(path)
-  return typeof base === 'string' && base.startsWith('/') ? posix.resolve(base, path) : null
 }
 
 /** The lexical absolute paths a call names, `null` for what cannot be read. */
