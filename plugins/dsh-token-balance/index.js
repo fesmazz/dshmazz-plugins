@@ -41,6 +41,7 @@ const BALANCE_URL = 'https://api.deepseek.com/user/balance'
 const BALANCE_CACHE_MS = 30_000
 const BALANCE_TIMEOUT_MS = 8_000
 const API_KEY_REF = 'DEEPSEEK_API_KEY'
+const BUILD_WAIT_MS = 15_000
 const REPORT_CACHE_MS = 30_000
 const REPORT_CACHE_LIMIT = 16
 const HOUR_MS = 3_600_000
@@ -305,7 +306,8 @@ export function apply(ctx, config = {}) {
   /** Reports are built one after the other: two at once would read and cache the same sessions for different ranges. */
   function inTurn(build) {
     const built = building.then(build)
-    building = built.catch(() => {})
+    // A read that never ends holds the next report only for a while.
+    building = Promise.race([built.catch(() => {}), new Promise((resolve) => { setTimeout(resolve, BUILD_WAIT_MS).unref() })])
     return built
   }
 
