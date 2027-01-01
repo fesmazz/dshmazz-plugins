@@ -5,6 +5,7 @@ import { linkSync, mkdirSync, renameSync, symlinkSync, writeFileSync } from 'nod
 import { join } from 'node:path'
 import { createGate, loadPack, parseImports, resolveImport } from '../src/instructions.js'
 import { load, makeProject } from './helpers/project.js'
+import { startWork } from './helpers/work-time.js'
 
 // AC-18 to AC-20 and the user-folder allowlist: an instruction file of a
 // poisoned clone reaches nothing outside its project and cannot exhaust the
@@ -265,10 +266,10 @@ test('10,000 tokens: 64 are followed, the rest is counted', async (t) => {
 })
 
 test('parsing hostile text takes linear time', () => {
-  const started = process.hrtime.bigint()
+  const done = startWork()
   const runs = Array.from({ length: 700 }, (_, i) => '`'.repeat(i + 1)).join(' ')
   for (const text of ['`'.repeat(262144), '` '.repeat(131072), runs, '@'.repeat(262144), ' @'.repeat(131072), `@a${'.'.repeat(262144)}`, '~~~\n'.repeat(65536)]) parseImports(text)
-  assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 5000)
+  done()
 })
 
 test('imported text that gives orders stays inside its section and changes no label', async (t) => {

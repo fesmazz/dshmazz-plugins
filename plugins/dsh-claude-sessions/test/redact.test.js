@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { redact, PATTERN_BOUNDS } from '../src/redact.js'
 import { runLines } from './fixtures/golden-harness.js'
 import './helpers/umask.js'
+import { startWork } from './helpers/work-time.js'
 
 // AC-13: every class of 5a, built at run time so no token-shaped literal exists
 // in the repository (AC-34 scans for them), both modes, no matched text in any
@@ -129,12 +130,12 @@ test('masked text and the diagnostic built from counts never carry the matched t
 
 test('a backtracking-shaped input (dense near-miss anchors) completes in bounded time', () => {
   const spam = ('TOKEN' + 'x').repeat(20000) // 120k chars, no "=" so no match
-  const start = Date.now()
-  const { text, counts } = redact(spam, 'mask')
-  const elapsed = Date.now() - start
+  const done = startWork()
+  // Without the time budget of `redact`, which a busy machine can use up.
+  const { text, counts } = redact(spam, 'mask', { timeBudgetMs: Infinity })
   assert.equal(text, spam, 'no real secret was present')
   assert.equal(counts.size, 0)
-  assert.ok(elapsed < 2000, `took ${elapsed}ms`)
+  done()
 })
 
 test('PATTERN_BOUNDS declares a finite forward bound for every class (no unbounded quantifier)', () => {

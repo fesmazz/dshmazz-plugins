@@ -4,9 +4,9 @@ import { mkdirSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { hasCode } from '../src/codes.js'
 import { createRulePolicy } from '../src/policy.js'
-import { MAX_PATHS } from '../src/settings.js'
-import { compileRule } from '../src/settings.js'
+import { MAX_PATHS, compileRule } from '../src/settings.js'
 import { allowFirst, makePolicy, settingsFile } from './helpers/policy.js'
+import { startWork } from './helpers/work-time.js'
 
 // AC-24, AC-25, T-28 (hooks-policy 5): imported rules restrict a continued
 // Session and nothing else, and they never grant.
@@ -391,7 +391,7 @@ test('10,000 rules, a 1 MB pattern and backtracking shapes end within a fixed ti
     shapes: Array.from({ length: 1000 }, () => rule('bash', `${'*a'.repeat(200)}!`)),
     regex: [rule('bash', '(a+)+$'), rule('read', '(a+)+$')],
   }
-  const started = performance.now()
+  const done = startWork()
   for (const [name, deny] of Object.entries(sets)) {
     const { onPreExecute, guard } = createRulePolicy({
       governedBy: () => ({ rules: { deny, ask: [] }, cwdLocal: tree.project, projectRoot: tree.project }), seam: tree.seam, home: tree.home, report() {},
@@ -402,7 +402,7 @@ test('10,000 rules, a 1 MB pattern and backtracking shapes end within a fixed ti
       assert.equal(guard(exec) === undefined, kind === 'allow', `${name} ${tool}`)
     }
   }
-  assert.ok(performance.now() - started < 5000)
+  done()
 })
 
 test('the packs of a joined entry share one work budget', async (t) => {

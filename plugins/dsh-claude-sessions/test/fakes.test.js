@@ -15,7 +15,6 @@ import {
   createSessionLookup,
   createSessionPersistence,
   createSessions,
-  createSubagents,
   createSystemPrompt,
   createWorkspaceRegistry,
   interpolatePrompt,
@@ -342,25 +341,86 @@ test('fake ctx records registrations, guards and listeners', () => {
   assert.equal(ctx.get('approval'), ctx.approval)
 })
 
-test('subagents service records provider, activation, message and restriction', async () => {
-  const subagents = createSubagents()
-  const disposer = subagents.registerProvider({ name: 'claude-import', prepareContinuable: () => ({}) })
+const CHILD_SEED = [{ type: 'turn/start', seq: 0, time: 0, data: { turn: 1 } }, { type: 'turn/end', seq: 1, time: 0, data: { turn: 1, reason: { kind: 'completed' } } }]
+const PROVIDER = { name: 'claude-import', capabilities: { depthLimit: true }, prepareContinuable: async () => ({ seed: CHILD_SEED }) }
+
+/** A root agent of a fake context, and a start with the fields DSH needs. */
+function subagentSetup() {
+  const ctx = createFakeCtx()
+  const { subagents } = ctx
+  const root = createAgent({ session: createSession('root', { version: 4, id: 'root', createdAt: 0, cwd: '/work/root', isSeeded: false }) })
+  const signal = new AbortController().signal
+  const start = (change = {}) => subagents.startActivation({
+    provider: 'claude-import', name: 'child', label: 'l', cwd: '/work/child', prompt: [{ type: 'text', text: 'go' }], parent: root, delivery: 'caller', signal, ...change,
+  })
+  return { ctx, subagents, root, signal, start }
+}
+
+test('the subagents service refuses what DSH refuses', async () => {
+  const { subagents, start } = subagentSetup()
+  await assert.rejects(start(), { code: 'NO_PROVIDER' })
+  const disposer = subagents.registerProvider(PROVIDER)
   assert.equal(subagents.getProvider('claude-import').name, 'claude-import')
   assert.throws(() => subagents.registerProvider({ name: 'claude-import', start: () => {} }), /already registered/)
   assert.throws(() => subagents.registerProvider({ name: 'noop' }), /start or prepareContinuable/)
-
-  const child = await subagents.startActivation({ provider: 'claude-import', name: 'child', cwd: '/Users/example/work/demo' })
-  subagents.setChildMarker('child', 'marker-1')
-  assert.equal(child.marker, 'marker-1')
-  assert.equal((await subagents.listDescendants('root')).length, 1)
-
-  await subagents.sendMessage('root', 'child', 'hello')
-  subagents.restrict({ allow: ['Read'] })
-  assert.equal(subagents.messages.length, 1)
-  assert.equal(subagents.restrictions.length, 1)
-
+  await assert.rejects(start({ prompt: undefined }), TypeError)
+  await assert.rejects(start({ agentPreset: 'x' }), { code: 'UNSUPPORTED_CAPABILITY' })
+  for (const name of ['lead', 'Child', '', 'a/b', 'x'.repeat(33)]) await assert.rejects(start({ name }), { code: 'INVALID_AGENT_NAME' }, name)
+  await assert.rejects(start({ maxDepth: 0 }), { name: 'SubagentDepthError' })
+  await assert.rejects(start({ signal: AbortSignal.abort() }), { name: 'AbortError' })
+  await start()
+  await assert.rejects(start(), { code: 'DUPLICATE_AGENT_NAME' })
   disposer()
   assert.equal(subagents.getProvider('claude-import'), undefined)
+})
+
+test('a started child takes a turn at once, unless a listener empties its step', async () => {
+  const { ctx, subagents, start } = subagentSetup()
+  subagents.registerProvider(PROVIDER)
+  const order = []
+  ctx.on('agent/created', async ({ source }) => { order.push(source) })
+  subagents.turn = async () => { order.push('model') }
+  const child = await start()
+  assert.equal((await child.result).stopReason, 'completed')
+  assert.deepEqual([order, subagents.modelCalls.length, subagents.notices.length], [['startup', 'model'], 1, 0])
+  ctx.on('agent/pre-step', async () => ({ kind: 'enter', messages: [] }))
+  const quiet = await start({ name: 'quiet', delivery: 'parent' })
+  await quiet.result
+  assert.deepEqual([subagents.modelCalls.length, subagents.notices.length], [1, 1], 'the notice is that of DSH')
+  assert.deepEqual((await subagents.listDescendants('root')).map(({ name, depth }) => [name, depth]), [['child', 1], ['quiet', 1]])
+})
+
+test('a child has the header directory of its parent and keeps its own in an event', async () => {
+  const { ctx, subagents, root, signal, start } = subagentSetup()
+  subagents.registerProvider(PROVIDER)
+  const seen = []
+  ctx.on('agent/created', async ({ agent, source }) => { seen.push([source, agent]) })
+  const { childId, result } = await start()
+  await result
+  const [[, first]] = seen
+  assert.deepEqual([first.session.header.cwd, first.session.header.origin, first.session.header.parentSession], ['/work/root', 'subagent', 'root'])
+  const own = first.session.snapshotEvents(first.session.inheritedEventCount)
+  assert.equal(own.find(({ type }) => type === 'working-directory/change').data.cwd, '/work/child')
+  await subagents.sendMessage(root, await subagents.resolveName(root, 'child'), [{ type: 'text', text: 'hi' }], { signal })
+  await subagents.lastRun
+  assert.deepEqual([seen.length, seen[1][0], seen[1][1] !== first, seen[1][1].session.id], [2, 'resume', true, childId])
+  await assert.rejects(subagents.sendMessage(root, 'nobody', [], { signal }), { code: 'NOT_RESUMABLE' })
+})
+
+test('a restriction follows the rules of DSH', () => {
+  const { tools } = createFakeCtx()
+  for (const name of ['read', 'bash']) tools.register({ name })
+  const agent = createAgent({ tools })
+  const names = () => tools.definitions(agent).map(({ name }) => name)
+  assert.throws(() => agent.ctx.tools.restrict({}), /no-op/)
+  assert.throws(() => agent.ctx.tools.restrict({ allow: ['read', 'nothing'] }), /unknown/)
+  assert.throws(() => agent.ctx.tools.restrict({ allow: ['run_code'] }), /reserved/)
+  assert.deepEqual([names(), agent.restrictions], [['read', 'bash'], []])
+  tools.registerFor(agent, { name: 'own' })
+  agent.ctx.tools.restrict({ allow: ['read'] })
+  assert.deepEqual(names(), ['read', 'own'], 'a tool of the agent itself stays')
+  agent.ctx.tools.restrict({ allow: [] })
+  assert.deepEqual([names(), tools.get('read', agent), tools.get('read')?.name], [['own'], undefined, 'read'])
 })
 
 test('agent exposes session events, a settable marker and steer', () => {

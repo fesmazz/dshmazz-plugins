@@ -88,6 +88,27 @@ const degradedFields = (state, rules) => ({
   state, rules, text: degradedText({ state, hasRules: hasRules({ rules }) }), warnings: [{ code: 'marker-degraded', count: 1 }],
 })
 
+const isCount = (value) => Number.isSafeInteger(value) && value >= 0
+
+/** Events of its own that a restored child gets before its first turn. */
+const OWN_WINDOW = 16
+
+/**
+ * The directory that was confirmed for a Session. DSH gives a subagent the header
+ * directory of its parent. That of a restored child is the change that DSH writes
+ * to its log at the start, after the seed and before any turn; a change that the
+ * child makes later is none.
+ */
+function confirmedCwd({ session, entry: { marker }, own }) {
+  const { header } = session
+  if (marker?.role !== 'child' || header.origin !== 'subagent') return header.cwd
+  const from = session.inheritedEventCount
+  const events = own ?? (isCount(from) ? session.snapshotEvents(from, from + OWN_WINDOW) : [])
+  const firstTurn = events.findIndex(({ type }) => type === 'turn/start')
+  const change = events.slice(0, firstTurn < 0 ? undefined : firstTurn).find(({ type }) => type === 'working-directory/change')
+  return change?.data.cwd ?? header.cwd
+}
+
 /** The state of a Session from its first events; throws when they cannot be read. */
 function readNotice(session) {
   const events = session.snapshotEvents(0, NOTICE_WINDOW)
@@ -164,6 +185,8 @@ function ownerOf(agent, host) {
 /**
  * The node of an agent and its ancestors, the nearest first.
  * `isLost` when a subagent stands at the end, so its parent is not known.
+ * `hasGap` when a Session between two of them, or the end, may be missing. Below a
+ * root that was never imported nothing of this plugin can be missing.
  */
 function lineageOf(agent) {
   const chain = []
@@ -171,14 +194,15 @@ function lineageOf(agent) {
   while (node !== undefined && chain.length <= MAX_ANCESTORS) {
     chain.push(node)
     // An ordinary fork of a continued Session has its own copy of the marker and leads its own tree.
-    if (node.entry.marker !== undefined && !isSubagent(node)) return { chain, isLost: false }
+    if (node.entry.marker !== undefined && !isSubagent(node)) return { chain, isLost: false, hasGap: false }
     node = parentOf(node)
   }
   const last = chain.at(-1)
-  if (last === undefined || !isSubagent(last)) return { chain, isLost: false }
+  if (last === undefined || !isSubagent(last)) return { chain, isLost: false, hasGap: false }
   last.owner ??= ownerOf(agent, chain[0].host)
-  if (last.owner === undefined) return { chain, isLost: node === undefined }
-  return { chain: chain.includes(last.owner) ? chain : [...chain, last.owner], isLost: false }
+  if (last.owner === undefined) return { chain, isLost: node === undefined, hasGap: true }
+  const hasGap = last.owner.entry.state !== 'unmarked' && last.session.header.parentSession !== last.owner.session.id
+  return { chain: chain.includes(last.owner) ? chain : [...chain, last.owner], isLost: false, hasGap }
 }
 
 // ---- accessors ----
@@ -304,6 +328,22 @@ export function rootIdOf(agent) {
 }
 
 /**
+ * The Session of an agent and those it comes from, the nearest first, up to the
+ * one that leads the tree or the last one that is known.
+ * @param {object} agent - a live DSH agent.
+ * @returns {{session: object, marker: object|undefined, isUncertain: boolean}[]}
+ *   `isUncertain` when a Session is missing in the chain, or when this subagent has a
+ *   marker that cannot be read: a restored child may then be there unseen.
+ */
+export function ancestryOf(agent) {
+  const { chain, hasGap } = lineageOf(agent)
+  return chain.map((node) => {
+    const { session, entry: { marker, state } } = node
+    return { session, marker, isUncertain: hasGap || (isSubagent(node) && marker === undefined && state !== 'unmarked') }
+  })
+}
+
+/**
  * Read the marker and the pack of the agent's Session again (command `refresh`).
  * @param {object} agent - a live DSH agent.
  * @returns {Promise<Continuation|undefined>} as `continuation`; `degraded` when the
@@ -326,7 +366,7 @@ function endsBefore(work, signal) {
 }
 
 function createLoader(services, count) {
-  const { config, seam, home, tools, persistence, exposeSkills, loadPack = loadProjectPack, deadline = (ms) => AbortSignal.timeout(ms) } = services
+  const { config, seam, home, tools, persistence, exposeSkills, linkText = () => '', loadPack = loadProjectPack, deadline = (ms) => AbortSignal.timeout(ms) } = services
   /** The running reads of stored parents by Session id, for siblings that are created together. */
   const parentReads = new Map()
   const limits = { maxBytes: config['delivery.maxBytes'], maxToolLines: config['toolMap.noticeMaxLines'] }
@@ -352,8 +392,8 @@ function createLoader(services, count) {
     const isCurrent = () => node.loading === ticket
     node.entry = newEntry(node.session, { ...node.entry, linked: readLinked(node.notice, { maxChildren: config['links.maxChildren'] }) })
     try {
-      // The directory was chosen at import; it is used as it stands and never mapped again.
-      const pack = await loadPack({ cwdLocal: node.session.header.cwd, config, home }, seam)
+      // The directory was confirmed by the user; it is used as it stands and never mapped again.
+      const pack = await loadPack({ cwdLocal: confirmedCwd(node), config, home }, seam)
       if (!isCurrent()) return
       if (isErr(pack)) {
         count('listener-failed', pack.code)
@@ -377,7 +417,7 @@ function createLoader(services, count) {
     node.waiting = undefined
     for (const agent of agents) {
       try {
-        const exposed = await exposeSkills(agent, readSkillEntries(node.notice), node.session.header.cwd)
+        const exposed = await exposeSkills(agent, readSkillEntries(node.notice), confirmedCwd(node))
         if (isErr(exposed)) count(exposed.code)
         const added = isErr(exposed) ? [{ code: exposed.code, count: 1 }] : exposed.value.warnings
         if (added.length > 0) node.entry = newEntry(node.session, { ...node.entry, warnings: [...node.entry.warnings, ...added] })
@@ -411,6 +451,7 @@ function createLoader(services, count) {
     try {
       const { events } = await handle.read(0, NOTICE_WINDOW, { signal })
       stored = nodeOf({ id, header: handle.header, snapshotEvents: () => events })
+      if (stored.entry.marker?.role === 'child' && handle.inheritedEventCount > 0) stored.own = (await handle.read(handle.inheritedEventCount, OWN_WINDOW, { signal })).events
     } finally {
       await handle.close()
     }
@@ -490,15 +531,17 @@ function createLoader(services, count) {
   }
 
   /**
-   * The text for one prompt. Tools can come and go, so their lines are not cached
-   * with the pack. When DSH cannot say which tools there are, the lines are missing.
+   * The text for one prompt. Tools can come and go and linked sessions are restored
+   * later, so their lines are not cached with the pack. When DSH cannot say which
+   * tools there are, the lines are missing.
    */
   function textFor(node, agent) {
-    if (node.entry.state !== 'marked' || node.pack === undefined || typeof tools?.get !== 'function') return node.entry.text
+    if (node.entry.state !== 'marked' || node.pack === undefined) return node.entry.text
     try {
-      const toolLines = missingToolLines((name) => tools.get(name, agent) !== undefined)
-      const key = toolLines.join('\n')
-      if (node.rendered?.key !== key) node.rendered = { key, text: instructionText(node.pack, { ...limits, toolLines }) }
+      const toolLines = typeof tools?.get === 'function' ? missingToolLines((name) => tools.get(name, agent) !== undefined) : []
+      const links = linkText(node.session.id, node.entry.linked)
+      const key = [...toolLines, links].join('\n')
+      if (node.rendered?.key !== key) node.rendered = { key, text: instructionText(node.pack, { ...limits, toolLines, links }) }
       return node.rendered.text
     } catch {
       countOnce(node, 'listener-failed')
@@ -547,6 +590,8 @@ function canReadMarker(sessions) {
  * @param {object} [services.tools] - `ctx.tools`, for the lines on missing tools.
  * @param {object} [services.agents] - `ctx.agents`; agents that exist already are
  *   handled too, as after a reload of the plugin.
+ * @param {(sessionId: string, linked: object) => string} [services.linkText] - the
+ *   lines on the linked sessions, `textFor` of `createLinkBoard`.
  * @param {string} [services.home]
  * @param {Function} [services.loadPack] - default `loadPack` of instructions.js.
  * @param {Function} services.exposeSkills - that of `createSkillExposure`.

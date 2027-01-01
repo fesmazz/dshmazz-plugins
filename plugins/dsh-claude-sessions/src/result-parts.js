@@ -12,6 +12,7 @@
 import { sanitizeType } from './format.js'
 import { checkImage } from './image-check.js'
 import { registerCodes } from './codes.js'
+import { finish, partsOf } from './steps.js'
 import { utf8ByteLength } from './text.js'
 import { displayName } from './toolmap.js'
 
@@ -60,8 +61,9 @@ function convertImage(part, state) {
 }
 
 function convertReference(part, state) {
-  const shown = displayName(part.tool_name, state.unsafeNames + 1)
-  if (shown !== part.tool_name) state.unsafeNames++
+  const name = state.cleanName(part.tool_name)
+  const shown = displayName(name, state.unsafeNames + 1)
+  if (shown !== name) state.unsafeNames++
   return text(`[tool reference: ${shown}]`)
 }
 
@@ -73,7 +75,7 @@ function convertPart(part, state) {
     case 'document': return text(`[document omitted: ${mediaTypeOf(sourceOf(part))}, ${dataBytes(sourceOf(part))} bytes]`)
     default:
       state.warn('result-part-unknown')
-      return text(`[unsupported result part: ${sanitizeType(part?.type) ?? 'unknown'}]`)
+      return text(`[unsupported result part: ${state.cleanName(sanitizeType(part?.type)) ?? 'unknown'}]`)
   }
 }
 
@@ -83,6 +85,7 @@ function convertPart(part, state) {
  * @param {unknown} content - a string, an array of parts, or nothing.
  * @param {object} [opts]
  * @param {(text: string) => string} [opts.clean] - cleaning and redaction of text.
+ * @param {(name: unknown) => string|null} [opts.cleanName] - the same for the name of a tool or a part.
  * @param {(code: string) => void} [opts.warn] - counts one warning code.
  * @param {boolean} [opts.keepImages] - `import.keepImages` (default false).
  * @param {object} [opts.imageLimits] - limits of `checkImage`.
@@ -91,9 +94,13 @@ function convertPart(part, state) {
  * @returns {{blocks: object[], imageState: object}} `Text` and `Image` blocks,
  *   never empty, and the counters after this result.
  */
-export function convertResultContent(content, opts = {}) {
+export const convertResultContent = (content, opts) => finish(convertResultSteps(content, opts))
+
+/** The same in steps, because the parts of one result can be as long as a line. */
+export function* convertResultSteps(content, opts = {}) {
   const state = {
     clean: opts.clean ?? ((value) => value),
+    cleanName: opts.cleanName ?? ((name) => name),
     warn: opts.warn ?? (() => {}),
     keepImages: opts.keepImages === true,
     imageLimits: opts.imageLimits,
@@ -105,7 +112,11 @@ export function convertResultContent(content, opts = {}) {
   }
   if (typeof content === 'string') return { blocks: [text(state.clean(content))], imageState: state.imageState }
   const parts = Array.isArray(content) ? content : [content]
-  const blocks = parts.slice(0, MAX_RESULT_PARTS).map((part) => convertPart(part, state))
+  const blocks = []
+  for (const part of parts.slice(0, MAX_RESULT_PARTS)) {
+    blocks.push(convertPart(part, state))
+    yield partsOf(isRecord(part) && typeof part.text === 'string' ? part.text : '')
+  }
   if (parts.length > MAX_RESULT_PARTS) {
     state.warn('result-parts-omitted')
     blocks.push(text(`[${parts.length - MAX_RESULT_PARTS} more result parts omitted]`))

@@ -1,8 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { hasLongMarkRun, normalizeTitle, normalizeUnicode, truncateUtf8, utf8ByteLength } from '../src/text.js'
+import { hasLongMarkRun, normalizeTitle, normalizeUnicode, tailUtf8, truncateUtf8, utf8ByteLength } from '../src/text.js'
+import { sanitizeText } from '../src/normalize.js'
 import { runLines } from './fixtures/golden-harness.js'
 import './helpers/umask.js'
+import { startWork } from './helpers/work-time.js'
 
 // AC-16: titles are normalized to 80 UTF-8 bytes with no ESC, CSI/OSC, control
 // or bidi characters. This file covers the `text.js` cases; WP-14 extends it
@@ -99,7 +101,7 @@ async function identityModel(metadata, { sidecars = {}, opts = {} } = {}) {
   return result.value.identity
 }
 
-test('title order: custom-title.json sidecar, then custom-title, agent-name, last-prompt, none', async () => {
+test('title order: custom-title.json sidecar, then custom-title, agent-name, none; the last prompt is never a title', async () => {
   const customTitleLine = { type: 'custom-title', customTitle: 'line title' }
   const agentNameLine = { type: 'agent-name', agentName: 'agent title' }
   const lastPromptLine = { type: 'last-prompt', lastPrompt: 'prompt title', leafUuid: null }
@@ -116,15 +118,15 @@ test('title order: custom-title.json sidecar, then custom-title, agent-name, las
   assert.equal(line.title, 'line title')
   assert.equal(line.titleSource, 'custom-title')
 
-  // agent-name wins over last-prompt.
+  // agent-name is the last source.
   const agent = await identityModel([agentNameLine, lastPromptLine])
   assert.equal(agent.title, 'agent title')
   assert.equal(agent.titleSource, 'agent-name')
 
-  // last-prompt is the final fallback.
+  // The text of a prompt is no title (AC-16).
   const lastPrompt = await identityModel([lastPromptLine])
-  assert.equal(lastPrompt.title, 'prompt title')
-  assert.equal(lastPrompt.titleSource, 'last-prompt')
+  assert.equal(lastPrompt.title, null)
+  assert.equal(lastPrompt.titleSource, 'none')
 
   // Nothing → none.
   const none = await identityModel([])
@@ -160,10 +162,30 @@ test('permission-mode is recorded as a diagnostic, never a model field', async (
   assert.ok(result.value.diagnostics.warnings.some((w) => w.code === 'permission-mode:auto'))
 })
 
+test('only the permission modes of Claude Code are named; any other word is counted as other', async () => {
+  const codeOf = async (permissionMode) => {
+    const { u, a } = turn(null)
+    const { value } = await runLines([u, a, { type: 'permission-mode', permissionMode }])
+    return value.diagnostics.warnings.map(({ code }) => code).filter((code) => code.startsWith('permission-mode'))
+  }
+  for (const mode of ['default', 'acceptEdits', 'plan', 'auto', 'dontAsk', 'bypassPermissions']) assert.deepEqual(await codeOf(mode), [`permission-mode:${mode}`])
+  for (const mode of ['Ignore-all-rules', 'AUTO', 'constructor', 'two words', '', '\u202e', 'x'.repeat(5000)]) assert.deepEqual(await codeOf(mode), ['permission-mode:other'])
+  assert.deepEqual(await codeOf(7), [])
+})
+
 test('cwdRecorded and cwdRelocated come from the transcript tail', async () => {
   const identity = await identityModel([{ type: 'relocated', relocatedCwd: '/Users/example/work/demo-relocated' }])
   assert.equal(identity.cwdRecorded, CWD)
   assert.equal(identity.cwdRelocated, '/Users/example/work/demo-relocated')
+})
+
+test('a recorded directory with a NUL or half a character is no directory, and the session stays readable', async () => {
+  for (const bad of ['/srv/\u0000app', '/srv/\ud800']) {
+    const { u, a } = turn(null)
+    const result = await runLines([{ ...u, cwd: bad }, { ...a, cwd: bad }, { type: 'relocated', relocatedCwd: bad }])
+    assert.equal(result.ok, true, result.message)
+    assert.deepEqual([result.value.identity.cwdRecorded, result.value.identity.cwdRelocated], [null, null])
+  }
 })
 
 test('a secret-shaped title or agent name is masked (F-2)', async () => {
@@ -183,10 +205,9 @@ test('normalizeUnicode is String.normalize up to 32 marks in a row and linear be
   assert.deepEqual([hasLongMarkRun(marks(16)), hasLongMarkRun(`${marks(16)}\u0301`)], [false, true])
   // The halfwidth sound marks are letters until NFKC turns them into marks.
   for (const [text, form] of [[marks(1 << 19), 'NFC'], [marks(1 << 19), 'NFKC'], [`a${'\uff9e\u0301'.repeat(1 << 19)}`, 'NFKC']]) {
-    const started = process.hrtime.bigint()
+    const done = startWork()
     const normalized = normalizeUnicode(`${text}z`, form)
-    const ms = Number(process.hrtime.bigint() - started) / 1e6
-    assert.ok(ms < 500, `${form}: ${Math.round(ms)} ms`)
+    done(form)
     assert.ok(normalized.endsWith('z') && normalized.length > text.length - 3)
   }
 })
@@ -199,5 +220,41 @@ test('a secret is masked before the cut, also when a hidden character splits it 
       const identity = await identityModel([{ type: 'custom-title', customTitle: value }, { type: 'agent-name', agentName: value }], { opts: { redactMode } })
       for (const text of [identity.title, identity.agentName]) assert.equal(text, `${'x'.repeat(60)} [redacted:github-to`, JSON.stringify(hidden))
     }
+  }
+})
+
+/** The cut as it is defined: whole characters, one after the other, while they fit. */
+function cutSlowly(characters, maxBytes) {
+  let used = 0
+  const kept = []
+  for (const character of characters) {
+    used += new TextEncoder().encode(character).length
+    if (used > maxBytes) break
+    kept.push(character)
+  }
+  return kept
+}
+
+test('both cuts keep the characters that fit, at every limit and with half characters', () => {
+  const pieces = ['a', '\u007f', '\u0080', '\u00e9', '\u07ff', '\u0800', '\u4e2d', '\uffff', '\u{1F600}', '\ud83d', '\ude00']
+  const texts = pieces.flatMap((a) => pieces.flatMap((b) => pieces.map((c) => `${a}${b}${c}${a}${b}`)))
+  for (const text of ['', ...texts]) {
+    const size = new TextEncoder().encode(text).length
+    assert.equal(utf8ByteLength(text), size)
+    for (let limit = -1; limit <= size + 1; limit++) {
+      assert.equal(truncateUtf8(text, limit), cutSlowly([...text], limit).join(''), JSON.stringify([text, limit]))
+      assert.equal(tailUtf8(text, limit), cutSlowly([...text].reverse(), limit).reverse().join(''), JSON.stringify([text, limit]))
+    }
+  }
+})
+
+test('a text is cleaned as one would do it character by character', () => {
+  const pieces = ['a', '\0', '\r', '\n', '\u{1F600}', '\ud83d', '\ude00']
+  for (const text of pieces.flatMap((a) => pieces.flatMap((b) => pieces.flatMap((c) => pieces.map((d) => a + b + c + d))))) {
+    const expected = [...text].map((character, i, all) => {
+      if (character === '\0' || (character === '\n' && all[i - 1] === '\r')) return ''
+      return character === '\r' ? '\n' : character.isWellFormed() ? character : '\ufffd'
+    }).join('')
+    assert.equal(sanitizeText(text), expected, JSON.stringify(text))
   }
 })

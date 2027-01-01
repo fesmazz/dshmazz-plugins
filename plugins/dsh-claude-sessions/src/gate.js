@@ -14,8 +14,9 @@ import { err, ok } from './result.js'
 // `too-large` belongs to the import and `aborted` to the reader.
 registerCodes('gate', { busy: 'error' })
 
-/** Bytes of one node of a scan table (session-import 4.3). */
-export const NODE_BYTES = 200
+/** Bytes of one node of a scan table, with its entry in the index by uuid, as measured
+ * on Node 22 (session-import 4.3). */
+export const NODE_BYTES = 320
 /** Copies that DSH makes of the selected lines (digest D-S 7). */
 export const IMPORT_EXPANSION = 4
 const CHARGE_FLOOR = 1024 * 1024
@@ -63,7 +64,7 @@ export function createGate({ budgetBytes, unload }) {
       reserve(bytes) {
         // What this work holds already will not come back while it waits.
         if (own + bytes > budgetBytes) return err('too-large', 'The session needs more memory than import.budgetBytes allows. Choose fewer linked sessions or raise import.budgetBytes; a smaller `window` does not help.')
-        if (used + bytes > budgetBytes) return err('busy', 'Other previews or imports use the memory budget now. Try again when they have ended.')
+        if (used + bytes > budgetBytes) return err('busy', 'import.budgetBytes has no room for one more session now: by default only one is read at a time. Another preview or import, or a page or search of a linked session, is running. Try again when it has ended.')
         used += bytes
         own += bytes
         return ok(hold(() => {

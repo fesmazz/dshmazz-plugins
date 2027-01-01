@@ -22,6 +22,7 @@ import { SOURCE_KIND, checkLinked, cleanSkillEntries, markerOf, readLinked, read
 import { plainTitle } from './display.js'
 import { noticeMessage, noticeSummary, noticeText, resultNoteMessage, summaryText } from './notice-template.js'
 import { err, ok } from './result.js'
+import { finish, finishWithBreaks } from './steps.js'
 import { utf8ByteLength } from './text.js'
 import { classify, displayName, mapCall, mapResult } from './toolmap.js'
 
@@ -99,14 +100,15 @@ function titleOf({ title, lastAtMs }, nowMs, prefix) {
  * Decide once how every call is shown, because the notice at the start already
  * needs the last plan.
  */
-function mapCalls(model, { config, linked, available }) {
+function* mapCalls(model, { config, linked, available }) {
   const names = new Map(Object.entries(linked).map(([localId, { name }]) => [localId, name]))
-  const unsafe = [...new Set(model.tools.map(({ name }) => name).filter((name) => displayName(name, 1) !== name))]
+  const unsafe = new Map([...new Set(model.tools.map(({ name }) => name).filter((name) => displayName(name, 1) !== name))].map((name, index) => [name, index + 1]))
   const mappings = new Map()
   let lastPlan = null
   for (const block of model.entries.flatMap((entry) => (entry.kind === 'assistant' ? entry.blocks : []))) {
     if (block.type !== 'tool_use') continue
-    const mapping = mapCall(block, { config, linked: names, available, unknownIndex: unsafe.indexOf(block.name) + 1 })
+    const mapping = mapCall(block, { config, linked: names, available, unknownIndex: unsafe.get(block.name) ?? 0 })
+    yield
     mappings.set(block, mapping)
     if (mapping.kind === 'call' && mapping.dsh === 'todo_write') lastPlan = mapping.arguments.todos
   }
@@ -229,7 +231,8 @@ class SeedWriter {
   }
 }
 
-/** Turns the entries of one model into events through a `SeedWriter`. */
+/** Turns the entries of one model into events through a `SeedWriter`. One message can
+ * hold thousands of calls, so its methods are generators with a step for each block. */
 class Conversion {
   constructor(model, writer, { mappings, images, config }) {
     this.writer = writer
@@ -253,10 +256,11 @@ class Conversion {
     return textBlock(IMAGE_PLACEHOLDER)
   }
 
-  entry(entry) {
+  * entry(entry) {
+    yield
     switch (entry.kind) {
       case 'user': return this.prompt(entry)
-      case 'assistant': return this.assistant(entry)
+      case 'assistant': return yield* this.assistant(entry)
       case 'notice': return this.notice(entry)
       default: return undefined // the summary is written first, a result with its call
     }
@@ -278,7 +282,7 @@ class Conversion {
     this.writer.hold(noticeMessage(entry), entry.tsMs)
   }
 
-  assistant({ blocks, model, tsMs }) {
+  * assistant({ blocks, model, tsMs }) {
     const content = []
     const calls = []
     const notes = []
@@ -301,8 +305,8 @@ class Conversion {
     if (content.length === 0) return this.warn('empty-assistant')
     this.counts.assistantMessages++
     this.writer.assistant(content, model, tsMs)
-    this.answers(calls)
-    return this.noteResults(notes)
+    yield* this.answers(calls)
+    return yield* this.noteResults(notes)
   }
 
   countMapping(mapping) {
@@ -316,19 +320,21 @@ class Conversion {
   }
 
   /** All calls of the message, then all recorded results in call order. */
-  answers(calls) {
+  * answers(calls) {
     const seqs = calls.map(({ call }) => this.writer.call(call))
-    calls.forEach(({ call, mapping, result }, index) => {
+    for (const [index, { call, mapping, result }] of calls.entries()) {
+      yield
       const mapped = mapResult(mapping, result.blocks, result.isError, this.toolConfig)
       const blocks = mapped.blocks.map((block) => (block.type === 'image' ? this.image(block) : textBlock(block.text)))
       this.writer.result(call, seqs[index], { blocks, isError: mapped.isError }, result.tsMs)
-    })
+    }
   }
 
   /** A result without a DSH call becomes a quoted message; an acknowledgement
    * has no text and leaves nothing. */
-  noteResults(notes) {
+  * noteResults(notes) {
     for (const { mapping, result } of notes) {
+      yield
       const { text } = mapResult(mapping, result.blocks, result.isError, this.toolConfig)
       if (text !== '') this.writer.hold(resultNoteMessage(text), result.tsMs)
     }
@@ -363,14 +369,19 @@ class Conversion {
  *   with `validateSeed` before use. `stats.marker`, `stats.skills` and
  *   `stats.linked` are what the readers get back from the written notice.
  */
-export function toSeed(model, {
+export const toSeed = (model, options) => finish(seedSteps(model, options))
+
+/** `toSeed` with breaks, so that a long session does not hold up the Host. */
+export const toSeedWithBreaks = (model, options) => finishWithBreaks(seedSteps(model, options))
+
+function* seedSteps(model, {
   sessionId, cwdLocal, pack, toolInfo, images, nowMs, config,
   rules = 'on', gates, role = 'root', root = null, linked = {}, skills = [],
 }) {
   const available = toolInfo?.available ?? null
   const maxChildren = config['links.maxChildren']
   const confirmed = checkLinked(linked, maxChildren)
-  const { mappings, lastPlan } = mapCalls(model, { config: toolMapConfig(config), linked: confirmed.linked, available })
+  const { mappings, lastPlan } = yield* mapCalls(model, { config: toolMapConfig(config), linked: confirmed.linked, available })
   const notice = noticeText(model, {
     marker: markerOf(model, { importedAtMs: nowMs, rules: config['policy.enforceProjectRules'] === false ? 'off' : rules, role, root }),
     skills: config['skills.expose'] === 'imported' ? cleanSkillEntries(skills) : [],
@@ -393,7 +404,7 @@ export function toSeed(model, {
   writer.user([textBlock(notice)], pluginSource('notice', noticeSummary(model)))
   const summary = model.entries.find(({ kind }) => kind === 'summary')
   if (summary !== undefined) writer.user([textBlock(summaryText(summary.text))], pluginSource('recall'))
-  for (const entry of model.entries) conversion.entry(entry)
+  for (const entry of model.entries) yield* conversion.entry(entry)
   writer.flush()
   writer.endTurn()
 

@@ -1,6 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { runLines } from './fixtures/golden-harness.js'
+import { normalizeConfig } from '../src/config.js'
+import { buildModel } from '../src/normalize.js'
+import { ok } from '../src/result.js'
+import { toSeed, toSeedWithBreaks } from '../src/seed.js'
+import { buildModelForScenario, runLines } from './fixtures/golden-harness.js'
+import { makeService, plain } from './helpers/service.js'
+import { startWork } from './helpers/work-time.js'
 import './helpers/umask.js'
 
 // AC-14 (context-reconstruction.md section 5): the size budget. Per-block caps
@@ -150,4 +156,97 @@ test('a result cut by several rules keeps its first size and one whole note', as
   assert.deepEqual(tr.truncated, { originalBytes: 9000 })
   assert.equal(tr.blocks.length, 2)
   assert.equal(tr.blocks[1].text, '[truncated: 9000 bytes in the original; the start and the end of each cut text are shown]')
+})
+
+test('scenario G18: 2000 turns under a small budget keep the newest whole turns', async () => {
+  const budgetBytes = 64 * 1024
+  const whole = await buildModelForScenario('G18')
+  const { entries, context: { truncation } } = await buildModelForScenario('G18', { opts: { budgetBytes } })
+  const [note, ...kept] = entries
+  assert.deepEqual([note.kind, note.noticeKind], ['notice', 'other'])
+  assert.deepEqual(truncation.reasons, ['turn-drop'])
+  assert.equal(truncation.entriesDropped, whole.entries.length - kept.length)
+  assert.match(note.text, new RegExp(`^${truncation.entriesDropped} earlier entries`))
+  // The end of the history, from a prompt on, so no turn is cut in two.
+  assert.deepEqual(kept, whole.entries.slice(-kept.length))
+  assert.deepEqual([kept[0].kind, kept.at(-1).kind], ['user', 'assistant'])
+  const bytes = kept.flatMap(({ blocks }) => blocks).reduce((sum, { text }) => sum + text.length, 0)
+  assert.ok(bytes <= budgetBytes && bytes > budgetBytes / 2, `${bytes} bytes`)
+})
+
+// T-15: each step over the list must be linear. The work of one of these files took 18 s
+// of processor time and more while the total was counted again after each cut.
+test('the preview of a long session over the budget costs linear time', async (t) => {
+  const result = 'y'.repeat(100)
+  const shapes = {
+    'one turn of many calls': (made, i) => made.call('Bash', { command: 'x'.repeat(400) }, result),
+    'many turns': (made, i) => made.prompt(`go ${i}`).call('Bash', { command: 'x'.repeat(400) }, result),
+    'many calls under the budget': (made, i) => made.call('Bash', { command: 'ls' }, 'y'),
+    'results of 10 KB': (made) => made.call('Bash', { command: 'ls' }, 'a line of a result\n'.repeat(530)),
+    'results of 10 KB that are not ASCII': (made) => made.call('Bash', { command: 'ls' }, 'uma li\u00E7\u00E3o \u2014 sim\n'.repeat(430)),
+    'many tools without a safe name': (made, i) => made.call(`t\u00F6ol ${i}`, { command: 'x'.repeat(400) }, result),
+  }
+  for (const [name, add] of Object.entries(shapes)) {
+    const setup = makeService(t, { transcripts: ({ project }) => {
+      const made = plain(project)
+      for (let i = 0; i < 2500; i++) add(made, i)
+      return [made]
+    } })
+    const done = startWork()
+    const shown = await setup.preview()
+    done(name)
+    assert.equal(shown.ok, true, shown.message)
+  }
+})
+
+test('a turn that fits exactly is kept, and one byte less drops it', async () => {
+  const lines = transcript(3, 10)
+  const whole = await runLines(lines)
+  const bytesOf = ({ blocks }) => blocks.reduce((sum, { text }) => sum + Buffer.byteLength(text), 0)
+  const total = whole.value.entries.reduce((sum, entry) => sum + bytesOf(entry), 0)
+  for (const [budgetBytes, entriesDropped] of [[total, 0], [total - 1, 2], [total / 3, 4], [1, 4]]) {
+    const { value } = await runLines(lines, { opts: { budgetBytes } })
+    assert.equal(value.context.truncation.entriesDropped, entriesDropped, String(budgetBytes))
+  }
+})
+
+/** How often the event loop went round while `work` ran. */
+async function roundsDuring(work) {
+  let rounds = 0
+  let isOver = false
+  const count = () => { rounds++; if (!isOver) setImmediate(count) }
+  setImmediate(count)
+  const done = await work()
+  isOver = true
+  return { rounds, done }
+}
+
+test('the steps over a whole session let the event loop go on between the entries', async () => {
+  const lines = [userPrompt(uid(), null, 'go')]
+  for (let i = 0; i < 2000; i++) {
+    const call = toolUse(uid(), lines.at(-1).uuid, `c${i}`)
+    lines.push(call, toolResult(uid(), call.uuid, `c${i}`, 'z'.repeat(3000)))
+  }
+  // This store answers at once, so every round is a break of a step.
+  const store = { readLine: async (ref, { i }) => ok(lines[i]), readCustomTitle: async () => ok(null) }
+  const selection = { plan: { mode: 'whole' }, picks: lines.map(({ type, uuid }, i) => ({ segment: 'post', node: { i, type, uuid, tsMs: 0 } })) }
+  const { rounds, done: model } = await roundsDuring(() => buildModel(store, { transcriptId: 't', folderKey: 'f' }, {}, selection))
+  assert.equal(model.ok, true, model.message)
+  assert.ok(rounds > 4000 / 100, `the budget: ${rounds} rounds`)
+
+  const options = { sessionId: 'claude-x', cwdLocal: '/w', nowMs: 0, config: normalizeConfig({}).config }
+  const seed = await roundsDuring(() => toSeedWithBreaks(model.value, options))
+  assert.ok(seed.rounds > 4000 / 100, `the seed: ${seed.rounds} rounds`)
+  assert.deepEqual(seed.done, toSeed(model.value, options))
+})
+
+test('one message with thousands of calls has breaks too', async () => {
+  const prompt = userPrompt(uid(), null, 'go')
+  const call = toolUse(uid(), prompt.uuid, 'c0')
+  call.message.content = Array.from({ length: 2000 }, (_, i) => ({ type: 'tool_use', id: `c${i}`, name: i % 2 === 0 ? 'neutral-tool' : 'Bash', input: { command: 'ls' } }))
+  const model = await runLines([prompt, call])
+  const { rounds } = await roundsDuring(() => toSeedWithBreaks(model.value, { sessionId: 'claude-x', cwdLocal: '/w', nowMs: 0, config: normalizeConfig({}).config }))
+  // A step for each of the 2000 calls and of their result entries, for 1000 answers of
+  // `Bash` and for 1000 quoted results.
+  assert.ok(rounds > 6000 / 70, `${rounds} rounds`)
 })

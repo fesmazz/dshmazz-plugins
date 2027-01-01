@@ -12,13 +12,15 @@
  * Env:    CLAUDE_SESSIONS_HYGIENE_DENYLIST = path to an optional extra word
  *         list (one literal per line), kept outside the repository.
  *
- * Exports `scan(root, options)` and `scanText(text, source)` for tests.
+ * Exports `scan(root, options)`, `scanPlugin(repository, options)` and
+ * `scanText(text, source)` for tests.
  */
 
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { join, relative } from 'node:path'
 
+const USER_GUIDE = 'docs/claude-sessions.md'
 const TEXT_EXT = /\.(js|mjs|cjs|json|md|yml|yaml|svg)$/
 /** Repository subtrees to skip: build output and dependencies. */
 const SKIP_DIRS = new Set(['node_modules', '.git', 'patches'])
@@ -26,6 +28,9 @@ const SKIP_DIRS = new Set(['node_modules', '.git', 'patches'])
 const GENERATED_DIRS = new Set(['fixtures', 'goldens', 'frozen'])
 /** Repository folders that are data the generator manages. */
 const DATA_DIRS = new Set(['test'])
+
+/** The trailer that names the tool which wrote a commit; its address is no person's. */
+const ATTRIBUTION = /^Co-Authored-By: .*<noreply@[^>]*>$/gim
 
 const UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi
 const TOKEN_RE = /\b(?:sk|pk|ghp|gho|xox[baprs]|AIza)[-_][A-Za-z0-9]{10,}\b/g
@@ -113,19 +118,31 @@ function loadDenylist() {
   }
 }
 
+/**
+ * Scan what belongs to this plugin: its package, its developer documents and the
+ * user guide, which stands beside their folder. The sibling plugins keep their own
+ * hygiene; scanning the whole repository would flag their fixtures.
+ * @param {string} repository - repository root.
+ * @param {{denylist?: string[]}} options
+ */
+export function scanPlugin(repository, { denylist } = {}) {
+  const guide = readFileSync(join(repository, USER_GUIDE), 'utf8')
+  return [
+    ...scan(join(repository, 'plugins/dsh-claude-sessions'), { denylist }),
+    ...scan(join(repository, 'docs/claude-sessions'), { denylist, extraFiles: [{ name: USER_GUIDE, text: guide }] }),
+  ]
+}
+
 function main() {
-  // Scope: this plugin's subtree and its docs. The sibling plugins keep their
-  // own hygiene; scanning the whole repository would flag their fixtures.
-  const pluginRoot = new URL('..', import.meta.url).pathname
-  const docsRoot = new URL('../../../docs/claude-sessions', import.meta.url).pathname
+  const repository = new URL('../../..', import.meta.url).pathname
   const from = process.argv.includes('--from') ? process.argv[process.argv.indexOf('--from') + 1] : null
   const denylist = loadDenylist()
-  const findings = [...scan(pluginRoot, { denylist }), ...scan(docsRoot, { denylist })]
+  const findings = scanPlugin(repository, { denylist })
   // Commit messages of the branch range (or the last 50 commits).
   let messages = ''
   try {
-    messages = execFileSync('git', ['log', '--format=%B', ...(from ? [from + '..HEAD'] : ['-50'])], { cwd: root, encoding: 'utf8' })
-    findings.push(...scanText(messages, 'git log', { allowGenerated: false, denylist }))
+    messages = execFileSync('git', ['log', '--format=%B', ...(from ? [from + '..HEAD'] : ['-50'])], { cwd: repository, encoding: 'utf8' })
+    findings.push(...scanText(messages.replace(ATTRIBUTION, ''), 'git log', { denylist }))
   } catch {
     // Not a git checkout: skip the log scan.
   }

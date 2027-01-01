@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { classify, mapCall, MAX_DROPPED_KEYS } from '../src/toolmap.js'
+import { startWork } from './helpers/work-time.js'
 
 // Threat model TB2 and T-20, tool-mapping criterion 7: no input makes the tool
 // map throw, change the kind of a mapping or put raw transcript text in a note.
@@ -90,9 +91,8 @@ test('a teammate name comes only from the confirmed map and must be a DSH name',
 })
 
 test('combining marks without end in a tool input cost linear time', () => {
-  const started = process.hrtime.bigint()
+  const done = startWork()
   assert.equal(mapCall({ name: 'TodoWrite', input: { todos: [{ content: `a${'\u0301\u0316'.repeat(1 << 18)}`, status: 'pending' }] } }, {}).kind, 'call')
   assert.equal(mapCall({ name: 'nope', input: { x: `a${'\u0301\u0316'.repeat(1 << 18)}` } }, {}).kind, 'note')
-  const ms = Number(process.hrtime.bigint() - started) / 1e6
-  assert.ok(ms < 1000, `${Math.round(ms)} ms`)
+  done()
 })

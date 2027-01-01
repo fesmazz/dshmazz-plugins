@@ -2,8 +2,11 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { peerMessageText } from '../src/links.js'
 import { fence } from '../src/fence.js'
+import { linkedText } from '../src/notice-template.js'
 import { mapCall } from '../src/toolmap.js'
 import { localOf, openSet, transcript, uuidOf } from './fixtures/make-links.js'
+import { makeRestore, nameOf } from './helpers/restore.js'
+import { BODY, family } from './helpers/service.js'
 import './helpers/umask.js'
 
 // Linked-sessions criterion 17: history that mentions linked sessions is a
@@ -76,4 +79,47 @@ test('the other session tools become history calls or notes', () => {
   assert.equal(kindOf('mcp__ccd_session_mgmt__list_events', { session_id: ID }), 'claude_sessions_links_read')
   assert.equal(kindOf('mcp__ccd_session__spawn_task', {}), 'note')
   assert.equal(kindOf('mcp__ccd_session_mgmt__archive_session', { session_id: ID }), 'unsupported')
+})
+
+test('the provider text names each linked session with its teammate and state', () => {
+  const rows = { [ID]: { name: 'api-worker', status: 'restored' }, [localOf(2)]: { name: 'docs', status: 'pending' } }
+  const node = (n, status) => ({ localId: localOf(n), status })
+  const graph = {
+    nodes: [node(1, 'resolved'), node(3, 'unresolved'), node(4, 'resolved'), { localId: null, status: 'unresolved' }],
+    edges: [{ from: ID, to: localOf(3), kind: 'started', count: 2 }],
+  }
+  assert.equal(linkedText(rows, graph), [
+    'Linked sessions of the imported session:',
+    `${ID} = teammate api-worker (restored)`,
+    `${localOf(2)} = teammate docs (pending)`,
+    `${localOf(3)} = no teammate (unresolved)`,
+    'To message a linked session use `send_message` with the teammate name; to read its transcript use `claude_sessions_links_read`.',
+    'One that is pending or failed cannot work until `claude_sessions_restore_links` has restored it.',
+    'What they did in the original session:',
+    `${ID} started ${localOf(3)} (2 times)`,
+  ].join('\n'))
+  assert.equal(linkedText({}), '')
+  const many = { nodes: Array.from({ length: 50 }, (_, n) => node(n + 10, 'unresolved')), edges: Array.from({ length: 5000 }, () => graph.edges[0]) }
+  assert.ok(linkedText({}, many).split('\n').length < 90)
+})
+
+test('the provider text follows the restore and the links report', async (t) => {
+  const setup = await makeRestore(t, { transcripts: (at) => {
+    const { root, all } = family(at.project, 2)
+    root.call('SendMessage', { to: localOf(1), message: BODY })
+    return all
+  } })
+  const textFor = (agent) => setup.ctx.systemPrompt.renderContexts({ agent })
+  const row = (n, status) => `${localOf(n)} = teammate ${nameOf(setup, n)} (${status})`
+  assert.ok([1, 2].every((n) => textFor(setup.root).includes(row(n, 'pending'))))
+  setup.subagents.startActivation = ((start) => async (spec) => { if (spec.name === nameOf(setup, 2)) throw new Error('x'); return start(spec) })(setup.subagents.startActivation)
+  await setup.restore()
+  assert.ok(textFor(setup.root).includes(row(1, 'restored')) && textFor(setup.root).includes(row(2, 'failed')))
+  assert.doesNotMatch(textFor(setup.root), /in the original session:/)
+  await setup.call('links', {}, { agent: setup.root })
+  assert.match(textFor(setup.root), new RegExp(`in the original session:\n.* messaged ${localOf(1)}`))
+  await setup.message(nameOf(setup, 1), async (agent) => assert.doesNotMatch(textFor(agent), /= teammate/))
+  assert.ok(!textFor(setup.root).includes(BODY))
+  const again = await setup.restart()
+  assert.ok(textFor(again).includes(row(1, 'pending')), 'its tools are not limited yet')
 })

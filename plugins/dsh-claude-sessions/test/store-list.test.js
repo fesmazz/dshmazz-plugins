@@ -64,10 +64,10 @@ test('head and tail probe fill createdAtMs, lastAtMs, cwdRecorded and title', as
   }
 })
 
-test('title order: sidecar, then custom-title line, agent-name, last-prompt, none', async () => {
+test('title order: sidecar, then custom-title line, agent-name, none; the last prompt is never a title', async () => {
   const { root, storeDir, seam, store } = makeRoot()
   try {
-    // A transcript whose tail carries every fallback, but no sidecar.
+    // A transcript whose tail carries every source and a prompt, but no sidecar.
     const lines = [
       userLine(null, 'x'),
       { type: 'custom-title', customTitle: 'line title' },
@@ -96,14 +96,14 @@ test('title order: sidecar, then custom-title line, agent-name, last-prompt, non
     assert.equal(item.title, 'agent only')
     assert.equal(item.titleSource, 'agent-name')
 
-    // Only last-prompt -> last-prompt (trimmed).
+    // The text of a prompt is no title (AC-16).
     writeJsonl(storeDir, 'f', id('c'), [
       userLine(null, 'x'),
       { type: 'last-prompt', lastPrompt: '  prompt only  ' },
     ])
     item = (await store.list({ folderKeys: ['f'] })).value.items.find((c) => c.id === id('c'))
-    assert.equal(item.title, 'prompt only')
-    assert.equal(item.titleSource, 'last-prompt')
+    assert.equal(item.title, null)
+    assert.equal(item.titleSource, 'none')
 
     // No title source at all.
     writeJsonl(storeDir, 'f', id('d'), [userLine(null, 'x')])

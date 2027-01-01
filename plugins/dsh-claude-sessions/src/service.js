@@ -8,24 +8,26 @@
  * approved the preview it is bound to.
  */
 
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
-import { approvalText, askApproval } from './approval.js'
-import { readArguments } from './arguments.js'
+import { approvalText, askApproval, restoreApprovalText } from './approval.js'
+import { READ_ARGUMENTS, readArguments } from './arguments.js'
 import { registerCodes } from './codes.js'
-import { MAX_IMPORTS, createLedger, sessionIdFor } from './continuation.js'
-import { isContinued } from './deliver.js'
+import { MAX_IMPORTS, NOTICE_WINDOW, createLedger, noticeTextOf, readLinked, sessionIdFor } from './continuation.js'
+import { isContinued, rootIdOf } from './deliver.js'
 import { cleanPath, cleanTitle, cleanWarnings, isoTime } from './display.js'
 import { createGate, readCharge } from './gate.js'
-import { availableTools, routeOf, serviceOf } from './host.js'
+import { availableTools, isTurnOpen, routeOf, routeOfAgent, serviceOf } from './host.js'
 import { earlierImport, importSession } from './import.js'
 import * as ledgerFiles from './ledger-fs.js'
+import { createReadBudget, quotedBytes, readPage, searchLinked } from './links-read.js'
+import { restoreLinked, restoredUnlisted, stale as staleRestore, tooMany } from './links-restore.js'
 import { createListings, createPreviews } from './references.js'
 import { err, isErr, ok } from './result.js'
 import { createSeam } from './store-fs.js'
 import { createStore } from './store.js'
 import { classify, displayName } from './toolmap.js'
-import { areUnchanged, linkGraph, optionsOf, previewTree, readTranscript, recheckTree, scanTranscript } from './tree.js'
+import { areUnchanged, linkGraph, optionsOf, previewTree, readTranscript, recheckTree, scanTranscript, wereSidecarsAsApproved } from './tree.js'
 
 registerCodes('ui', {
   'caller-not-allowed': 'error',
@@ -36,12 +38,27 @@ const LIST_ARGUMENTS = { names: ['query', 'limit', 'offset'] }
 const PREVIEW_ARGUMENTS = { names: ['session', 'cwd', 'window', 'rules', 'reimport', 'children', 'cwds', 'map'], required: ['session'] }
 const IMPORT_ARGUMENTS = { names: [...PREVIEW_ARGUMENTS.names, 'previewToken'], required: ['session', 'previewToken'] }
 const LINKS_ARGUMENTS = { names: ['session', 'map'] }
+const RESTORE_ARGUMENTS = { names: ['linkedIds'] }
+
+const REBUILD_ARGUMENTS = { names: [] }
 
 /** Tools of one preview that are returned by name. */
 const MAX_TOOLS = 100
 
 const unsupported = () => err('unsupported-dsh', 'This DSH version lacks a service or uses another Session format. Update the plugin.')
+const notOnList = (message) => err('not-on-list', message)
+const REIMPORT = 'Import the original session again with `reimport`'
+/** Why a preview for a restore cannot choose a linked session. A restore takes no directory and no transcript. */
+function notRestorable({ child, reason }) {
+  const message = reason === 'ambiguous-link' ? `More than one transcript can be this linked session, and a restore cannot choose one. ${REIMPORT}, and choose its transcript in \`map\`.`
+    : reason.startsWith('cwd-') ? `The linked session has no directory that can be used here, and a restore cannot choose one. ${REIMPORT}, and give its directory in \`cwds\`.`
+      : 'The transcript of this linked session is not known, so it cannot be restored.'
+  return { ...err(reason, message), child }
+}
 const noSession = () => err('caller-not-allowed', 'This call has no agent Session, so it can use no listing.')
+
+/** DSH refuses a question outside a turn. The command is mostly typed there, so its preview stays valid. */
+const noTurn = () => err('approval-denied', 'Nothing was written. DSH can ask for your approval only while the agent works on a message. Repeat this command during a turn, or ask the agent to do it.')
 
 const stalePreview = () => err('stale-preview', 'A transcript or a file beside it, a directory, the project rules, the skills, the model or an option is not what the preview showed. Preview again with the options you want and show it to the user.')
 
@@ -63,6 +80,8 @@ function partsOf(config, { seam, now = Date.now, env = process.env, ...rest }) {
     store: createStore({ seam: readSeam, config, now }),
     ledger: createLedger({ config, env, files: ledgerFiles, now }),
     random: () => randomBytes(2).toString('hex'),
+    newId: randomUUID,
+    deadline: (ms) => AbortSignal.timeout(ms),
     ...rest,
   }
 }
@@ -109,14 +128,19 @@ const namesOf = (children) => children.map(({ localId, name }) => ({ localId, na
  * @param {Record<string, 'off'|'on'|'refused'>} [deps.gates] - the gates of
  *   `registerHooks`, for the texts; default all off.
  * @param {AbortSignal} [deps.unload] - aborts running work when the plugin ends.
- *   The other parts (`seam`, `store`, `ledger`, `now`, `random`, `home`, `env`,
- *   `loadPack`) have defaults.
- * @returns {{list: Function, preview: Function, import: Function, links: Function}}
+ * @param {object} [deps.teammates] - of `createTeammates`; without it nothing can be restored.
+ * @param {object} [deps.board] - of `createLinkBoard`; it gets what a restore and a
+ *   links report found out, for the text of the instruction provider.
+ *   The other parts (`seam`, `store`, `ledger`, `now`, `random`, `newId`,
+ *   `deadline`, `home`, `env`, `loadPack`) have defaults.
+ * @returns {{list: Function, preview: Function, import: Function, links: Function, restore: Function, read: Function, findPreview: Function, rebuild: Function, recall: Function}}
  *   each takes one request `{agent, channel, args, signal}` and returns a `Result`.
  *   `channel` is `tool` (default) or `command`; `args` are the unchecked arguments.
- *   `import` also takes `toolName` and `callId`, for the question to the user.
+ *   `import` and `restore` also take `toolName` and `callId`, for the question to the user.
+ *   `findPreview` and `rebuild` are for the command only: no tool may offer them.
+ *   `recall` takes an agent and returns nothing.
  */
-export function createService(ctx, config, { isSupported = true, unload, gates = GATES_OFF, ...deps } = {}) {
+export function createService(ctx, config, { isSupported = true, unload, gates = GATES_OFF, teammates, board, ...deps } = {}) {
   const parts = isSupported ? partsOf(config, deps) : undefined
   const services = { ...parts, config, gates }
   const { store, ledger, now, random } = services
@@ -240,18 +264,46 @@ export function createService(ctx, config, { isSupported = true, unload, gates =
     })
   })
 
-  /** What the import takes from DSH and from this plugin. */
-  const importServices = ({ scanned, files }, { agent, options }) => ({
+  /**
+   * The token of a preview that this Session saw in the same channel for the same
+   * transcript and options, or null. The command has it in place of a token that
+   * the user would have to type.
+   */
+  const findPreview = method(PREVIEW_ARGUMENTS, async ({ session, channel, args }) => {
+    const found = listings.resolve(session, channel, args.session)
+    if (isErr(found)) return found
+    const options = optionsOf(args, config)
+    const seen = previews.newest({ sessionId: session.id, channel }, (preview) => sameOptions(preview.ref, found.value) && sameOptions(preview.options, options))
+    return ok({ previewToken: seen?.token ?? null, warnings: [] })
+  })
+
+  /** Write the ledger anew from the markers of the stored Sessions. */
+  const rebuild = method(REBUILD_ARGUMENTS, async ({ session, channel, signal: own }) => {
+    if (channel !== 'command' || !isOwnSession(session)) return err('caller-not-allowed', 'Only the slash command of the user can rebuild the ledger.')
+    const signal = AbortSignal.any([own, unload].filter((one) => one !== undefined && one !== null))
+    const rebuilt = await ledger.rebuildLedger({ persistence: persistence() }, { signal })
+    return isErr(rebuilt) ? rebuilt : ok({ ...rebuilt.value, warnings: cleanWarnings(rebuilt.value.warnings.map((code) => ({ code, count: 1 }))) })
+  })
+
+  /** The services of DSH that write a Session. */
+  const writingServices = () => ({
     ...services,
     persistence: persistence(),
-    workspaces: serviceOf(ctx, 'workspaceRegistry'),
     sessions: serviceOf(ctx, 'sessions'),
-    projectionCache: serviceOf(ctx, 'sessionProjectionCache'),
     attachments: serviceOf(ctx, 'attachments'),
+  })
+
+  /** What the import takes from DSH and from this plugin. */
+  const importServices = ({ scanned, files }, { agent, options }) => ({
+    ...writingServices(),
+    workspaces: serviceOf(ctx, 'workspaceRegistry'),
+    projectionCache: serviceOf(ctx, 'sessionProjectionCache'),
     toolInfo: { available: availableTools(ctx, agent) },
     recordContinuation: ledger.recordContinuation,
     async readModel(ref, { signal }) {
-      const read = await readTranscript(services, scanned, { window: options.window ?? undefined, signal })
+      const seen = new Map()
+      const read = await readTranscript(services, scanned, { window: options.window ?? undefined, signal, sidecars: seen })
+      if (!isErr(read) && !wereSidecarsAsApproved(seen, files[0].sidecars)) return stalePreview()
       // A line that cannot be read any more is most often a changed file.
       return isErr(read) && !signal.aborted && !await areUnchanged(services, files) ? stalePreview() : read
     },
@@ -319,6 +371,7 @@ export function createService(ctx, config, { isSupported = true, unload, gates =
         previews.drop(owner)
         return earlier
       }
+      if (isTurnOpen(ctx, session) === false) return noTurn()
       const route = routeOf(ctx)
       const answer = await askApproval(ctx, { agent, toolName, callId, text: approvalText(approved.value, route), signal })
       if (isErr(answer)) {
@@ -361,10 +414,173 @@ export function createService(ctx, config, { isSupported = true, unload, gates =
         const stat = activeId === null || folderKey === null ? undefined : await store.stat({ folderKey, transcriptId: activeId })
         if (stat?.ok) sizes[key] = stat.value.size
       }
+      if (request.args.session === undefined) board?.setGraph(request.session.id, graph.value)
       const nodes = graph.value.nodes.map((node) => ({ ...node, cwdRecorded: cleanPath(node.cwdRecorded) }))
       return ok({ transcriptId: target.value.transcriptId, graph: { ...graph.value, nodes }, sizes, warnings: [] })
     })
   })
 
-  return Object.freeze({ list, preview, import: importOne, links })
+  /** Preview one linked session that is not on the confirmed list, for the question about it. */
+  async function previewUnlisted({ agent, session, signal }, marker, localId) {
+    const root = await store.resolve({ transcriptId: marker.transcript })
+    if (isErr(root)) return root
+    // The directory of the Session is the one that the user chose at its import.
+    const options = optionsOf({ children: [localId], cwd: session.header.cwd, rules: marker.rules }, config)
+    // No other linked session is read.
+    const own = { ...services, config: { ...config, 'links.maxChildren': 1 } }
+    return gate.run({ signal }, async (admission) => {
+      const locked = admission.lock(marker.transcript)
+      if (isErr(locked)) return locked
+      const tree = await previewTree(own, { ref: root.value, options, available: availableTools(ctx, agent) }, admission)
+      if (isErr(tree)) {
+        if (tree.reason === 'not-listed') return notOnList('This id is not a linked session of the imported transcript.')
+        return tree.code === 'bad-arguments' && typeof tree.reason === 'string' ? notRestorable(tree) : tree
+      }
+      const { token, children, confirmed } = tree.value
+      if (token === null) return err('cwd-not-allowed', 'The directory of this Session is not allowed any more, so nothing can be previewed for it.')
+      return ok({ ref: root.value, options, token, row: children.find(({ isSelected }) => isSelected), ...confirmed })
+    })
+  }
+
+  /**
+   * Restore a linked session that was not confirmed at the import: preview it, ask
+   * the user about it alone, and look at the files again after the answer. The
+   * command first gives the text of the question and does nothing. It goes on when
+   * it is called with `isConfirmed` while nothing has changed since.
+   */
+  async function restoreUnlisted({ agent, session, channel, signal, toolName, callId, isConfirmed = false }, { marker, known, count }, localId) {
+    // Before the question: an answer could change nothing here.
+    if (count >= config['links.maxChildren']) return tooMany()
+    const shown = await previewUnlisted({ agent, session, signal }, marker, localId)
+    if (isErr(shown)) return shown
+    const { ref, options, token, row, sidecars, children } = shown.value
+    const entry = shown.value.linked[localId]
+    if (Object.values(known).some(({ name }) => name === entry.name)) return err('child-failed', 'Another linked session of this Session has the same teammate name.')
+    if (asked.has(entry.uuid)) return err('busy', 'The user is being asked about this transcript now.')
+    const route = routeOfAgent(agent)
+    const text = restoreApprovalText(row, route, options.rules === 'on')
+    if (channel === 'command') {
+      const owner = { sessionId: session.id, channel, token }
+      if (!isConfirmed || previews.find(owner) === undefined) {
+        previews.add(owner, { token })
+        return ok({ unconfirmed: { localId, name: entry.name, text }, warnings: [] })
+      }
+      if (isTurnOpen(ctx, session) === false) return noTurn()
+      previews.drop(owner)
+    }
+    asked.add(entry.uuid)
+    try {
+      const answer = await askApproval(ctx, { agent, toolName, callId, text, signal })
+      if (isErr(answer)) return err(answer.code, 'The restore was not approved, so nothing was restored. Do not ask again unless the user wants it.')
+      return await gate.run({ signal }, async (admission) => {
+        const locked = admission.lock(marker.transcript)
+        if (isErr(locked)) return locked
+        const now = await recheckTree(services, { ref, options, sidecars, children }, admission)
+        if (isErr(now)) return now
+        if (now.value.token !== token || !sameOptions(route, routeOfAgent(agent))) return staleRestore()
+        // The root and this linked session, in this order.
+        const { files } = now.value
+        const approval = { isUnchanged: () => areUnchanged(services, files), sidecars: files[1].sidecars }
+        return restoreEntries({ agent, marker, entries: [[localId, entry]], approval }, admission)
+      })
+    } finally {
+      asked.delete(entry.uuid)
+    }
+  }
+
+  /** The confirmed list, read from the Session each time and never from a cache or a link. */
+  const confirmedList = (session) => readLinked(noticeTextOf(session.snapshotEvents(0, NOTICE_WINDOW)), { maxChildren: config['links.maxChildren'] })
+
+  /** Restore entries of a list and keep the outcome for the provider text. */
+  async function restoreEntries({ agent, marker, entries, approval }, admission) {
+    const restored = await restoreLinked({ ...writingServices(), teammates }, { agent, marker, entries, approval }, admission)
+    if (!isErr(restored)) board?.setRows(agent.session.id, restored.value.children)
+    return restored
+  }
+
+  const restore = method(RESTORE_ARGUMENTS, async (request) => {
+    const { agent, session, args, signal } = request
+    // Text that steers a delegated agent must not start Sessions.
+    if (!isOwnSession(session)) return err('caller-not-allowed', 'A subagent cannot restore linked sessions. The user can do it in their own Session.')
+    const marker = isContinued(agent)
+    if (marker === undefined || marker.role !== 'root') return err('not-continued', 'This Session continues no Claude Code session, so it has no linked session to restore.')
+    if (teammates === undefined || typeof serviceOf(ctx, 'subagents')?.startActivation !== 'function') return unsupported()
+    const linked = confirmedList(session)
+    // One that the user agreed to alone is on no list. It needs no second question, only its limit again.
+    const before = await restoredUnlisted({ teammates, persistence: persistence() }, { agent, marker, linked }, signal)
+    if (isErr(before)) return before
+    const { entries, count } = before.value
+    const known = { ...linked, ...Object.fromEntries(entries) }
+    const ids = args.linkedIds ?? [...Object.keys(linked), ...entries.filter(([, { isBlocked }]) => isBlocked).map(([id]) => id)]
+    const unlisted = ids.filter((id) => !Object.hasOwn(known, id))
+    if (unlisted.length > 0) {
+      return ids.length === 1 ? restoreUnlisted(request, { marker, known, count }, ids[0])
+        : notOnList('A linked session of this call was not confirmed at the import. Restore it in a call of its own, so that the user can be asked about it.')
+    }
+    return gate.run({ signal }, (admission) => restoreEntries({ agent, marker, entries: ids.map((id) => [id, known[id]]) }, admission))
+  })
+
+  /**
+   * Show the restored linked sessions that are on no list in the provider text, also
+   * after a restart. For the `agent/created` listener; it never throws.
+   */
+  async function recall(agent) {
+    try {
+      const marker = isContinued(agent)
+      if (marker?.role !== 'root' || !isOwnSession(agent.session) || teammates === undefined) return
+      const found = await restoredUnlisted({ teammates, persistence: persistence() }, { agent, marker, linked: confirmedList(agent.session) }, unload)
+      if (!isErr(found) && found.value.entries.length > 0) board?.setFound(agent.session.id, found.value.entries)
+    } catch {
+      // The text then lacks a line; the child stays blocked and its denial says why.
+    }
+  }
+
+  const budget = createReadBudget(config)
+
+  /** The number of the open turn; undefined when DSH does not tell it. */
+  function turnOf(session) {
+    try {
+      return serviceOf(ctx, 'agents').turnBoundaryOf(session).lastTurn
+    } catch {
+      return undefined
+    }
+  }
+
+  const read = method(READ_ARGUMENTS, async ({ agent, session, args, signal }) => {
+    const { linkedId, before, limit, query } = args
+    if (isContinued(agent)?.role !== 'root') return err('not-continued', 'This Session continues no Claude Code session, so it has no linked session to read.')
+    if (query === undefined && linkedId === undefined) return err('bad-arguments', 'Name the linked session in `linkedId`, or give a `query`.')
+    if (query !== undefined && (before !== undefined || limit !== undefined)) return err('bad-arguments', '`before` and `limit` are for a page and not for a search with `query`.')
+    const linked = confirmedList(session)
+    if (linkedId === undefined ? Object.keys(linked).length === 0 : !Object.hasOwn(linked, linkedId)) return notOnList('Only a linked session that the user confirmed at the import can be read.')
+    const counted = budget.countCall(session.id, turnOf(session))
+    if (isErr(counted)) return counted
+
+    const entry = linked[linkedId]
+    let isAdmitted = false
+    let found
+    try {
+      found = await gate.run({ signal }, async (gated) => {
+        const admission = { ...gated, reserve(bytes) {
+          const charge = gated.reserve(bytes)
+          isAdmitted ||= !isErr(charge)
+          return charge
+        } }
+        if (query !== undefined) {
+          const entries = linkedId === undefined ? Object.entries(linked) : [[linkedId, entry]]
+          return searchLinked(services, { entries, query, deadline: services.deadline(config['links.searchTimeMs']) }, admission)
+        }
+        const locked = admission.lock(entry.uuid)
+        return isErr(locked) ? locked : readPage(services, { entry, before, limit: Math.min(limit ?? Infinity, config['links.readLines']) }, admission)
+      })
+    } finally {
+      // One that found the gate busy has read nothing.
+      counted.value({ isRead: isAdmitted || found?.code !== 'busy' })
+    }
+    if (isErr(found)) return found
+    const taken = budget.take(rootIdOf(agent), quotedBytes(found.value.hits ?? found.value.messages))
+    return isErr(taken) ? taken : ok({ ...(query === undefined ? { linkedId, name: entry.name } : { query }), ...found.value, warnings: [] })
+  })
+
+  return Object.freeze({ list, preview, import: importOne, links, restore, recall, read, findPreview, rebuild })
 }

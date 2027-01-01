@@ -60,10 +60,17 @@ const KEPT = [
 // 8) and ESC, the ANSI escape introducer (threat model AC-09/T-10: C0 controls
 // that would otherwise reach a terminal are neutralized here).
 const HIDDEN = `(?![${VISIBLE_SIGNS}])[\\p{Cf}\\p{Default_Ignorable_Code_Point}\\u{0}\\u{1B}]`
-const HIDDEN_RE = new RegExp(`(${KEPT})|${HIDDEN}`, 'gu')
+// A kept one is such a character too. The check of it comes first, because the patterns
+// of `KEPT` are slow and nearly every character of a text is visible.
+const HIDDEN_RE = new RegExp(`(?=${HIDDEN})(?:(${KEPT})|[^])`, 'gu')
 
-/** The text without the characters that a reader cannot see. */
-export const stripHidden = (text) => text.replace(HIDDEN_RE, (_, kept) => kept ?? '')
+/** The text without the characters that a reader cannot see. A function in place of `$1`
+ * would be called for each of them, which takes three times as long. */
+export const stripHidden = (text) => text.replace(HIDDEN_RE, '$1')
+
+const HIDDEN_CHARACTER = new RegExp(`^${HIDDEN}$`, 'u')
+/** True for one character that is not shown, also where `stripHidden` would keep it. */
+export const isHidden = (character) => HIDDEN_CHARACTER.test(character)
 
 const KIND_RE = /^[a-z-]{1,24}$/
 

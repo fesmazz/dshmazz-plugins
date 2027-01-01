@@ -7,6 +7,10 @@ releases and repository-level changes.
 ## Unreleased
 
 ### Added
+- New plugin `@fesmazz/dsh-claude-sessions`, not released yet: continues a Claude Code
+  session in DSH from its transcript
+  ([changelog](plugins/dsh-claude-sessions/CHANGELOG.md),
+  [user guide](docs/claude-sessions.md)).
 - UI proposal for V1.1 and V1.2, with rendered mockups in
   [`docs/mockups/v1.1/`](docs/mockups/v1.1/README.md): profiles settings, file
   auto-configuration, and session model/cost tracking.

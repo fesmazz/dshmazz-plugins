@@ -8,7 +8,7 @@
 
 import { hasCode, baseOf } from './codes.js'
 import { stripHidden } from './fence.js'
-import { redact } from './redact.js'
+import { redactShown } from './redact.js'
 import { cleanTitleText, normalizeTitle } from './text.js'
 
 /** Characters that show nothing: controls, format characters, half characters, and
@@ -38,7 +38,7 @@ export const plainTitle = (value) => (typeof value === 'string' ? normalizeTitle
  * A title as data: also with secret shapes masked. They are masked in the text that
  * is seen and before it is cut, because no pattern finds a split or a cut secret.
  */
-export const cleanTitle = (value) => (typeof value === 'string' ? normalizeTitle(redact(seenTitle(value), 'mask').text) : null)
+export const cleanTitle = (value) => (typeof value === 'string' ? normalizeTitle(redactShown(seenTitle(value), 'mask').text) : null)
 
 const asCodePoint = (character) => `\\u{${character.codePointAt(0).toString(16)}}`
 
@@ -48,7 +48,7 @@ export const visible = (text) => text.replace(INVISIBLE_RE, asCodePoint)
 /** A recorded path as data, or null. Longer ones are cut: they are no real path. */
 export function cleanPath(value) {
   if (typeof value !== 'string' || value === '') return null
-  return visible(redact(value.slice(0, MAX_PATH_CHARS), 'mask').text)
+  return visible(redactShown(value.slice(0, MAX_PATH_CHARS), 'mask').text)
 }
 
 /** A short name from the configuration of the Host, such as a model id, or null. */
@@ -98,9 +98,12 @@ export function showSize(bytes) {
   return bytes < 100 * 1024 ? `${(bytes / 1024).toFixed(1)} KiB` : `${(bytes / (1024 * 1024)).toFixed(1)} MiB`
 }
 
+const isPlainWord = (text) => SUFFIX_RE.test(text) && redactShown(text, 'mask', { isName: true }).counts.size === 0
+
 /**
  * Warnings with registered codes only. The part after the colon can come from a
- * transcript (an attachment type), so one that is not a plain word is left out.
+ * transcript (an attachment type), so one that is not a plain word, or has the shape
+ * of a secret, is left out.
  * @param {{code: string, count: number}[]} warnings
  */
 export function cleanWarnings(warnings) {
@@ -109,7 +112,7 @@ export function cleanWarnings(warnings) {
     const base = baseOf(code)
     if (!hasCode(base) || !isCount(count)) continue
     const suffix = code.slice(base.length + 1)
-    const key = SUFFIX_RE.test(suffix) ? `${base}:${suffix}` : base
+    const key = isPlainWord(suffix) ? `${base}:${suffix}` : base
     // Past the limit only the base is counted, so a transcript cannot grow the list.
     const shown = counts.has(key) || counts.size < MAX_SHOWN_CODES ? key : base
     counts.set(shown, (counts.get(shown) ?? 0) + count)

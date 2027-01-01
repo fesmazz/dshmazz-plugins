@@ -135,11 +135,15 @@ export function interpolatePrompt(text, variables, kind = 'section', name = 'tes
  * A detached Session-like object: the shape the plugin reads through
  * `agent.session`. `header` may carry `parentSession` for chain walks.
  */
-export function createSession(id, header, events = []) {
+export function createSession(id, header, events = [], inheritedEventCount = 0) {
   return {
     id,
     header,
+    /** Events that a subagent got as its seed; the others are its own. */
+    inheritedEventCount,
     eventAt(seq) { return events[seq] },
+    /** DSH's folded header of the last request; there was none yet. */
+    requestHeader() { return undefined },
     snapshotEvents(fromSeq = 0, toSeqExclusive = events.length) { return Object.freeze(events.slice(fromSeq, toSeqExclusive)) },
     get seq() { return events.length },
     events,
@@ -174,7 +178,7 @@ export function createSessionPersistence() {
     return {
       id,
       header: entry.header,
-      inheritedEventCount: 0,
+      inheritedEventCount: entry.inheritedEventCount ?? 0,
       access,
       async read(offset = 0, length, { signal } = {}) {
         check('read', signal)
@@ -495,6 +499,7 @@ export function createSessions() {
       const marker = { type: 'session/end-seed', seq: events.length, time: events.at(-1)?.time ?? 0, data: {} }
       return createSession(id, detach(header), Object.freeze([...events, deepFreeze(marker)]))
     },
+    get(id) { return store.get(id) },
     enter(session) {
       if (store.has(session.id)) throw new Error(`session "${session.id}" already exists`)
       store.set(session.id, session)
@@ -588,6 +593,13 @@ export function openTurn(session) {
   return session
 }
 
+/** Close the open turn of a Session: the agent is idle, as it mostly is when a command is typed. */
+export function closeTurn(session) {
+  const { events } = session
+  if (isTurnOpen(session)) events.push({ type: 'turn/end', seq: events.length, time: events.at(-1).time, data: { turn: events.findLast(({ type }) => type === 'turn/start').data.turn, reason: { kind: 'completed' } } })
+  return session
+}
+
 // ---------------------------------------------------------------------------
 // systemPrompt (sections, contexts, and the DSH interpolation rule)
 // ---------------------------------------------------------------------------
@@ -622,8 +634,8 @@ export function createSystemPrompt() {
       if (contexts.some(({ name }) => name === entry.name)) throw new Error(`prompt context "${entry.name}" is already registered`)
       return record(contexts, entry)
     },
-    render({ variables = {} } = {}) {
-      return sections.map((entry) => renderText(entry, variables)).filter((text) => text.length > 0).join('\n\n')
+    render({ variables = {}, ...assemble } = {}) {
+      return sections.map((entry) => renderText(entry, variables, 'section', assemble)).filter((text) => text.length > 0).join('\n\n')
     },
     renderContexts({ variables = {}, ...assemble } = {}) {
       return contexts.toSorted((a, b) => a.order - b.order)
@@ -640,9 +652,10 @@ export function createSystemPrompt() {
  * A fake agent. `marker` is settable (plain property); `steer` records every
  * steering message; `ctx.tools.restrict` records per-agent effect calls and
  * `ctx.skills` is the registry of `helpers/skill-registry.js`, whose registered
- * skills are in `skills`.
+ * skills are in `skills`. With `tools`, the fake registry of `createFakeCtx`, a
+ * restriction is checked and applied as DSH does it.
  */
-export function createAgent({ session, marker = null } = {}) {
+export function createAgent({ session, marker = null, tools } = {}) {
   const restrictions = []
   const { ctx: { skills: registry }, registered } = fakeAgent()
   const agent = {
@@ -650,7 +663,12 @@ export function createAgent({ session, marker = null } = {}) {
     marker,
     steerLog: [],
     ctx: {
-      tools: { restrict(spec) { restrictions.push(spec) } },
+      tools: {
+        restrict(spec) {
+          tools?.restrictFor(agent, spec)
+          restrictions.push(spec)
+        },
+      },
       skills: registry,
     },
     steer(message) { agent.steerLog.push(message) },
@@ -692,23 +710,155 @@ export function createSessionLookup(sessions = []) {
 // subagents service
 // ---------------------------------------------------------------------------
 
+const AGENT_NAME_RE = /^[a-z][a-z0-9-]{0,31}$/
+
+const subagentError = (code, message) => Object.assign(named('SubagentError', message), { code })
+
 /**
- * In-memory `subagents` service: provider registration, `startActivation`,
- * tree listing, and recorders for `restrict` and `send_message`. Each child
- * carries a settable marker; `childrenByProvider` holds per-provider entries.
+ * In-memory `subagents` service with the rules of `dsh-subagent/src` (release
+ * 0.2.2-rc.5): `manager.ts` (`startLocalNamed`, `materializeTracked`,
+ * `restoreTarget`, `notifySettlement`), `names.ts`, `list-children.ts` and
+ * `child-agent.ts` (`childSessionMeta`).
+ *
+ * What a plugin has to know of them, and what this fake therefore keeps:
+ *
+ * - a start always queues its `prompt`, so a new child opens a turn at once. Only
+ *   an `agent/pre-step` listener that empties the step stops the model call;
+ * - `agent/created` listeners have all ended before that turn, and run again on
+ *   each cold resume, with a new agent whose context has no restriction;
+ * - the header of a child has the `cwd` of its PARENT. Its own directory is a
+ *   `working-directory/change` event after the seed, with a notice in the inbox;
+ * - a child that has nothing left to do is closed; `delivery: 'parent'` then sends
+ *   the parent a notice, `caller` only settles `result`;
+ * - each root has its own limit of active children (`rootPool`);
+ * - a child whose own list cannot be read is a `diagnostic` row with an id, a path and
+ *   a reason, and nothing below it is listed. Of mode `unsupported` only the row
+ *   itself is unknown. A test names such children in `diagnostics`.
+ *
+ * `turn` stands for the model: a test sets it to act as the child during a turn.
+ * `modelCalls` holds the messages of each turn that reached the model.
  */
-export function createSubagents() {
+export function createSubagents({ maxActive = 8, maxDepth = 1 } = {}) {
   const providers = new Map()
   const activations = []
   const messages = []
-  const restrictions = []
-  const children = new Map() // name -> { marker, spec }
-  return {
+  const modelCalls = []
+  const notices = []
+  const agents = new Map() // live children: session id -> { agent, root }
+  const records = new Map() // every child that was accepted: session id -> record
+  const reserved = new Set()
+  const diagnostics = new Map() // session id -> 'corrupt' | 'unavailable' | 'unsupported'
+  let ctx
+  let count = 0
+
+  const childrenOf = (parentId) => [...records.values()].filter((record) => record.parentId === parentId)
+
+  function rootOf(agent) {
+    const live = agents.get(agent.session.id)
+    if (live?.agent === agent) return live.root
+    if (agent.session.header.origin === 'subagent') throw subagentError('UNAUTHORIZED', 'agent has no active runtime owner')
+    return agent
+  }
+
+  /** Make the agent of a Session, as the factory does: all listeners first, then its work. */
+  async function enter(session, root, source, signal) {
+    const agent = createAgent({ session, tools: ctx?.tools })
+    const leave = ctx?.sessions.enter(session)
+    agents.set(session.id, { agent, root, leave })
+    ctx?.agents?.add?.(agent)
+    await ctx?.serial('agent/created', { agent, source, signal })
+    return agent
+  }
+
+  const add = (session, type, data) => session.events.push({ type, seq: session.events.length, time: 0, data })
+
+  /** One turn over the claimed messages, as `dsh-agent-loop/src/agent.ts` runs it. */
+  async function runTurn(agent, claimed) {
+    const { session } = agent
+    const turn = session.events.filter(({ type }) => type === 'turn/start').length + 1
+    add(session, 'turn/start', { turn })
+    const payload = { agent, messages: claimed, turn, step: 1, signal: new AbortController().signal }
+    const decision = await ctx.waterfall('agent/pre-step', [payload], { kind: 'enter', messages: [...claimed, { source: { kind: 'runtime-context' }, content: [] }] })
+    const end = (kind) => { add(session, 'turn/end', { turn, reason: { kind } }) }
+    if (decision.kind === 'reject') {
+      end('blocked')
+      return 'refusal'
+    }
+    // A step without a message costs no model call.
+    if (decision.messages.length > 0) {
+      modelCalls.push({ id: session.id, messages: decision.messages })
+      await service.turn?.(agent, decision.messages)
+    }
+    end('completed')
+    return 'completed'
+  }
+
+  /** Run the queued work, close the child and settle its result. */
+  async function run({ id, name, parentId }, agent, claimed, delivery) {
+    const { root, leave } = agents.get(id)
+    const stopReason = await runTurn(agent, claimed)
+    records.get(id).events = [...agent.session.events]
+    leave?.()
+    agents.delete(id)
+    ctx?.agents?.remove?.(agent)
+    if (delivery === 'parent') notices.push({ parentId, root, childId: id, name, stopReason })
+    return { output: [], stopReason }
+  }
+
+  async function start(spec, { childId, parent, name }) {
+    const { prepareContinuable } = providers.get(spec.provider)
+    const { signal } = spec
+    const cwd = spec.cwd ?? parent.session.header.cwd
+    const { seed } = await prepareContinuable({ sessionId: childId, cwd, parent, signal })
+    signal.throwIfAborted()
+    if (records.has(childId) || agents.has(childId)) throw subagentError('DUPLICATE_CHILD', `subagent "${childId}" already exists`)
+    const root = rootOf(parent)
+    if ([...agents.values()].filter((live) => live.root === root).length >= maxActive) throw subagentError('ACTIVATION_LIMIT_REACHED', 'subagent limit reached')
+    const { header: parentHeader } = parent.session
+    const prepared = ctx.sessions.prepare(childId, {
+      seed: seed ?? [],
+      meta: {
+        createdAt: 0, ...(parentHeader.cwd !== undefined && { cwd: parentHeader.cwd }), parentSession: parentHeader.id, isSeeded: seed !== undefined,
+        origin: 'subagent', delegationDepth: (parentHeader.delegationDepth ?? 0) + 1,
+      },
+    })
+    const session = createSession(childId, prepared.header, [...prepared.events], seed?.length ?? 0)
+    add(session, 'subagent/descriptor', { mode: 'continuable', provider: spec.provider, label: spec.label })
+    add(session, 'approval/policy', { policy: 'never', source: 'delegation' })
+    const claimed = [{ role: 'user', source: { kind: 'user' }, content: spec.delivery === 'caller' ? spec.prompt : [...spec.prompt, { type: 'text', text: 'Your final answer is delivered automatically.' }] }]
+    if (cwd !== parentHeader.cwd) {
+      add(session, 'working-directory/change', { cwd })
+      claimed.unshift({ role: 'user', source: { kind: 'working-directory' }, content: [{ type: 'text', text: 'The working directory changed.' }] })
+    }
+    let agent
+    try {
+      agent = await enter(session, rootOf(parent), 'startup', signal)
+      signal.throwIfAborted()
+    } catch (error) {
+      agents.get(childId)?.leave?.()
+      agents.delete(childId)
+      throw error
+    }
+    const record = { id: childId, name, label: spec.label, parentId: parentHeader.id, header: session.header, inherited: session.inheritedEventCount, events: session.events }
+    records.set(childId, record)
+    // DSH writes a child to its store when it is created.
+    ctx.sessionPersistence.store.set(childId, { header: session.header, get events() { return record.events }, inheritedEventCount: record.inherited })
+    const result = Promise.resolve().then(() => run(record, agent, claimed, spec.delivery))
+    return { childId, name, messageId: `message-${childId}`, result, async dispose() {} }
+  }
+
+  const service = {
     providers,
     activations,
     messages,
-    restrictions,
-    children,
+    modelCalls,
+    notices,
+    agents,
+    records,
+    diagnostics,
+    turn: undefined,
+    /** `createFakeCtx` hands in the context whose listeners and Sessions are used. */
+    bind(context) { ctx = context },
     registerProvider(provider) {
       const name = provider.name
       if (typeof name !== 'string' || name === '') throw new Error('subagent provider requires a name')
@@ -720,27 +870,82 @@ export function createSubagents() {
       return () => { providers.delete(name) }
     },
     getProvider(name) { return providers.get(name) },
+    resolveMaxDepth: (configured) => configured ?? maxDepth,
     async startActivation(spec) {
+      const { provider: providerName, parent, name = `agent-${childrenOf(parent.session.id).length + 1}` } = spec
+      const provider = providers.get(providerName)
+      if (provider === undefined) throw subagentError('NO_PROVIDER', `no subagent provider registered for "${providerName}"`)
+      for (const [key, capability] of [['maxDepth', 'depthLimit'], ['agentOptions', 'agentOptions'], ['agentPreset', 'agentPreset'], ['outputSchema', 'outputSchema']]) {
+        if (spec[key] !== undefined && !provider.capabilities[capability]) throw subagentError('UNSUPPORTED_CAPABILITY', `the provider does not support "${capability}"`)
+      }
+      if (!Array.isArray(spec.prompt)) throw new TypeError('prompt is not iterable')
+      if (!['parent', 'caller'].includes(spec.delivery) || typeof spec.label !== 'string') throw new TypeError('invalid activation spec')
+      if (ctx.agents !== undefined && ctx.agents.get(parent.session.id) !== parent) throw subagentError('UNAUTHORIZED', 'subagent creation requires the exact live parent agent')
+      spec.signal.throwIfAborted()
+      if (!AGENT_NAME_RE.test(name) || name === 'lead') throw subagentError('INVALID_AGENT_NAME', `agent name "${name}" is invalid`)
+      const key = `${parent.session.id}/${name}`
+      if (reserved.has(key) || childrenOf(parent.session.id).some((record) => record.name === name)) throw subagentError('DUPLICATE_AGENT_NAME', `agent name "${name}" is already used`)
+      if (spec.maxDepth !== undefined && (parent.session.header.delegationDepth ?? 0) + 1 > spec.maxDepth) throw named('SubagentDepthError', 'subagent depth exceeds maxDepth')
       activations.push(spec)
-      const child = { name: spec.name, marker: null, spec }
-      children.set(spec.name, child)
-      return child
+      reserved.add(key)
+      try {
+        return await start(spec, { childId: spec.childId ?? `child-${++count}`, parent, name })
+      } finally {
+        reserved.delete(key)
+      }
     },
-    setChildMarker(name, marker) {
-      const child = children.get(name)
-      if (!child) throw new Error(`no child named "${name}"`)
-      child.marker = marker
+    rootOf,
+    namesOf: (agent) => (rootOf(agent) === agent ? { self: 'lead' } : { self: records.get(agent.session.id)?.name ?? agent.session.id, parent: 'lead' }),
+    async listDescendants(rootId, signal) {
+      signal?.throwIfAborted()
+      const rows = (parentId, depth, prefix) => childrenOf(parentId).flatMap(({ id, name, label }) => {
+        const path = `${prefix}${name}`
+        const reason = diagnostics.get(id)
+        const below = reason === undefined || reason === 'unsupported' ? rows(id, depth + 1, `${path}/`) : []
+        if (reason !== undefined) return [{ kind: 'diagnostic', id, parentId, depth, path, reason }, ...below]
+        return [{ kind: 'child', mode: 'continuable', id, name, label, parentId, depth, path, activity: agents.has(id) ? 'running' : 'inactive', hasChildren: below.length > 0 }, ...below]
+      })
+      return rows(rootId, 1, '')
     },
-    rootOf(agent) { return agent },
-    async listDescendants(rootId) {
-      return [...children.entries()].map(([name]) => ({ id: name, path: name, mode: 'continuable', kind: 'agent', label: name }))
+    /** `lead`, a path of names, or a Session id. */
+    async resolveName(caller, name) {
+      const root = rootOf(caller)
+      if (name === 'lead') return root.session.id
+      const rows = await service.listDescendants(root.session.id)
+      const found = rows.find(({ path }) => path === name)
+      if (found === undefined && name.includes('/')) throw subagentError('AGENT_NAME_NOT_FOUND', 'agent name was not found')
+      return found?.id ?? name
     },
-    /** Recorder for the messaging bound (linked-sessions 6). */
-    async sendMessage(sender, targetId, content, options) {
-      messages.push({ sender, targetId, content, options })
+    /** A cold child is resumed from its log as a new agent; it answers its parent when it ends. */
+    async sendMessage(sender, targetId, content, { signal }) {
+      signal.throwIfAborted()
+      const root = rootOf(sender)
+      messages.push({ sender: sender.session.id, targetId, content })
+      const message = { role: 'user', source: { kind: 'agent-message', form: 'relay', senderSessionId: sender.session.id }, content }
+      if (targetId === root.session.id) return `message-${messages.length}`
+      const record = records.get(targetId)
+      if (record === undefined) throw subagentError('NOT_RESUMABLE', `subagent "${targetId}" is unavailable`)
+      if (agents.has(targetId)) return `message-${messages.length}`
+      const agent = await enter(createSession(targetId, record.header, [...record.events], record.inherited), root, 'resume', signal)
+      service.lastRun = run(record, agent, [message], 'parent')
+      return `message-${messages.length}`
     },
-    /** Recorder for per-child tool restriction (agent.ctx.tools.restrict). */
-    restrict(spec) { restrictions.push(spec) },
+  }
+  return service
+}
+
+/** In-memory `agents`: the live agents by Session id. */
+export function createAgents() {
+  const live = new Map()
+  return {
+    add(agent) { live.set(agent.session.id, agent) },
+    remove(agent) { if (live.get(agent.session.id) === agent) live.delete(agent.session.id) },
+    get: (id) => live.get(id),
+    list: () => [...live.values()],
+    turnBoundaryOf: (session) => ({
+      lastTurn: session.snapshotEvents().filter(({ type }) => type === 'turn/start').length,
+      openTurnStartSeq: isTurnOpen(session) ? session.events.findLast(({ type }) => type === 'turn/start').seq : null,
+    }),
   }
 }
 
@@ -761,13 +966,42 @@ export function createFakeCtx(options = {}) {
     guards: [],
     restrictions: [],
     register(definition) { tools.registrations.push(definition) },
-    get(name) { return tools.registrations.find((definition) => definition.name === name) },
+    /** A tool that one agent has of its own; no restriction hides it. */
+    registerFor(agent, definition) { own.set(agent, [...own.get(agent) ?? [], definition]) },
+    get(name, scope) { return tools.definitions(scope).find((definition) => definition.name === name) },
+    /** The tools that an agent sees, or all of the Host (`dsh-tools/src/index.ts`, `view`). */
+    definitions(scope) {
+      const filters = masks.get(scope) ?? []
+      return [...tools.registrations.filter(({ name }) => filters.every(({ allow, deny }) => (allow?.has(name) ?? true) && !deny?.has(name))), ...own.get(scope) ?? []]
+    },
     guard(handler) { tools.guards.push(handler) },
     restrict(spec) { tools.restrictions.push(spec) },
+    /** `agent.ctx.tools.restrict`: an empty filter and an unknown name throw, an empty list hides all. */
+    restrictFor(agent, { allow, deny }) {
+      if (allow === undefined && deny === undefined) throw new Error('tools.restrict({}) is a no-op')
+      const names = [...allow ?? [], ...deny ?? []]
+      if (names.includes('run_code')) throw new Error('tools.restrict() cannot name reserved PTC mode presentation transport "run_code"')
+      const unknown = names.filter((name) => !tools.registrations.some((definition) => definition.name === name))
+      if (unknown.length > 0) throw new Error(`tools.restrict() names unknown global tools ${unknown.join(', ')}`)
+      masks.set(agent, [...masks.get(agent) ?? [], { allow: allow && new Set(allow), deny: deny && new Set(deny) }])
+    },
   }
+  const masks = new WeakMap()
+  const own = new WeakMap()
   const commands = {
     registrations: [],
     register(definition) { commands.registrations.push(definition) },
+    /**
+     * `dsh-commands/src/index.ts`, `execute`: a public method. The handler gets these
+     * five fields and none of them names the caller.
+     */
+    async execute(agent, line, attachments = [], signal = new AbortController().signal) {
+      const match = /^\/([a-z][a-z0-9_-]*)(?=$|[\t\n\r ])/u.exec(line)
+      const definition = commands.registrations.find(({ name }) => name === match?.[1])
+      if (definition === undefined) return undefined
+      const commandId = 'cmd-1'
+      return { commandId, result: await definition.handler(Object.freeze({ commandId, agent, rawInput: line.slice(match[0].length), attachments, signal })) }
+    },
   }
 
   const listeners = new Map() // event -> [handler]
@@ -801,11 +1035,18 @@ export function createFakeCtx(options = {}) {
       }
       return undefined
     },
+    /** DSH's waterfall mode: each listener wraps the rest of the chain. */
+    waterfall(event, args, last) {
+      const handlers = [...listeners.get(event) ?? []]
+      const next = (index) => async () => (index < handlers.length ? handlers[index](...args, next(index + 1)) : last)
+      return next(0)()
+    },
     emit(event, ...args) {
       for (const handler of listeners.get(event) ?? []) handler(...args)
     },
     listeners,
   }
+  ctx.subagents?.bind?.(ctx)
   return ctx
 }
 

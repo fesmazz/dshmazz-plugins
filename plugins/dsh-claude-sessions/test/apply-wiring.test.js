@@ -43,10 +43,12 @@ test('the turn of an agent is looked up on each call, also when its service come
 })
 
 test('the root of a subagent is looked up on each call, also when its service comes later', async (t) => {
-  const { ctx, openImported, openChild, run } = applyPlugin(t, { rules: { deny: ['Bash'] }, config: STOP })
+  const { ctx, live, openImported, openChild, run } = applyPlugin(t, { rules: { deny: ['Bash'] }, config: STOP })
   const root = await openImported()
-  const child = await openChild('child', 'not-known')
-  assert.equal((await run(child, 'bash', { command: 'ls' })).ran, true, 'nothing shows whose it is')
+  // Its parent is closed and not in the store.
+  live.release(root.session.id)
+  const child = await openChild('child', root.session.id)
+  assert.equal((await run(child, 'bash', { command: 'ls' })).code, 'restrict', 'nothing shows whose it is, so it may come from a restored child')
   ctx.subagents = { rootOf: () => root }
   assert.equal((await run(child, 'bash', { command: 'ls' })).code, 'rule-deny')
   assert.equal((await run(child, 'write', lines(10))).ran, true)

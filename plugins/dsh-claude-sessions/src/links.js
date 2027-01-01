@@ -13,12 +13,11 @@
  */
 
 import { registerCodes } from './codes.js'
-import { showSize } from './display.js'
+import { cleanTitle, showSize } from './display.js'
 import { fence } from './fence.js'
 import { LOCAL_ID_PATTERN } from './format.js'
 import { isValidFolderKey, isValidId } from './paths.js'
-import { redact } from './redact.js'
-import { normalizeTitle, normalizeUnicode } from './text.js'
+import { normalizeUnicode } from './text.js'
 
 registerCodes('links', {
   'registry-only': 'warning',
@@ -63,9 +62,6 @@ function compareTime(a, b, unknown = -1) {
   if (b === null) return -unknown
   return a - b
 }
-
-/** A name or title from a transcript: masked, cleaned and capped, or null. */
-const cleanLabel = (value) => (typeof value === 'string' ? normalizeTitle(redact(value, 'mask').text) : null)
 
 const cleanCwd = (value) => (typeof value === 'string' && value !== '' && value.length <= MAX_CWD_CHARS ? value : null)
 
@@ -205,7 +201,7 @@ class GraphBuilder {
     const node = this.node(link.localId, { localId: link.localId }, depth)
     if (node === null) return
     node.reminded = true
-    node.nameHint ??= cleanLabel(link.nameHint)
+    node.nameHint ??= cleanTitle(link.nameHint)
     if (link.ambiguous === true) node.unclear = true
     if (link.claudeId !== null) this.assertUuid(node, link.claudeId, folder)
   }
@@ -402,7 +398,7 @@ function publicNode(node) {
     reason: node.reason,
     nameHint: node.nameHint,
     cwdRecorded: cleanCwd(active?.cwd),
-    title: cleanLabel(active?.title),
+    title: cleanTitle(active?.title),
     lastAtMs: Number.isFinite(active?.lastAtMs) ? Math.floor(active.lastAtMs) : null, // a file time has fractions
     evidence: [...(node.reminded ? ['reminder'] : []), ...(node.claimCount > 0 ? ['side-notes'] : [])],
     hasTranscript: node.hasTranscript,

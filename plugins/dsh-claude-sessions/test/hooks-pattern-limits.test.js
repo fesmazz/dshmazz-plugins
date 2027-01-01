@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { normalizeConfig } from '../src/config.js'
 import { createGates, readGates } from '../src/gates.js'
+import { startWork } from './helpers/work-time.js'
 
 // AC-53, T-60: the gate settings are literals, matching is linear and bounded, and
 // a setting that is not valid blocks the tools of its gate.
@@ -41,9 +42,9 @@ test('the limits of the review words', () => {
 test('hostile fields end within a fixed time and are cut', () => {
   const { deny } = gatesOf({ ...cost('Cost choice:'), ...review(['review', 'a'.repeat(32)]) })
   const fields = ['a'.repeat(4 * MiB), ' '.repeat(4 * MiB), '-'.repeat(4 * MiB), '\n'.repeat(4 * MiB), `${'x'.repeat(MiB)}\nCost choice: a review`, 'Cost '.repeat(MiB), ' \t\n'.repeat(MiB), 'İ'.repeat(MiB)]
-  const started = performance.now()
+  const done = startWork()
   for (const prompt of fields) assert.equal(deny('subagent', { prompt, model: 'light' }), 'hook-cost-justification')
-  assert.ok(performance.now() - started < 1000)
+  done()
 })
 
 test('no expression is built from a setting', (t) => {

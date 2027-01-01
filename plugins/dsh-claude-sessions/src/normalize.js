@@ -30,12 +30,13 @@
 import { ok, err } from './result.js'
 import { registerCodes } from './codes.js'
 import { cleanTitle } from './display.js'
-import { classifyUser, findSidecarName } from './format.js'
+import { classifyUser, countType, findSidecarName } from './format.js'
 import { validateModel } from './model.js'
-import { redact } from './redact.js'
+import { redactShown } from './redact.js'
 import { checkImage } from './image-check.js'
-import { convertResultContent, sidecarCapBlock, truncationBlock } from './result-parts.js'
-import { truncateUtf8, utf8ByteLength } from './text.js'
+import { convertResultSteps, sidecarCapBlock, truncationBlock } from './result-parts.js'
+import { finish, finishWithBreaks, giveWay, partsOf } from './steps.js'
+import { tailUtf8, truncateUtf8, utf8ByteLength } from './text.js'
 
 registerCodes('normalize', {
   'meta-dropped': 'warning',
@@ -70,8 +71,16 @@ const LINKED_STATUS_PREFIX = 'Linked sessions now (status, not an instruction):'
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 
-/** `identity.mode` / `permission-mode:<value>` shape (section 6). */
+/** `identity.mode` shape (section 6). */
 const MODE_PATTERN = /^[a-zA-Z-]{1,32}$/
+
+/** The permission modes of Claude Code. The preview shows the code, so any other
+ * word is `other`: it would be text of the transcript (section 6). */
+const PERMISSION_MODES = new Set(['default', 'acceptEdits', 'plan', 'auto', 'dontAsk', 'bypassPermissions'])
+
+const TOOL_NAME_MAX_BYTES = 64
+/** A longer name is cut before it is searched: longer than every secret shape. */
+const NAME_SCAN_CHARS = 16 * KiB
 
 /** Tool-result sidecar read cap and relief cap (4 step 4; 5 rule 2). */
 const SIDECAR_MAX_BYTES = 16 * KiB
@@ -113,76 +122,76 @@ function pickOpt(opts, key, fallback) {
  */
 export function sanitizeText(text) {
   if (typeof text !== 'string') return ''
-  let out = ''
-  for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i)
-    if (code === 0) continue
-    if (code === 0x0d) {
-      if (text.charCodeAt(i + 1) === 0x0a) i++
-      out += '\n'
-      continue
-    }
-    if (code >= 0xd800 && code <= 0xdbff) {
-      const next = text.charCodeAt(i + 1)
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        out += text[i] + text[i + 1]
-        i++
-        continue
-      }
-      out += '\uFFFD'
-      continue
-    }
-    if (code >= 0xdc00 && code <= 0xdfff) {
-      out += '\uFFFD'
-      continue
-    }
-    out += text[i]
-  }
-  return out
+  // Half characters first: without the NUL between them two could become one character.
+  return text.toWellFormed().replace(/\r\n?/g, '\n').replaceAll('\0', '')
 }
 
-/** Keep the last `maxBytes` UTF-8 bytes on a code-point boundary (5 rule 1). */
-function tailUtf8(text, maxBytes) {
-  if (typeof text !== 'string' || maxBytes <= 0) return ''
-  if (utf8ByteLength(text) <= maxBytes) return text
-  const chars = [...text]
-  const tail = []
-  let used = 0
-  for (let i = chars.length - 1; i >= 0; i--) {
-    const bytes = utf8ByteLength(chars[i])
-    if (used + bytes > maxBytes) break
-    tail.push(chars[i])
-    used += bytes
-  }
-  return tail.reverse().join('')
-}
+/** A name or id as model text, or null when there is none left. */
+const cleanName = (value) => (typeof value === 'string' ? sanitizeText(value) : '') || null
+
+/** A recorded directory, or null. A path is never repaired: without its bad
+ * characters it would name another directory. */
+const recordedPath = (value) => (typeof value === 'string' && !value.includes('\u0000') && value.isWellFormed() ? value : null)
 
 /**
  * Redact one string and fold the counts into the warnings map as
  * `secret-masked:<class>` (`mask`) or `secret-found:<class>` (`warn`). The
- * matched text is never returned (5a, INV-7).
+ * matched text is never returned (5a, INV-7). Every text of a model passes here, so a
+ * fence around it later can put no secret together.
  */
 function redactString(text, mode, keyName, warnings) {
-  const { text: out, counts } = redact(text, mode, { keyName })
+  const { text: out, counts } = redactShown(text, mode, { keyName })
+  countSecrets(counts, mode, warnings)
+  return out
+}
+
+/** One recorded text as model text, in steps because a line can hold many of them. */
+function* cleanText(text, ctx) {
+  const clean = sanitizeText(text)
+  const masked = redactString(clean, ctx.redactMode, undefined, ctx.warnings)
+  yield partsOf(clean)
+  return masked
+}
+
+function countSecrets(counts, mode, warnings) {
   const prefix = mode === 'warn' ? 'secret-found:' : 'secret-masked:'
   for (const [cls, count] of counts) addWarning(warnings, prefix + cls, count)
-  return out
+}
+
+/**
+ * The names of the keys of one object after masking. A masked name that is taken
+ * gets a number, so no value is lost; a key without a secret always keeps its name.
+ */
+function keyNames(object, mask) {
+  const last = new Map()
+  return (key) => {
+    const masked = mask(key)
+    if (masked === key) return key
+    let n = (last.get(masked) ?? 0) + 1
+    const named = () => (n === 1 ? masked : `${masked}#${n}`)
+    while (Object.hasOwn(object, named())) n++
+    last.set(masked, n)
+    return named()
+  }
 }
 
 /**
  * Rebuild a `tool_use` input as fresh plain objects (4 step 5 / AC-15):
- * `-0` becomes `0`, a non-finite number becomes null and is counted
- * `number-normalized`, and the keys `__proto__`, `constructor` and `prototype`
+ * `-0` becomes `0`, a non-finite number becomes null, another number that is no
+ * safe integer becomes its decimal text, because the model holds no fractions
+ * (architecture 6.2 invariant 6); both are counted `number-normalized`. The keys `__proto__`, `constructor` and `prototype`
  * are skipped (an escaped spelling in the raw JSON decodes to the same key and
  * is caught too). Depth is capped at 64 and the walk at 10,000 nodes; beyond
  * that the input becomes `{}` and `input-too-large` is counted. When
  * `redactMode` is given, every string value is redacted with its object key as
- * the `key-name` context (5a).
+ * the `key-name` context, and a secret in a key itself is masked too (5a).
  */
-export function sanitizeInput(input, warnings, redactMode) {
+export const sanitizeInput = (input, warnings, redactMode) => finish(inputSteps(input, warnings, redactMode))
+
+function* inputSteps(input, warnings, redactMode) {
   let nodes = 0
   let tooLarge = false
-  const walk = (value, depth, keyName) => {
+  function* walk(value, depth, keyName) {
     if (tooLarge) return undefined
     nodes++
     if (nodes > 10000 || depth > 64) {
@@ -191,7 +200,10 @@ export function sanitizeInput(input, warnings, redactMode) {
     }
     if (typeof value === 'string') {
       const clean = sanitizeText(value)
-      return redactMode === undefined ? clean : redactString(clean, redactMode, keyName, warnings)
+      if (redactMode === undefined) return clean
+      const masked = redactString(clean, redactMode, keyName, warnings)
+      yield partsOf(clean)
+      return masked
     }
     if (typeof value === 'number') {
       if (Object.is(value, -0)) return 0
@@ -199,29 +211,35 @@ export function sanitizeInput(input, warnings, redactMode) {
         addWarning(warnings, 'number-normalized')
         return null
       }
+      if (!Number.isSafeInteger(value)) {
+        addWarning(warnings, 'number-normalized')
+        return String(value)
+      }
       return value
     }
     if (typeof value === 'boolean' || value === null) return value
     if (Array.isArray(value)) {
       const out = []
       for (const item of value) {
-        const v = walk(item, depth + 1, undefined)
+        const v = yield* walk(item, depth + 1, undefined)
         if (v !== undefined) out.push(v)
       }
       return out
     }
     if (typeof value === 'object') {
       const out = {}
+      const nameOf = keyNames(value, (key) => (redactMode === undefined ? key : redactString(key, redactMode, undefined, warnings)))
       for (const k of Object.keys(value)) {
         if (FORBIDDEN_KEYS.has(k)) continue
-        const v = walk(value[k], depth + 1, k)
-        if (v !== undefined) out[k] = v
+        const v = yield* walk(value[k], depth + 1, k)
+        if (v !== undefined) out[nameOf(k)] = v
+        yield partsOf(k)
       }
       return out
     }
     return value
   }
-  const result = walk(input, 0, undefined)
+  const result = yield* walk(input, 0, undefined)
   if (tooLarge) {
     addWarning(warnings, 'input-too-large')
     return {}
@@ -265,7 +283,7 @@ function lineText(line) {
  */
 function imageBlock(block, ctx) {
   const source = block !== null && typeof block === 'object' && block.source !== null && typeof block.source === 'object' ? block.source : {}
-  const mediaType = typeof source.media_type === 'string' ? source.media_type : null
+  const mediaType = cleanName(source.media_type)
   const bytesBase64 = typeof source.data === 'string' ? source.data : ''
   if (!ctx.keepImages) {
     return { type: 'image', mediaType, bytesBase64: null, omitted: true }
@@ -280,13 +298,13 @@ function imageBlock(block, ctx) {
 }
 
 /** Text and image blocks of a human prompt. */
-function promptBlocks(content, ctx) {
+function* promptBlocks(content, ctx) {
   const blocks = []
   if (content.form === 'string') {
-    blocks.push({ type: 'text', text: redactString(sanitizeText(content.text), ctx.redactMode, undefined, ctx.warnings) })
+    blocks.push({ type: 'text', text: yield* cleanText(content.text, ctx) })
   } else {
     for (const b of content.blocks) {
-      if (b.type === 'text') blocks.push({ type: 'text', text: redactString(sanitizeText(b.text), ctx.redactMode, undefined, ctx.warnings) })
+      if (b.type === 'text') blocks.push({ type: 'text', text: yield* cleanText(b.text, ctx) })
       else if (b.type === 'image') blocks.push(imageBlock(b, ctx))
     }
   }
@@ -294,20 +312,24 @@ function promptBlocks(content, ctx) {
 }
 
 /** Text, tool_use and (optionally) reasoning blocks of an assistant line. */
-function assistantBlocks(content, ctx) {
+function* assistantBlocks(content, ctx) {
   if (content.form === 'string') {
-    return [{ type: 'text', text: redactString(sanitizeText(content.text), ctx.redactMode, undefined, ctx.warnings) }]
+    return [{ type: 'text', text: yield* cleanText(content.text, ctx) }]
   }
   const blocks = []
   for (const b of content.blocks) {
     if (b.type === 'text') {
-      blocks.push({ type: 'text', text: redactString(sanitizeText(b.text), ctx.redactMode, undefined, ctx.warnings) })
+      blocks.push({ type: 'text', text: yield* cleanText(b.text, ctx) })
     } else if (b.type === 'tool_use') {
-      blocks.push({ type: 'tool_use', callId: b.id, name: sanitizeToolName(b.name, ctx.warnings), input: sanitizeInput(b.input, ctx.warnings, ctx.redactMode) })
+      const callId = cleanName(b.id)
+      if (callId === null || callId !== b.id) ctx.badIds++
+      // No result can belong to a call without an id.
+      if (callId === null) continue
+      blocks.push({ type: 'tool_use', callId, name: toolName(b.name, ctx), input: yield* inputSteps(b.input, ctx.warnings, ctx.redactMode) })
     } else if (b.type === 'thinking') {
       if (ctx.includeReasoning) {
         const text = typeof b.thinking === 'string' ? b.thinking : typeof b.text === 'string' ? b.text : ''
-        blocks.push({ type: 'reasoning', text: redactString(sanitizeText(text), ctx.redactMode, undefined, ctx.warnings) })
+        blocks.push({ type: 'reasoning', text: yield* cleanText(text, ctx) })
       } else {
         addWarning(ctx.warnings, 'thinking-dropped')
       }
@@ -316,27 +338,36 @@ function assistantBlocks(content, ctx) {
   return blocks
 }
 
-/** Cap and strip control characters from a tool name (T-20/AC-09). */
-function sanitizeToolName(name, warnings) {
-  const text = typeof name === 'string' ? sanitizeText(name) : ''
-  if (utf8ByteLength(text) <= 64) return text
-  addWarning(warnings, 'tool-name-truncated')
-  let cut = 0
-  let out = ''
-  for (const ch of text) {
-    const n = utf8ByteLength(ch)
-    if (cut + n > 64) break
-    out += ch
-    cut += n
+/**
+ * A recorded name of a tool or a model as model text, or null when there is none left.
+ * Names are shown before the user agrees, like titles, so a secret in one is masked
+ * whatever `redact.mode` says. Each name is counted once.
+ */
+function shownName(value, ctx) {
+  if (typeof value !== 'string') return null
+  const recorded = value.slice(0, NAME_SCAN_CHARS)
+  if (!ctx.names.has(recorded)) {
+    const { text, counts } = redactShown(sanitizeText(recorded), 'mask', { isName: true })
+    countSecrets(counts, ctx.redactMode, ctx.warnings)
+    ctx.names.set(recorded, text || null)
   }
-  return out
+  return ctx.names.get(recorded)
+}
+
+/** The name of a tool, masked and then cut (T-20/AC-09). */
+function toolName(name, ctx) {
+  const shown = shownName(name, ctx) ?? ''
+  const cut = truncateUtf8(shown, TOOL_NAME_MAX_BYTES)
+  if (cut !== shown) addWarning(ctx.warnings, 'tool-name-truncated')
+  return cut
 }
 
 /** Convert one recorded tool-result content (tool-mapping 4) with the cleaning,
  * image limits and running counters of this build. */
-function toolResultBlocks(content, ctx) {
-  const { blocks, imageState } = convertResultContent(content, {
+function* toolResultBlocks(content, ctx) {
+  const { blocks, imageState } = yield* convertResultSteps(content, {
     clean: (text) => redactString(sanitizeText(text), ctx.redactMode, undefined, ctx.warnings),
+    cleanName: (name) => shownName(name, ctx),
     warn: (code) => addWarning(ctx.warnings, code),
     keepImages: ctx.keepImages,
     imageLimits: ctx.imageLimits,
@@ -376,7 +407,7 @@ function syntheticResult(callId, tsMs, segment) {
  * G12). Off (default): the in-line text is kept and `sidecar-skipped` counted.
  */
 async function toolResultEntry(store, ref, node, segment, tsMs, callId, isError, content, ctx) {
-  let blocks = toolResultBlocks(content, ctx)
+  let blocks = await finishWithBreaks(toolResultBlocks(content, ctx))
   const name = findSidecarName(recordedText(content, blocks).trim())
   let truncated = null
   let sidecar = null
@@ -451,7 +482,12 @@ function pairCalls(entries, state) {
         }
       } else {
         addWarning(state.warnings, 'duplicate-call-id')
-        const renamed = `${cid}#${occurrence + 1}`
+        // A recorded id can look like a renamed one.
+        let n = occurrence + 1
+        while (seen.has(`${cid}#${n}`)) n++
+        const renamed = `${cid}#${n}`
+        seen.set(cid, n)
+        seen.set(renamed, 1)
         block.callId = renamed
         out.push(syntheticResult(renamed, e.tsMs, e.segment))
         if (i === lastAssistantIndex) state.interruptedTail = true
@@ -462,6 +498,30 @@ function pairCalls(entries, state) {
     for (const r of rs) addWarning(state.warnings, 'orphan-result')
   }
   return out
+}
+
+/**
+ * Give an entry a new id when an earlier entry has the same one. The ids come from
+ * three sources (line uuids, API message ids, ids made here), which can collide.
+ * @returns {number} how many ids were changed.
+ */
+function makeIdsUnique(entries) {
+  const last = new Map()
+  let changed = 0
+  for (const entry of entries) {
+    const { id } = entry
+    if (!last.has(id)) {
+      last.set(id, 1)
+      continue
+    }
+    let n = last.get(id) + 1
+    while (last.has(`${id}#${n}`)) n++
+    last.set(id, n)
+    entry.id = `${id}#${n}`
+    last.set(entry.id, 1)
+    changed++
+  }
+  return changed
 }
 
 // ---- size budget and truncation (section 5) ----
@@ -477,45 +537,50 @@ function entryBytes(e) {
   return total
 }
 
-function totalEntryBytes(entries) {
-  let total = 0
-  for (const e of entries) total += entryBytes(e)
-  return total
+/** Keep the entries that pass, in place and in one pass over a list of any length. */
+function keepEntries(entries, isKept) {
+  let length = 0
+  for (const e of entries) if (isKept(e)) entries[length++] = e
+  entries.length = length
 }
 
-/** Cut one text to the first 75% + last 25% of `cap` with an omission note
- * (5 rule 1); accumulates `bytesCut`. The caller records the reason. */
-function cutText(text, cap, truncation) {
-  if (utf8ByteLength(text) <= cap) return text
+/** Cut one text of `size` bytes to the first 75% + last 25% of `cap` with an omission
+ * note (5 rule 1); accumulates `bytesCut`. The caller records the reason. */
+function cutText(text, size, cap, truncation) {
   const first = Math.floor(cap * 0.75)
   const last = cap - first
   const head = truncateUtf8(text, first)
   const tail = tailUtf8(text, last)
-  const omitted = utf8ByteLength(text) - utf8ByteLength(head) - utf8ByteLength(tail)
+  const omitted = size - utf8ByteLength(head) - utf8ByteLength(tail)
   truncation.bytesCut += omitted
   return `${head}\n[${omitted} bytes omitted by the import]\n${tail}`
 }
 
 /** Cut one text to a cap with a reason, or return it unchanged. */
-function capTextBlock(text, cap, truncation, reason) {
-  if (utf8ByteLength(text) <= cap) return text
+function capTextBlock(text, cap, truncation, reason, size = utf8ByteLength(text)) {
+  if (size <= cap) return text
   truncation.reasons.add(reason)
-  return cutText(text, cap, truncation)
+  return cutText(text, size, cap, truncation)
 }
 
 /**
  * Cut one text block of a tool result. The first cut records the uncut size and
  * appends the truncation note, so in a result with `truncated` set the last
  * block is always that note; the note itself is never cut.
+ * @returns {number} by how many bytes the entry changed.
  */
 function capResultBlock(entry, block, cap, truncation, reason) {
   const isNote = entry.truncated !== null && block === entry.blocks.at(-1)
-  if (isNote || utf8ByteLength(block.text) <= cap) return
-  const originalBytes = entryBytes(entry)
-  block.text = capTextBlock(block.text, cap, truncation, reason)
-  if (entry.truncated !== null) return
+  const before = isNote ? 0 : utf8ByteLength(block.text)
+  if (isNote || before <= cap) return 0
+  const originalBytes = entry.truncated === null ? entryBytes(entry) : null
+  block.text = capTextBlock(block.text, cap, truncation, reason, before)
+  const change = utf8ByteLength(block.text) - before
+  if (originalBytes === null) return change
+  const note = truncationBlock(originalBytes, entry.sidecarSkipped === true)
   entry.truncated = { originalBytes }
-  entry.blocks.push(truncationBlock(originalBytes, entry.sidecarSkipped === true))
+  entry.blocks.push(note)
+  return change + utf8ByteLength(note.text)
 }
 
 /** Shorten every string over `maxStrBytes` in a tool input (5 rule 1). */
@@ -563,23 +628,65 @@ function turnStarts(entries) {
 }
 
 /**
+ * Keep the newest `maxNotices` notices. A `user-unclassified` one is no notice of
+ * Claude Code and is never dropped here.
+ */
+function dropNotices(entries, maxNotices, warnings) {
+  const dropped = new Set()
+  let count = 0
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const e = entries[i]
+    if (e.kind !== 'notice' || e.noticeKind === 'user-unclassified' || ++count <= maxNotices) continue
+    addWarning(warnings, `notice-dropped:${e.noticeKind}`)
+    dropped.add(e)
+  }
+  if (dropped.size > 0) keepEntries(entries, (e) => !dropped.has(e))
+}
+
+/**
+ * Cut tool results to 2 KiB, the oldest first, until the total is within the budget
+ * (5 rule 2). `sizes` holds the bytes of each entry and is kept up to date: to count
+ * the whole list again after each cut is quadratic and stops the Host for seconds.
+ * @returns {number} the new total.
+ */
+function* shrinkResults(entries, sizes, total, budgetBytes, truncation) {
+  for (let i = 0; i < entries.length && total > budgetBytes; i++) {
+    const e = entries[i]
+    if (e.kind !== 'tool_result') continue
+    yield
+    for (const b of e.blocks) {
+      if (b.type !== 'text') continue
+      const change = capResultBlock(e, b, RESULT_RELIEF_BYTES, truncation, 'result-cap')
+      sizes[i] += change
+      total += change
+      if (total <= budgetBytes) break
+    }
+  }
+  return total
+}
+
+/**
  * Drop whole turns from the oldest end while over budget or over the entry cap
  * (5 rule 3): preserved turns first, then post (both are the oldest-first
  * order of the list), never the summary and never the last turn. Fills
- * `entriesDropped` and the `turn-drop` / `max-entries` reasons.
+ * `entriesDropped` and the `turn-drop` / `max-entries` reasons. The turns are only
+ * counted in the loop and are taken out at once.
  */
-function dropTurns(entries, limits, truncation) {
-  for (;;) {
-    const overBudget = totalEntryBytes(entries) > limits.budgetBytes
-    const overEntries = entries.length > limits.maxEntries
+function dropTurns(entries, sizes, total, limits, truncation) {
+  const starts = turnStarts(entries)
+  let count = entries.length
+  let turn = 0
+  for (; turn < starts.length - 1; turn++) {
+    const overBudget = total > limits.budgetBytes
+    const overEntries = count > limits.maxEntries
     if (!overBudget && !overEntries) break
-    const starts = turnStarts(entries)
-    if (starts.length <= 1) break // only the last turn remains; never dropped
-    const dropped = entries.splice(starts[0], starts[1] - starts[0])
-    truncation.entriesDropped += dropped.length
+    for (let i = starts[turn]; i < starts[turn + 1]; i++) total -= sizes[i]
+    count -= starts[turn + 1] - starts[turn]
     if (overBudget) truncation.reasons.add('turn-drop')
     if (overEntries) truncation.reasons.add('max-entries')
   }
+  if (turn === 0) return
+  truncation.entriesDropped += entries.splice(starts[0], starts[turn] - starts[0]).length
 }
 
 /** Byte total of the newest turn (the last `user` entry to the end). */
@@ -611,40 +718,24 @@ function cutLastTurn(entries, limits, truncation, warnings) {
 /**
  * Apply the size budget (section 5): per-block caps, the notice-count cap, tool
  * results to 2 KiB, whole-turn drops, the `maxEntries` cap and the last resort.
- * Mutates `entries` and fills `truncation`.
+ * Mutates `entries` and fills `truncation`. In steps, for `finishWithBreaks`.
  */
-function applyBudget(entries, limits, warnings, truncation) {
+function* applyBudget(entries, limits, warnings, truncation) {
   // 1. Per-block caps (always).
-  for (const e of entries) capEntryBlocks(e, limits, truncation)
+  for (const e of entries) {
+    capEntryBlocks(e, limits, truncation)
+    yield
+  }
 
   // Notice-count cap (3): at most `maxNotices` non-user-unclassified notices.
-  let nonUnclassNotices = 0
-  for (let i = entries.length - 1; i >= 0; i--) {
-    const e = entries[i]
-    if (e.kind === 'notice' && e.noticeKind !== 'user-unclassified') {
-      nonUnclassNotices++
-      if (nonUnclassNotices > limits.maxNotices) {
-        addWarning(warnings, `notice-dropped:${e.noticeKind}`)
-        entries.splice(i, 1)
-      }
-    }
-  }
+  dropNotices(entries, limits.maxNotices, warnings)
 
   // 2. Tool results to 2 KiB, oldest first, until within budget.
-  if (totalEntryBytes(entries) > limits.budgetBytes) {
-    for (const e of entries) {
-      if (totalEntryBytes(entries) <= limits.budgetBytes) break
-      if (e.kind !== 'tool_result') continue
-      for (const b of e.blocks ?? []) {
-        if (b.type !== 'text') continue
-        capResultBlock(e, b, RESULT_RELIEF_BYTES, truncation, 'result-cap')
-        if (totalEntryBytes(entries) <= limits.budgetBytes) break
-      }
-    }
-  }
+  const sizes = entries.map(entryBytes)
+  const total = yield* shrinkResults(entries, sizes, sizes.reduce((sum, size) => sum + size, 0), limits.budgetBytes, truncation)
 
   // 3. Drop oldest whole turns (budget and entry-count relief).
-  dropTurns(entries, limits, truncation)
+  dropTurns(entries, sizes, total, limits, truncation)
 
   // A notice after the summary records the dropped entries.
   if (truncation.entriesDropped > 0) {
@@ -661,7 +752,8 @@ function applyBudget(entries, limits, warnings, truncation) {
 }
 
 /**
- * Derive the identity (section 6): title order, agent name, mode, cwd. Titles and
+ * Derive the identity (section 6): title order, agent name, mode, cwd. The text of a
+ * prompt is never a title, because titles are shown before the user agrees (AC-16). Titles and
  * agent names reach the model provider and the session list, so secrets in them are
  * masked whatever `redact.mode` says (T-14). `cleanTitle` does it before the cut:
  * afterwards no pattern finds the part that is left.
@@ -675,7 +767,6 @@ async function deriveIdentity(store, ref, tree, warnings) {
     [sidecarTitle, 'custom-title'],
     [latest.customTitle?.value, 'custom-title'],
     [latest.agentName?.value, 'agent-name'],
-    [latest.lastPrompt?.value, 'last-prompt'],
   ]
   let title = null
   let titleSource = 'none'
@@ -694,14 +785,14 @@ async function deriveIdentity(store, ref, tree, warnings) {
   const mode = typeof modeRaw === 'string' && MODE_PATTERN.test(modeRaw) ? modeRaw : null
 
   const permissionRaw = latest.permissionMode?.value
-  if (typeof permissionRaw === 'string' && MODE_PATTERN.test(permissionRaw)) {
-    addWarning(warnings, `permission-mode:${permissionRaw}`)
+  if (typeof permissionRaw === 'string') {
+    addWarning(warnings, `permission-mode:${PERMISSION_MODES.has(permissionRaw) ? permissionRaw : 'other'}`)
   }
 
   return {
     title, titleSource, agentName, mode,
-    cwdRecorded: typeof latest.cwd?.value === 'string' ? latest.cwd.value : null,
-    cwdRelocated: typeof latest.relocatedCwd?.value === 'string' ? latest.relocatedCwd.value : null,
+    cwdRecorded: recordedPath(latest.cwd?.value),
+    cwdRelocated: recordedPath(latest.relocatedCwd?.value),
   }
 }
 
@@ -753,6 +844,9 @@ export async function buildModel(store, ref, tree, selection, opts = {}) {
     readSidecars,
     maxSidecarReads: limits.maxSidecarReads,
     sidecarReads: 0,
+    badIds: 0,
+    /** Recorded names of tools and models, and how they are shown. */
+    names: new Map(),
   }
 
   const entries = []
@@ -770,10 +864,9 @@ export async function buildModel(store, ref, tree, selection, opts = {}) {
       if (firstAtMs === null || tsMs < firstAtMs) firstAtMs = tsMs
       if (lastAtMs === null || tsMs > lastAtMs) lastAtMs = tsMs
     }
-    if (typeof line.version === 'string') versions.add(line.version)
-    const model = line !== null && typeof line === 'object' && line.message !== null && typeof line.message === 'object' && typeof line.message.model === 'string'
-      ? line.message.model
-      : null
+    const version = cleanName(line.version)
+    if (version !== null) versions.add(version)
+    const model = shownName(line.message?.model, ctx)
     if (model !== null) models.add(model)
 
     const node = pick.node
@@ -787,18 +880,21 @@ export async function buildModel(store, ref, tree, selection, opts = {}) {
       const message = line.message ?? {}
       const messageId = typeof message.id === 'string' ? message.id : null
       const apiBlockIndex = typeof line.apiBlockIndex === 'number' ? line.apiBlockIndex : null
+      const shownId = cleanName(messageId)
+      if (shownId !== messageId) ctx.badIds++
       const content = contentOf(message.content)
+      const blocks = await finishWithBreaks(assistantBlocks(content, ctx))
       entries.push({
-        kind: 'assistant', segment, id: messageId ?? node.uuid, tsMs,
-        apiMessageId: messageId, apiBlockIndex, model: typeof message.model === 'string' ? message.model : null,
-        blocks: assistantBlocks(content, ctx),
+        kind: 'assistant', segment, id: shownId ?? node.uuid, tsMs,
+        apiMessageId: messageId, apiBlockIndex, model,
+        blocks,
       })
       continue
     }
 
     if (node.type === 'attachment') {
       const attachment = line !== null && typeof line === 'object' ? line.attachment : null
-      const attType = attachment !== null && typeof attachment === 'object' && typeof attachment.type === 'string' ? attachment.type : null
+      const attType = cleanName(attachment?.type)
       if (attType === 'hook_blocking_error') addWarning(warnings, 'hook-blocked')
       else addWarning(warnings, `attachment-dropped:${attType ?? 'unknown'}`)
       continue
@@ -817,10 +913,10 @@ export async function buildModel(store, ref, tree, selection, opts = {}) {
       entries.push({ kind: 'summary', segment, id: node.uuid, tsMs, text: redactString(sanitizeText(lineText(line)), redactMode, undefined, warnings) })
     } else if (klass.class === 'tool_result') {
       const trBlock = content.blocks.find((b) => b.type === 'tool_result')
-      const callId = trBlock !== undefined && typeof trBlock.tool_use_id === 'string' ? trBlock.tool_use_id : (klass.callId ?? null)
+      const callId = cleanName(trBlock?.tool_use_id) ?? cleanName(klass.callId)
       entries.push(await toolResultEntry(store, ref, node, segment, tsMs, callId, trBlock?.is_error === true, trBlock?.content, ctx))
     } else if (klass.class === 'prompt') {
-      entries.push({ kind: 'user', segment, id: node.uuid, tsMs, authority: 'user', blocks: promptBlocks(content, ctx) })
+      entries.push({ kind: 'user', segment, id: node.uuid, tsMs, authority: 'user', blocks: await finishWithBreaks(promptBlocks(content, ctx)) })
     } else if (klass.class === 'meta') {
       addWarning(warnings, 'meta-dropped')
     } else if (klass.class === 'sidechain') {
@@ -855,9 +951,8 @@ export async function buildModel(store, ref, tree, selection, opts = {}) {
       }
     }
     if (total > 1) {
-      const filtered = entries.filter((e, i) => e.statusReminder !== true || i === keep)
-      entries.length = 0
-      entries.push(...filtered)
+      const latest = entries[keep]
+      keepEntries(entries, (e) => e.statusReminder !== true || e === latest)
       for (let i = 0; i < total - 1; i++) addWarning(warnings, 'notice-dropped:system-reminder')
     }
     for (const e of entries) delete e.statusReminder
@@ -901,7 +996,7 @@ export async function buildModel(store, ref, tree, selection, opts = {}) {
 
   // Size budget and truncation notes (section 5).
   const truncation = { entriesDropped: 0, bytesCut: 0, reasons: new Set() }
-  applyBudget(paired, limits, warnings, truncation)
+  await finishWithBreaks(applyBudget(paired, limits, warnings, truncation))
   truncation.reasons = [...truncation.reasons]
 
   // Identity from the transcript tail and the title sidecar (section 6).
@@ -928,6 +1023,10 @@ export async function buildModel(store, ref, tree, selection, opts = {}) {
     delete e.sidecarSkipped
   }
 
+  const skipped = new Map(tree.counts?.skipped ?? [])
+  for (let n = ctx.badIds + makeIdsUnique(paired); n > 0; n--) countType(skipped, 'bad-id')
+
+  const { compaction } = selection.plan
   const model = {
     schemaVersion: '1.1',
     source: {
@@ -937,7 +1036,7 @@ export async function buildModel(store, ref, tree, selection, opts = {}) {
       mtimeMs: Math.floor(tree.mtimeMs ?? 0),
       stable: tree.stable !== false,
       linesRead: tree.counts?.linesRead ?? 0,
-      linesSkipped: Object.fromEntries(tree.counts?.skipped ?? []),
+      linesSkipped: Object.fromEntries(skipped),
       clientVersions: [...versions].sort(),
     },
     identity: {
@@ -954,7 +1053,7 @@ export async function buildModel(store, ref, tree, selection, opts = {}) {
     context: {
       mode: selection.plan.mode,
       summaryEntryId: selection.plan.summaryEntryId ?? null,
-      compaction: selection.plan.compaction ?? null,
+      compaction: compaction ? { ...compaction, trigger: cleanName(compaction.trigger) } : null,
       spliceBasis: 'inferred',
       preservedCount,
       postCount,
@@ -967,6 +1066,7 @@ export async function buildModel(store, ref, tree, selection, opts = {}) {
     diagnostics: { warnings: [...warnings.entries()].map(([code, count]) => ({ code, count })) },
   }
 
+  await giveWay()
   const valid = validateModel(model)
   if (!valid.ok) return valid
 

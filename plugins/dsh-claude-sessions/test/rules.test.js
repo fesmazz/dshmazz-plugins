@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { posix } from 'node:path'
 import { absolutePath, compileRule, matchPermissions, matchRule, pathArguments } from '../src/settings.js'
+import { startWork } from './helpers/work-time.js'
 
 // instructions-and-settings.md section 5, rules: a rule that matches too often
 // is safe, one that misses a call is not.
@@ -143,14 +144,14 @@ test('a long host ends in a match in a short time, and a long path is still comp
   const decide = (url, count) => matchPermissions(rules(count), { name: 'web_fetch', arguments: { url } }, CTX)
   const distinct = (length) => Array.from({ length }, (_, i) => String.fromCodePoint(0x4E00 + (i % 20000))).join('')
   const marks = (length) => `a${'\u0301\u0316'.repeat(length / 2)}`
-  const started = performance.now()
+  const done = startWork()
   for (const [host, count] of [[marks(1 << 20), 1], [marks(1 << 18), 1], [distinct(1 << 20), 1], [distinct(1 << 14), 20], [distinct(1 << 12), 500], [distinct(1000), 500]]) {
     for (const url of [`http://${host}/x`, `\thttp:\\\\${host}`, `http:${host}`]) {
       if (host.length > 1024) assert.equal(decide(url, count)?.decision, 'deny')
       else decide(url, count)
     }
   }
-  assert.ok(performance.now() - started < 1000, `${Math.round(performance.now() - started)} ms`)
+  done()
   for (const tail of ['a', '\u4e2d']) {
     assert.equal(decide(`https://other.net/${tail.repeat(20_000)}`, 500), null)
     assert.equal(decide(`https://x.d7.org/?q=${tail.repeat(20_000)}`, 500)?.number, 8)
@@ -189,10 +190,9 @@ test('no RegExp is built from input', () => {
 
 test('hostile rules and commands stay within a fixed time', () => {
   const timed = (label, run) => {
-    const started = process.hrtime.bigint()
+    const done = startWork()
     run()
-    const ms = Number(process.hrtime.bigint() - started) / 1e6
-    assert.ok(ms < 5000, `${label}: ${Math.round(ms)} ms`)
+    done(label)
   }
   const MiB = 1024 * 1024
   const rule = (tool, specifier) => ({ tool, claudeTool: 'X', specifier, source: 'project', raw: '' })
@@ -356,12 +356,11 @@ test('one work budget covers a decision; when it is spent the rule matches', () 
   const path = `/w/app/pkg/${'a/'.repeat(1895)}c`
   const hostile = Array.from({ length: 500 }, () => rulesOf(`Edit(**/${'?/'.repeat(240)}b)`)).flat()
   const call = { name: 'edit', arguments: { file_path: 'x' }, resolvedPaths: [path] }
-  const started = process.hrtime.bigint()
+  const done = startWork()
   const found = matchPermissions({ deny: hostile, ask: [] }, call, CTX)
-  const ms = Number(process.hrtime.bigint() - started) / 1e6
   assert.equal(found?.decision, 'deny')
   // About 30 ms on the build machine; the unbounded search took 27 s.
-  assert.ok(ms < 1000, `${Math.round(ms)} ms`)
+  done()
 
   // Full lists of ordinary rules stay inside the budget.
   const lists = {
@@ -418,43 +417,35 @@ test('a rule that starts with a star matches a command that is too long to searc
 
 test('a megabyte of syntax that is not followed is read in one pass', () => {
   const MiB = 1024 * 1024
-  const fastest = (command) => Math.min(...[1, 2, 3].map(() => {
-    const started = process.hrtime.bigint()
+  const check = (label, command) => {
+    const done = startWork()
     assert.equal(matches('Bash(zz:*)', bash(command)), false)
-    return Number(process.hrtime.bigint() - started) / 1e6
-  }))
+    done(label)
+  }
   for (const share of [0.1, 0.5, 0.9]) {
-    const command = `${'<<A '.repeat((MiB * share) / 4)}\n${'\n'.repeat(MiB * (1 - share))}`
-    const ms = fastest(command)
-    assert.ok(ms < 200, `here-documents ${share}: ${Math.round(ms)} ms`)
+    check(`here-documents ${share}`, `${'<<A '.repeat((MiB * share) / 4)}\n${'\n'.repeat(MiB * (1 - share))}`)
   }
   for (const unit of ['\\', '$\\', '`', '(', 'eval ', 'a[', '\\n', 'git ']) {
-    const ms = fastest(`$(${unit.repeat(MiB / unit.length)}`)
-    assert.ok(ms < 1000, `${unit}: ${Math.round(ms)} ms`)
+    check(unit, `$(${unit.repeat(MiB / unit.length)}`)
   }
 })
 
 /** Alternating marks above and below: the engine sorts them in quadratic time. */
 const marks = (length) => '\u0301\u0316'.repeat(length / 2)
-const millisecondsOf = (run) => {
-  const started = process.hrtime.bigint()
-  run()
-  return Number(process.hrtime.bigint() - started) / 1e6
-}
 
 test('a long run of combining marks matches at once', () => {
   const MiB = 1024 * 1024
   for (const command of [`echo a${marks(MiB)}`, `$(echo a${marks(MiB)})`, `echo a${'\u0301""\u0316\\'.repeat(MiB / 5)}`]) {
-    const ms = millisecondsOf(() => assert.equal(matches('Bash(zz:*)', bash(command)), true))
-    assert.ok(ms < 500, `${command.slice(0, 12)}: ${Math.round(ms)} ms`)
+    const done = startWork()
+    assert.equal(matches('Bash(zz:*)', bash(command)), true)
+    done(command.slice(0, 12))
   }
   const named = { name: 'subagent', arguments: { name: `a${marks(MiB)}` } }
-  const ms = millisecondsOf(() => {
-    assert.equal(matches('Agent(zz)', named), true)
-    assert.equal(matches('Skill(zz)', { ...named, name: 'skill' }), true)
-    assert.equal(matches('Read(/zz)', read(`/${marks(8000)}`)), true)
-  })
-  assert.ok(ms < 500, `names: ${Math.round(ms)} ms`)
+  const done = startWork()
+  assert.equal(matches('Agent(zz)', named), true)
+  assert.equal(matches('Skill(zz)', { ...named, name: 'skill' }), true)
+  assert.equal(matches('Read(/zz)', read(`/${marks(8000)}`)), true)
+  done('names')
   // The limit is a run of 32.
   for (const wrap of [(text) => `echo ${text}`, (text) => `$(echo ${text})`]) {
     check('Bash(zz:*)', (length) => bash(wrap(`a${marks(length)}`)), { yes: [34], no: [2, 32] })
@@ -502,8 +493,9 @@ test('env splits the value of its option in words', () => {
     ],
     no: ["env -S'ls x'", "env --split-string='rmdir x'", 'sudo -S ls'],
   })
-  const ms = millisecondsOf(() => matches('Bash(zz:*)', bash('env -i -Senv '.repeat(80000))))
-  assert.ok(ms < 1000, `${Math.round(ms)} ms`)
+  const done = startWork()
+  matches('Bash(zz:*)', bash('env -i -Senv '.repeat(80000)))
+  done()
 })
 
 test('an address in a commit trailer is no redirection', () => {
@@ -521,8 +513,9 @@ test('a megabyte of text against 500 rules stays within the budget', () => {
   const MiB = 1024 * 1024
   const rules = Array.from({ length: 500 }, (_, i) => rulesOf(`Bash(git "push${i}":*)`)[0])
   for (const unit of ['g', 'git ', '"g" ', 'git >', 'git $x {a,b};', 'a;']) {
-    const ms = millisecondsOf(() => matchPermissions({ deny: rules, ask: [] }, bash(unit.repeat(MiB / unit.length)), CTX))
-    assert.ok(ms < 1000, `${unit}: ${Math.round(ms)} ms`)
+    const done = startWork()
+    matchPermissions({ deny: rules, ask: [] }, bash(unit.repeat(MiB / unit.length)), CTX)
+    done(unit)
   }
   // A long file written by a here-document is ordinary.
   const note = `cat > notes.md <<'EOF'\n${'some words of a longer note, git and more.\n'.repeat(1500)}EOF\nls`
