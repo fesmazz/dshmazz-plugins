@@ -9,7 +9,7 @@ import { ancestryOf, continuation, governedBy } from '../src/deliver.js'
 import { visibleTools } from '../src/host.js'
 import { createTeammates } from '../src/links-restore.js'
 import { validateSeed } from '../src/seed.js'
-import { createAgent, createAgents, createSession, createSessions, createSubagents, historyOf, isDsh04, openTurn } from './fakes/dsh.js'
+import { DIRECTORY_EVENT, createAgent, createAgents, createSession, createSessions, createSubagents, historyOf, isDsh04, openTurn } from './fakes/dsh.js'
 import { child, reminderFor } from './fixtures/make-links.js'
 import { applyPlugin } from './helpers/apply.js'
 import { family, writeTranscript } from './helpers/service.js'
@@ -294,6 +294,7 @@ test('the provider gives a seed to nobody else', async (t) => {
 test('a child whose history cannot be added is reported and keeps its tool limit', { skip: !isDsh04 && 'DSH starts the child with its history' }, async (t) => {
   const breaks = {
     'the log cannot be opened': (ctx) => { ctx.sessionPersistence.open = ((open) => async (id, access, options) => (access === 'write' ? Promise.reject(new Error('/secret/place')) : open(id, access, options)))(ctx.sessionPersistence.open) },
+    'another notice of the plugin stands first': (ctx) => { ctx.on('agent/created', async ({ agent: { session } }) => { session.events.push({ type: 'user/message', seq: session.seq, time: 0, data: { role: 'user', source: { kind: 'claude-sessions', form: 'notice' }, content: [{ type: 'text', text: 'Stop gate reached' }] } }) }) },
     'the marker would stand too late': (ctx) => { ctx.on('agent/created', async ({ agent: { session } }) => { for (let i = 0; i < 40; i++) session.events.push({ type: 'note', seq: session.seq, time: 0, data: {} }) }) },
   }
   for (const [name, breakIt] of Object.entries(breaks)) {
@@ -302,7 +303,7 @@ test('a child whose history cannot be added is reported and keeps its tool limit
     const { children: [child] } = await setup.restore()
     assert.deepEqual([child.status, /its history could not be added/.test(child.message)], ['failed:child-failed', true], name)
     const [record] = setup.subagents.records.values()
-    assert.ok(!record.events.some(({ type }) => type === 'user/message'), `${name}: no part of the history is there`)
+    assert.ok(!record.events.some(({ type, data }) => type === 'user/message' && data.content[0].text !== 'Stop gate reached'), `${name}: no part of the history is there`)
     assert.ok(setup.parts.limits.has(record.id), name)
   }
 })
@@ -478,6 +479,18 @@ test('the question names the route of the last request and that the rules are of
   assert.equal(seedOf(setup, name).marker.rules, 'off')
 })
 
+test('the question names a model that was chosen after the last request, as DSH 0.4 gives it to the child', async (t) => {
+  const setup = await makeRestore(t, { children: [1] })
+  setup.root.session.requestHeader = () => ({ config: { provider: 'provider-old', model: 'model-old' } })
+  setup.root.model = { current: () => ({ provider: 'provider-new', model: 'model-new' }) }
+  setup.ctx.approval.enqueue(async () => {
+    setup.root.model = { current: () => ({ provider: 'provider-other', model: 'model-new' }) }
+    return 'allowed-once'
+  })
+  assert.equal((await setup.restore({ linkedIds: [localOf(2)] })).code, 'stale-preview')
+  assert.match(setup.ctx.approval.requests.at(-1).reason, /will be sent to provider-new\/model-new\./)
+})
+
 test('a linked session that cannot be chosen says why, and not that an argument is wrong', async (t) => {
   const setup = await makeRestore(t, { children: [1], transcripts: (at) => {
     const made = family(at.project, 3, { childCwd: (n) => (n === 3 ? '/nowhere/known' : at.project) })
@@ -530,7 +543,7 @@ test('a directory that the child chose in its first turn is not the confirmed on
   const setup = await makeRestore(t, { children: [1] })
   const { children: [{ session }] } = await setup.restore()
   const record = setup.subagents.records.get(session)
-  record.events.push({ type: 'working-directory/change', seq: record.events.length, time: 0, data: { cwd: setup.tree.nested } })
+  record.events.push({ type: DIRECTORY_EVENT, seq: record.events.length, time: 0, data: { cwd: setup.tree.nested } })
   const root = await setup.restart()
   await setup.message(nameOf(setup, 1), async (agent) => { assert.equal(continuation(agent).cwdLocal, setup.tree.project) }, root)
 })

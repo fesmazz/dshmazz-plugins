@@ -25,6 +25,7 @@ First version, 0.1.0. How to use it: [docs/claude-sessions.md](../../docs/claude
 
 - Needs DSH 0.2.2-rc.5 or later, below 0.5.0, with Session format version 4. Later releases of DSH change the services that the plugin uses, so each new minor version has to be checked first.
 - Since DSH 0.3 a restored linked session starts empty and gets its history right after. When that fails, its name is taken by an empty teammate, and the answer says how to go on.
+- A linked session that was restored in a directory of its own on DSH 0.2 works in that of the main Session after an update to DSH 0.3 or later, because DSH ignores the earlier record of it. The project rules of both directories still hold.
 - DSH can ask for approval only while the agent works, and it refuses every question under the approval policy `never`, so nothing can be imported under that policy. `import --yes` asks too.
 - With the default memory budget one session is read at a time. A second preview, import or read of a linked session is told to try again.
 - Project rules for shell commands and file paths are best effort, and masking of secrets is too. Neither is a security boundary.

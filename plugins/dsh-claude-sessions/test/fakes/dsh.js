@@ -44,6 +44,8 @@ const SESSION_FORMAT_VERSION = 4
  * of the import and the restore a second time with `FAKE_DSH=0.4`.
  */
 export const isDsh04 = process.env.FAKE_DSH === '0.4'
+/** The event that DSH writes when it gives a Session another directory. */
+export const DIRECTORY_EVENT = isDsh04 ? 'workspace-root/change' : 'working-directory/change'
 
 const isPlainObject = (value) => {
   if (value === null || typeof value !== 'object') return false
@@ -753,7 +755,7 @@ const subagentError = (code, message) => Object.assign(named('SubagentError', me
  * - `agent/created` listeners have all ended before that turn, and run again on
  *   each cold resume, with a new agent whose context has no restriction;
  * - the header of a child has the `cwd` of its PARENT. Its own directory is a
- *   `working-directory/change` event after the seed, with a notice in the inbox;
+ *   `DIRECTORY_EVENT` after the seed, with a notice in the inbox;
  * - a child that has nothing left to do is closed; `delivery: 'parent'` then sends
  *   the parent a notice, `caller` only settles `result`;
  * - each root has its own limit of active children (`rootPool`);
@@ -853,7 +855,7 @@ export function createSubagents({ maxActive = 8, maxDepth = 1 } = {}) {
       ? { role: 'user', source: { kind: 'agent-message', form: 'relay', senderSessionId: parent.session.id }, content: [{ type: 'text', text: 'Agent lead sent a message: ' }, ...given] }
       : { role: 'user', source: { kind: 'user' }, content: given }]
     if (cwd !== parentHeader.cwd) {
-      add(session, 'working-directory/change', { cwd })
+      add(session, DIRECTORY_EVENT, { cwd })
       claimed.unshift({ role: 'user', source: { kind: 'working-directory' }, content: [{ type: 'text', text: 'The working directory changed.' }] })
     }
     let agent

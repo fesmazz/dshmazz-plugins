@@ -21,6 +21,7 @@ import {
   createWorkspaceRegistry,
   interpolatePrompt,
   openTurn,
+  DIRECTORY_EVENT,
 } from './fakes/dsh.js'
 
 // ---------------------------------------------------------------------------
@@ -403,7 +404,7 @@ test('a child has the header directory of its parent and keeps its own in an eve
   const [[, first]] = seen
   assert.deepEqual([first.session.header.cwd, first.session.header.origin, first.session.header.parentSession], ['/work/root', 'subagent', 'root'])
   const own = first.session.snapshotEvents(first.session.inheritedEventCount)
-  assert.equal(own.find(({ type }) => type === 'working-directory/change').data.cwd, '/work/child')
+  assert.equal(own.find(({ type }) => type === DIRECTORY_EVENT).data.cwd, '/work/child')
   await subagents.sendMessage(root, await subagents.resolveName(root, 'child'), [{ type: 'text', text: 'hi' }], { signal })
   await subagents.lastRun
   assert.deepEqual([seen.length, seen[1][0], seen[1][1] !== first, seen[1][1].session.id], [2, 'resume', true, childId])

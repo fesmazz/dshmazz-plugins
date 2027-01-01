@@ -18,7 +18,7 @@
  */
 
 import { registerCodes } from './codes.js'
-import { noticeTextOf } from './continuation.js'
+import { noticeTextOf, readMarker } from './continuation.js'
 import { cleanWarnings } from './display.js'
 import { LOCAL_ID_PATTERN } from './format.js'
 import { readCharge } from './gate.js'
@@ -253,14 +253,14 @@ function following(events, log) {
  * @returns {Promise<boolean>} false when it is not there. Nothing is written when the
  *   marker would stand too late in the log to be found again.
  */
-async function addHistory(services, childId, events) {
+async function addHistory(services, childId, { events, stats }) {
   if (!await isClosed(services, childId)) return false
   try {
     const handle = await services.persistence.open(childId, 'write')
     try {
       const { events: log } = await handle.read()
       const added = following(events, log)
-      if (noticeTextOf([...log, ...added]) === undefined) return false
+      if (readMarker(noticeTextOf([...log, ...added]))?.transcript !== stats.marker.transcript) return false
       await handle.append(added)
       await handle.flush()
       return true
@@ -290,7 +290,7 @@ async function restoreChild(services, { agent, marker, allow, approval }, { loca
 
   const started = await services.teammates.start({ childId, parent: agent, localId, name: entry.name, cwd: entry.cwd, events, allow, signal })
   if (isErr(started)) return started
-  if (!started.value.hasHistory && !await addHistory(services, childId, events)) return noHistory()
+  if (!started.value.hasHistory && !await addHistory(services, childId, built.value.seed)) return noHistory()
   const late = started.value.isIdle ? [] : [{ code: 'child-not-idle', count: 1 }]
   const recorded = await services.ledger.recordContinuation(ledgerEntryOf(stats.marker, childId)).catch(() => undefined)
   if (recorded?.ok !== true) late.push({ code: 'ledger-write-failed', count: 1 })

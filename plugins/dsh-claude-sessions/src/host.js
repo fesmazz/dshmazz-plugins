@@ -111,12 +111,13 @@ export function routeOf(ctx) {
 
 /**
  * The route of a live agent, which its subagents get too. DSH takes it from the
- * last request, or from the options of the agent before the first one. Null when
- * it cannot be read.
+ * last request, or from the options of the agent before the first one; since 0.4
+ * a model that was chosen after the last request comes first. Null when it cannot
+ * be read.
  */
 export function routeOfAgent(agent) {
   try {
-    const { provider, model } = agent.session.requestHeader()?.config ?? agent.options
+    const { provider, model } = agent.model?.current() ?? agent.session.requestHeader()?.config ?? agent.options
     const [shownProvider, shownModel] = [cleanLabel(provider), cleanLabel(model)]
     return shownProvider === null || shownModel === null ? null : { provider: shownProvider, model: shownModel }
   } catch {
