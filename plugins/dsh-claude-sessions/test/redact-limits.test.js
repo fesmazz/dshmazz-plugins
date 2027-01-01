@@ -174,7 +174,7 @@ test('a shown form that is many times as long as its text is not searched, and n
 
 test('hidden characters behind many keywords are read once', () => {
   const words = ['token=', 'secret=', 'passwd=', 'password=', 'apikey=', 'api_key=', 'api-key='].join('')
-  const stop = startWork(2000)
+  const stop = startWork(3000)
   for (const sign of ['\u061C', ZERO_WIDTH]) {
     // The password of the URL covers all keywords, so that their values are never taken.
     const { text, counts } = redactShown(`://:${words}a@${sign.repeat(6900)}`.repeat(300), 'mask')

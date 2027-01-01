@@ -224,3 +224,28 @@ test('a warning names no type that has the shape of a secret', () => {
   const warnings = [TOKEN, 'plain-type', `x-${AWS}`].map((type) => ({ code: `attachment-dropped:${type}`, count: 1 }))
   assert.deepEqual(cleanWarnings(warnings), [{ code: 'attachment-dropped', count: 2 }, { code: 'attachment-dropped:plain-type', count: 1 }])
 })
+
+test('a token that starts inside another match is masked to its end', () => {
+  const body = 'MIIEowIBAAKCAQEA7Zk2Wv9Xb4Lm6T'
+  const key = (type) => `-----BEGIN ${type}${'PRIVATE'} KEY-----\n${body}\n${body}\n-----END ${type}${'PRIVATE'} KEY-----`
+  for (const before of ['secret=', 'secret="', 'secret=b"', 'secret=b"""', 'secret=\\n', 'secret=\u200B', 'token=abcdefgh\u200B', 'password:|-', 'SECRET_KEY=r"']) {
+    for (const type of ['', 'RSA ']) {
+      const { text, counts } = redactShown(`f(${before}${key(type)}") and more`, 'mask')
+      assert.deepEqual([text.includes(body), text.includes('KEY-----'), text.endsWith('") and more'), counts.get('private-key')], [false, false, true, 1], JSON.stringify(before + type))
+      assert.equal(redactShown(`f(${before}${key(type)}")`, 'warn').counts.get('private-key'), 1)
+    }
+  }
+  // A chain of three, and a token that only the shown form of a URL password has.
+  const bearer = `${'Bear'}er ${'d'.repeat(30)}`
+  assert.equal(redactShown(`password=abcdefgh${bearer} rest`, 'mask').text, 'password=[redacted:assignment] rest')
+  const split = redactShown(`secret:"://u:\u{1D400}Bearer s${'k-'}${'\u212A'.repeat(20)}@ rest`, 'mask').text
+  assert.ok(!/K{5}|\u212A{5}/.test(split), split)
+  // Two of one class, where the second starts in the last characters of the first.
+  const github = `gh${'p_'}${'e'.repeat(36)}`
+  const jwt = (part) => `eyJ${part.repeat(12)}.${part.repeat(12)}`
+  for (const text of [`${github}${github}`, `${bearer}${bearer}`, `${jwt('a')}.${jwt('b')}.${'c'.repeat(12)}`]) {
+    assert.match(redactShown(`${text} rest`, 'mask').text, /^\[redacted:[a-z-]+\] rest$/, text)
+  }
+  // An assignment inside a value moves nothing: what follows a space stays.
+  assert.equal(redactShown('token=abcdefgh_secret=12345678 rest', 'mask').text, 'token=[redacted:assignment] rest')
+})
