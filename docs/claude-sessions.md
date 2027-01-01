@@ -4,9 +4,9 @@
 Harness (DSH). It reads the transcript that Claude Code left on this machine and
 makes a new DSH Session from it, which works with the model and the tools of DSH.
 
-**Status: not released.** The plugin was checked against the source of DSH
-0.2.2-rc.5 and with its own tests. It has not been tried on a running DSH yet, and
-DSH has newer releases that were not checked.
+**Status: not released.** The whole way, from the list to a restored linked session
+that works, was run with made-up sessions and a stand-in for the model on DSH
+0.2.2-rc.5, 0.3.0-rc.5 and 0.4.0-rc.2. It has not been tried with real sessions yet.
 
 ## What it does, and what it does not do
 
@@ -30,7 +30,7 @@ names that model. Each import is one more copy of the conversation, kept by DSH.
 
 ## Install
 
-You need DSH 0.2.2-rc.5 or later, below 0.3.0, with Session format version 4, and
+You need DSH 0.2.2-rc.5 or later, below 0.5.0, with Session format version 4, and
 `pnpm`, which `dsh plugin` uses.
 
 ```sh

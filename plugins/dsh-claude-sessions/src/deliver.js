@@ -96,13 +96,13 @@ const OWN_WINDOW = 16
 /**
  * The directory that was confirmed for a Session. DSH gives a subagent the header
  * directory of its parent. That of a restored child is the change that DSH writes
- * to its log at the start, after the seed and before any turn; a change that the
+ * to its log at the start, after the seed if DSH had it, and before any turn; a change that the
  * child makes later is none.
  */
 function confirmedCwd({ session, entry: { marker }, own }) {
   const { header } = session
   if (marker?.role !== 'child' || header.origin !== 'subagent') return header.cwd
-  const from = session.inheritedEventCount
+  const from = session.inheritedEventCount ?? 0
   const events = own ?? (isCount(from) ? session.snapshotEvents(from, from + OWN_WINDOW) : [])
   const firstTurn = events.findIndex(({ type }) => type === 'turn/start')
   const change = events.slice(0, firstTurn < 0 ? undefined : firstTurn).find(({ type }) => type === 'working-directory/change')

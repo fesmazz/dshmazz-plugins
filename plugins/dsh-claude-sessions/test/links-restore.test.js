@@ -6,9 +6,10 @@ import { setTimeout } from 'node:timers/promises'
 import { readMarker, noticeTextOf } from '../src/continuation.js'
 import { copyOf } from '../src/copy.js'
 import { ancestryOf, continuation, governedBy } from '../src/deliver.js'
+import { visibleTools } from '../src/host.js'
 import { createTeammates } from '../src/links-restore.js'
 import { validateSeed } from '../src/seed.js'
-import { createAgent, createAgents, createSession, createSessions, createSubagents, openTurn } from './fakes/dsh.js'
+import { createAgent, createAgents, createSession, createSessions, createSubagents, historyOf, isDsh04, openTurn } from './fakes/dsh.js'
 import { child, reminderFor } from './fixtures/make-links.js'
 import { applyPlugin } from './helpers/apply.js'
 import { family, writeTranscript } from './helpers/service.js'
@@ -23,7 +24,7 @@ const all = (setup, status) => setup.imported.confirmedChildren.map(({ localId }
 /** The seed that DSH got for a child, and its marker. */
 function seedOf({ subagents }, name) {
   const { id, events, inherited } = [...subagents.records.values()].find((record) => record.name === name)
-  const seed = events.slice(0, inherited)
+  const seed = historyOf({ events, inheritedEventCount: inherited })
   return { id, seed, marker: readMarker(noticeTextOf(seed)) }
 }
 
@@ -50,7 +51,7 @@ test('every confirmed linked session becomes an idle teammate', async (t) => {
     const used = []
     await setup.message(name, async (agent) => {
       for (const tool of ['bash', 'read', 'send_message', 'subagent', 'write']) if ((await setup.run(agent, tool)).ran) used.push(tool)
-      assert.deepEqual(setup.ctx.tools.definitions(agent).map((tool) => tool.name).sort(), ['bash', 'read', 'send_message'])
+      assert.deepEqual(visibleTools(setup.ctx.tools, agent).map((tool) => tool.name).sort(), ['bash', 'read', 'send_message'])
     })
     assert.deepEqual(used, ['bash', 'read', 'send_message'], 'the tools of the root and no other one')
   }
@@ -288,6 +289,33 @@ test('the provider gives a seed to nobody else', async (t) => {
   await assert.rejects(setup.subagents.startActivation(request), /only a confirmed linked session/)
   await setup.restore()
   await assert.rejects(setup.subagents.startActivation({ ...request, name: 'y' }), /only a confirmed linked session/)
+})
+
+test('a child whose history cannot be added is reported and keeps its tool limit', { skip: !isDsh04 && 'DSH starts the child with its history' }, async (t) => {
+  const breaks = {
+    'the log cannot be opened': (ctx) => { ctx.sessionPersistence.open = ((open) => async (id, access, options) => (access === 'write' ? Promise.reject(new Error('/secret/place')) : open(id, access, options)))(ctx.sessionPersistence.open) },
+    'the marker would stand too late': (ctx) => { ctx.on('agent/created', async ({ agent: { session } }) => { for (let i = 0; i < 40; i++) session.events.push({ type: 'note', seq: session.seq, time: 0, data: {} }) }) },
+  }
+  for (const [name, breakIt] of Object.entries(breaks)) {
+    const setup = await makeRestore(t, { children: [1] })
+    breakIt(setup.ctx)
+    const { children: [child] } = await setup.restore()
+    assert.deepEqual([child.status, /its history could not be added/.test(child.message)], ['failed:child-failed', true], name)
+    const [record] = setup.subagents.records.values()
+    assert.ok(!record.events.some(({ type }) => type === 'user/message'), `${name}: no part of the history is there`)
+    assert.ok(setup.parts.limits.has(record.id), name)
+  }
+})
+
+test('the history of a child follows its first turn and is there for its work', { skip: !isDsh04 && 'DSH starts the child with its history' }, async (t) => {
+  const setup = await makeRestore(t, { children: [1] })
+  await setup.restore()
+  let seen
+  await setup.message(nameOf(setup, 1), async ({ session }) => { seen = session.snapshotEvents() })
+  assert.deepEqual(seen.map(({ seq }) => seq), seen.map((_, index) => index))
+  const turns = seen.filter(({ type }) => type === 'turn/start').map(({ data }) => data.turn)
+  assert.deepEqual(turns, turns.map((_, index) => index + 1))
+  assert.equal(readMarker(noticeTextOf(seen)).role, 'child')
 })
 
 /** The real `apply` with an imported Session that has one confirmed linked session. */

@@ -26,7 +26,7 @@ function applied(t, { config = {}, ctx = makeCtx() } = {}) {
 test('the inventory of registrations is complete', (t) => {
   const { ctx, logged } = applied(t)
   assert.deepEqual(ctx.tools.registrations.map(({ name }) => name), TOOLS)
-  assert.deepEqual([...ctx.listeners].filter(([, handlers]) => handlers.length > 0).map(([event, handlers]) => [event, handlers.length]), [['agent/created', 2], ['tools/pre-execute', 2], ['agent/pre-step', 1]])
+  assert.deepEqual([...ctx.listeners].filter(([, handlers]) => handlers.length > 0).map(([event, handlers]) => [event, handlers.length]), [['agent/created', 3], ['tools/pre-execute', 2], ['agent/pre-step', 1]])
   assert.deepEqual(ctx.systemPrompt.contexts.map(({ name, interpolate }) => [name, interpolate]), [['claude-sessions:continuation', false]])
   assert.deepEqual(ctx.systemPrompt.sections.map(({ name, interpolate }) => [name, interpolate]), [['claude-sessions:guide', false]])
   assert.deepEqual(ctx.commands.registrations.map(({ name }) => name), ['claude-sessions'])

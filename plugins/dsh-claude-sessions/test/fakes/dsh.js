@@ -16,6 +16,7 @@
  */
 
 import { createHash } from 'node:crypto'
+import { sessionsOf } from '../../src/host.js'
 import { fakeAgent } from '../helpers/skill-registry.js'
 
 // ---------------------------------------------------------------------------
@@ -36,6 +37,13 @@ const ROLE_BY_TYPE = {
 
 /** DSH's current Session format version (dsh-session/src/types.ts:90). */
 const SESSION_FORMAT_VERSION = 4
+
+/**
+ * The DSH that the fakes act as: `0.2.2` (release 0.2.2-rc.5) or `0.4` (release
+ * 0.4.0-rc.2), whose services have other methods. `dsh-04.test.js` runs the suites
+ * of the import and the restore a second time with `FAKE_DSH=0.4`.
+ */
+export const isDsh04 = process.env.FAKE_DSH === '0.4'
 
 const isPlainObject = (value) => {
   if (value === null || typeof value !== 'object') return false
@@ -165,7 +173,7 @@ export function createSession(id, header, events = [], inheritedEventCount = 0) 
 export function createSessionPersistence() {
   const store = new Map() // id -> { header, events, writeOwner }
 
-  const open = (id, entry, access) => {
+  const open = (id, entry, access, isReopened = false) => {
     let closed = false
     const check = (operation, signal) => {
       signal?.throwIfAborted()
@@ -191,6 +199,10 @@ export function createSessionPersistence() {
           if (seq !== entry.events.length + index) throw new Error(`append seq mismatch for "${id}"`)
         }
         entry.events.push(...detach(events))
+        // DSH finds this at the next read; then the Session cannot be opened any more.
+        if (!isReopened) return
+        const turns = entry.events.filter(({ type }) => type === 'turn/start')
+        if (turns.some(({ data }, index) => data.turn !== index + 1)) throw named('SessionFormatError', 'turn/start does not open the expected turn')
       },
       async flush({ signal } = {}) { checkWrite('flush', signal) },
       async close() {
@@ -220,7 +232,7 @@ export function createSessionPersistence() {
         if (entry.writeOwner) throw named('SessionAlreadyOwnedError', `session "${id}" is already owned by an active write handle`)
         entry.writeOwner = true
       }
-      return open(id, entry, access)
+      return open(id, entry, access, true)
     },
     async flush() {},
     async stat(id, { signal } = {}) {
@@ -261,7 +273,7 @@ export function createWorkspaceRegistry({ persistence, isDirectory = () => true 
     let sessionIds = []
     const workspace = {
       id: `workspace-${byId.size + 1}`,
-      path,
+      ...(isDsh04 ? { defaultEnvironmentId: `environment-${byId.size + 1}` } : { path }),
       title,
       get sessionIds() { return Object.freeze([...sessionIds]) },
       async attachSession(sessionId) {
@@ -289,6 +301,7 @@ export function createWorkspaceRegistry({ persistence, isDirectory = () => true 
   return {
     byId,
     byPath,
+    ...(isDsh04 && { environments: { mainDirectory: (id) => [...byPath].find(([, { defaultEnvironmentId }]) => defaultEnvironmentId === id)[0] } }),
     async create(path, title = path.split('/').at(-1)) {
       checkPath(path)
       return byPath.get(path) ?? makeWorkspace(path, title)
@@ -491,14 +504,24 @@ function validateSeed(id, seed, meta) {
  */
 export function createSessions() {
   const store = new Map()
+  /** DSH 0.4: `(data, {mode})`. It reads the events from the data and appends its own marker there. */
+  function prepareData(data, { mode }) {
+    if (mode !== 'create') throw new Error('invalid mode')
+    const { id, version, ...meta } = data.header
+    if (version !== SESSION_FORMAT_VERSION) throw named('SessionFormatError', 'unsupported format')
+    const session = prepare(id, { seed: data.snapshotEvents(), meta })
+    data.append(session.events.slice(data.seq))
+    return session
+  }
+  function prepare(id, options = {}) {
+    if (store.has(id)) throw new Error(`session "${id}" already exists`)
+    const { header, events } = validateSeed(id, options.seed, options.meta)
+    const marker = { type: 'session/end-seed', seq: events.length, time: events.at(-1)?.time ?? 0, data: {} }
+    return createSession(id, detach(header), Object.freeze([...events, deepFreeze(marker)]))
+  }
   return {
     store,
-    prepare(id, options = {}) {
-      if (store.has(id)) throw new Error(`session "${id}" already exists`)
-      const { header, events } = validateSeed(id, options.seed, options.meta)
-      const marker = { type: 'session/end-seed', seq: events.length, time: events.at(-1)?.time ?? 0, data: {} }
-      return createSession(id, detach(header), Object.freeze([...events, deepFreeze(marker)]))
-    },
+    prepare: isDsh04 ? prepareData : prepare,
     get(id) { return store.get(id) },
     enter(session) {
       if (store.has(session.id)) throw new Error(`session "${session.id}" already exists`)
@@ -507,6 +530,9 @@ export function createSessions() {
     },
   }
 }
+
+/** What the plugin makes of `sessions`, for a test of one module without `ctx`. */
+export const pluginSessions = (sessions = createSessions()) => sessionsOf({ get: (name) => ({ sessions, ...(isDsh04 && { sessionData: {} }) })[name] })
 
 /** In-memory `sessionProjectionCache`: records what was warmed. */
 export function createProjectionCache() {
@@ -806,26 +832,26 @@ export function createSubagents({ maxActive = 8, maxDepth = 1 } = {}) {
   }
 
   async function start(spec, { childId, parent, name }) {
-    const { prepareContinuable } = providers.get(spec.provider)
     const { signal } = spec
     const cwd = spec.cwd ?? parent.session.header.cwd
-    const { seed } = await prepareContinuable({ sessionId: childId, cwd, parent, signal })
+    const { seed } = isDsh04 ? {} : await providers.get(spec.provider).prepareContinuable({ sessionId: childId, cwd, parent, signal })
     signal.throwIfAborted()
     if (records.has(childId) || agents.has(childId)) throw subagentError('DUPLICATE_CHILD', `subagent "${childId}" already exists`)
     const root = rootOf(parent)
     if ([...agents.values()].filter((live) => live.root === root).length >= maxActive) throw subagentError('ACTIVATION_LIMIT_REACHED', 'subagent limit reached')
     const { header: parentHeader } = parent.session
-    const prepared = ctx.sessions.prepare(childId, {
-      seed: seed ?? [],
-      meta: {
-        createdAt: 0, ...(parentHeader.cwd !== undefined && { cwd: parentHeader.cwd }), parentSession: parentHeader.id, isSeeded: seed !== undefined,
-        origin: 'subagent', delegationDepth: (parentHeader.delegationDepth ?? 0) + 1,
-      },
-    })
+    const meta = {
+      createdAt: 0, ...(parentHeader.cwd !== undefined && { cwd: parentHeader.cwd }), parentSession: parentHeader.id, isSeeded: seed !== undefined,
+      origin: 'subagent', delegationDepth: (parentHeader.delegationDepth ?? 0) + 1,
+    }
+    const prepared = isDsh04 ? { header: { version: SESSION_FORMAT_VERSION, id: childId, ...meta }, events: [] } : ctx.sessions.prepare(childId, { seed: seed ?? [], meta })
     const session = createSession(childId, prepared.header, [...prepared.events], seed?.length ?? 0)
     add(session, 'subagent/descriptor', { mode: 'continuable', provider: spec.provider, label: spec.label })
     add(session, 'approval/policy', { policy: 'never', source: 'delegation' })
-    const claimed = [{ role: 'user', source: { kind: 'user' }, content: spec.delivery === 'caller' ? spec.prompt : [...spec.prompt, { type: 'text', text: 'Your final answer is delivered automatically.' }] }]
+    const given = spec.delivery === 'caller' ? spec.prompt : [...spec.prompt, { type: 'text', text: 'Your final answer is delivered automatically.' }]
+    const claimed = [isDsh04
+      ? { role: 'user', source: { kind: 'agent-message', form: 'relay', senderSessionId: parent.session.id }, content: [{ type: 'text', text: 'Agent lead sent a message: ' }, ...given] }
+      : { role: 'user', source: { kind: 'user' }, content: given }]
     if (cwd !== parentHeader.cwd) {
       add(session, 'working-directory/change', { cwd })
       claimed.unshift({ role: 'user', source: { kind: 'working-directory' }, content: [{ type: 'text', text: 'The working directory changed.' }] })
@@ -862,7 +888,7 @@ export function createSubagents({ maxActive = 8, maxDepth = 1 } = {}) {
     registerProvider(provider) {
       const name = provider.name
       if (typeof name !== 'string' || name === '') throw new Error('subagent provider requires a name')
-      if (provider.start === undefined && provider.prepareContinuable === undefined) {
+      if (provider.start === undefined && provider.prepareContinuable === undefined && !(isDsh04 && provider.continuable === true)) {
         throw new Error(`subagent provider "${name}" must implement start or prepareContinuable`)
       }
       if (providers.has(name)) throw new Error(`a subagent provider named "${name}" is already registered`)
@@ -934,6 +960,19 @@ export function createSubagents({ maxActive = 8, maxDepth = 1 } = {}) {
   return service
 }
 
+/**
+ * The history of a restored child as the plugin made it. DSH 0.4 starts the child
+ * empty, so there it stands after the first turn and is counted on from it.
+ */
+export function historyOf({ events, inheritedEventCount = 0 }) {
+  if (!isDsh04) return events.slice(0, inheritedEventCount)
+  const from = events.findIndex(({ type }) => type === 'turn/end') + 1
+  return events.slice(from).map(({ seq, data, sourceEventSeqs, ...event }) => ({
+    ...event, seq: seq - from, data: data.turn === undefined ? data : { ...data, turn: data.turn - 1 },
+    ...(sourceEventSeqs && { sourceEventSeqs: sourceEventSeqs.map((source) => source - from) }),
+  }))
+}
+
 /** In-memory `agents`: the live agents by Session id. */
 export function createAgents() {
   const live = new Map()
@@ -968,12 +1007,9 @@ export function createFakeCtx(options = {}) {
     register(definition) { tools.registrations.push(definition) },
     /** A tool that one agent has of its own; no restriction hides it. */
     registerFor(agent, definition) { own.set(agent, [...own.get(agent) ?? [], definition]) },
-    get(name, scope) { return tools.definitions(scope).find((definition) => definition.name === name) },
+    get(name, scope) { return view(scope).find((definition) => definition.name === name) },
     /** The tools that an agent sees, or all of the Host (`dsh-tools/src/index.ts`, `view`). */
-    definitions(scope) {
-      const filters = masks.get(scope) ?? []
-      return [...tools.registrations.filter(({ name }) => filters.every(({ allow, deny }) => (allow?.has(name) ?? true) && !deny?.has(name))), ...own.get(scope) ?? []]
-    },
+    [isDsh04 ? 'getAll' : 'definitions']: (scope) => view(scope),
     guard(handler) { tools.guards.push(handler) },
     restrict(spec) { tools.restrictions.push(spec) },
     /** `agent.ctx.tools.restrict`: an empty filter and an unknown name throw, an empty list hides all. */
@@ -988,6 +1024,10 @@ export function createFakeCtx(options = {}) {
   }
   const masks = new WeakMap()
   const own = new WeakMap()
+  const view = (scope) => {
+    const filters = masks.get(scope) ?? []
+    return [...tools.registrations.filter(({ name }) => filters.every(({ allow, deny }) => (allow?.has(name) ?? true) && !deny?.has(name))), ...own.get(scope) ?? []]
+  }
   const commands = {
     registrations: [],
     register(definition) { commands.registrations.push(definition) },
@@ -1011,6 +1051,7 @@ export function createFakeCtx(options = {}) {
     workspaceRegistry: options.workspaceRegistry ?? createWorkspaceRegistry({ persistence: sessionPersistence }),
     sessionProjectionCache: options.sessionProjectionCache ?? createProjectionCache(),
     sessions: options.sessions ?? createSessions(),
+    ...(isDsh04 && { sessionData: {} }),
     attachments: options.attachments ?? createAttachments(),
     approval: options.approval ?? createApproval(),
     subagents: options.subagents ?? createSubagents(),

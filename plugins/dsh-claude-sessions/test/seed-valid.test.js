@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { SEED_EVENT_TYPES, validateSeed } from '../src/seed.js'
 import { getCode } from '../src/codes.js'
-import { createSessions } from './fakes/dsh.js'
+import { pluginSessions } from './fakes/dsh.js'
 
 // The plugin's own gate before a write (session-import 4.3 step 4): it accepts a
 // well-formed seed and names the broken rule for every mutation.
@@ -56,7 +56,7 @@ function rejects(name, change, rule, index) {
 test('a well-formed seed passes, also in the fake DSH', () => {
   const { header, events } = makeSeed()
   assert.deepEqual(validateSeed(events, header), { ok: true, value: true })
-  assert.doesNotThrow(() => createSessions().prepare(header.id, { seed: events, meta: { cwd: header.cwd, createdAt: header.createdAt } }))
+  assert.doesNotThrow(() => pluginSessions().prepare(header.id, { seed: events, meta: { cwd: header.cwd, createdAt: header.createdAt } }))
   assert.equal(getCode('invalid-input')?.kind, 'error')
 })
 

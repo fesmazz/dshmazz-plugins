@@ -17,7 +17,7 @@ import { MAX_IMPORTS, NOTICE_WINDOW, createLedger, noticeTextOf, readLinked, ses
 import { isContinued, rootIdOf } from './deliver.js'
 import { cleanPath, cleanTitle, cleanWarnings, isoTime } from './display.js'
 import { createGate, readCharge } from './gate.js'
-import { availableTools, isTurnOpen, routeOf, routeOfAgent, serviceOf } from './host.js'
+import { availableTools, isTurnOpen, routeOf, routeOfAgent, serviceOf, sessionsOf } from './host.js'
 import { earlierImport, importSession } from './import.js'
 import * as ledgerFiles from './ledger-fs.js'
 import { createReadBudget, quotedBytes, readPage, searchLinked } from './links-read.js'
@@ -289,7 +289,7 @@ export function createService(ctx, config, { isSupported = true, unload, gates =
   const writingServices = () => ({
     ...services,
     persistence: persistence(),
-    sessions: serviceOf(ctx, 'sessions'),
+    sessions: sessionsOf(ctx),
     attachments: serviceOf(ctx, 'attachments'),
   })
 

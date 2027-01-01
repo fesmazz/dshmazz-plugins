@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 
+import { visibleTools } from '../src/host.js'
 import { validateModel } from '../src/model.js'
 import { makeModel, MODEL_NAMES } from './fixtures/make-model.js'
 import {
@@ -15,6 +16,7 @@ import {
   createSessionLookup,
   createSessionPersistence,
   createSessions,
+  pluginSessions,
   createSystemPrompt,
   createWorkspaceRegistry,
   interpolatePrompt,
@@ -64,7 +66,7 @@ function toolEvents() {
 }
 
 const prepare = (seed, id = 'claude-test', meta = { cwd: '/Users/example/work/demo-test', createdAt: 1000 }) =>
-  createSessions().prepare(id, { seed, meta })
+  pluginSessions().prepare(id, { seed, meta })
 
 // ---------------------------------------------------------------------------
 // sessions.prepare rejection tests
@@ -160,7 +162,8 @@ test('sessions.prepare rejects a non-absolute header cwd and a duplicate id', ()
   assert.throws(() => prepare(validEvents(), 'claude-test', { cwd: 'relative/path', createdAt: 1000 }), /absolute path/)
 
   // `prepare` stores nothing; only an entered Session takes its id.
-  const store = createSessions()
+  const sessions = createSessions()
+  const store = { enter: sessions.enter, prepare: pluginSessions(sessions).prepare }
   const options = { seed: validEvents(), meta: { cwd: '/Users/example/work/demo-test', createdAt: 1000 } }
   store.prepare('claude-test', options)
   const leave = store.enter(store.prepare('claude-test', options))
@@ -411,7 +414,7 @@ test('a restriction follows the rules of DSH', () => {
   const { tools } = createFakeCtx()
   for (const name of ['read', 'bash']) tools.register({ name })
   const agent = createAgent({ tools })
-  const names = () => tools.definitions(agent).map(({ name }) => name)
+  const names = () => visibleTools(tools, agent).map(({ name }) => name)
   assert.throws(() => agent.ctx.tools.restrict({}), /no-op/)
   assert.throws(() => agent.ctx.tools.restrict({ allow: ['read', 'nothing'] }), /unknown/)
   assert.throws(() => agent.ctx.tools.restrict({ allow: ['run_code'] }), /reserved/)

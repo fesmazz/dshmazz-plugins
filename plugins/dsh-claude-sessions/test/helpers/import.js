@@ -5,6 +5,7 @@
  */
 
 import { ok } from '../../src/result.js'
+import { sessionsOf } from '../../src/host.js'
 import { importSession } from '../../src/import.js'
 import { uuidOf } from '../fixtures/make-links.js'
 import { createFakeCtx } from '../fakes/dsh.js'
@@ -56,8 +57,8 @@ export function makeImport(t, { model, change, config = {}, services: extra = {}
 
   const services = {
     persistence: watch(ctx.sessionPersistence, ['stat', 'create', 'open'], { after: handles }),
-    sessions: watch(ctx.sessions, ['prepare']),
-    workspaces: { create: workspaces.createWorkspace, list: () => ctx.workspaceRegistry.list() },
+    sessions: watch(sessionsOf(ctx), ['prepare']),
+    workspaces: { create: workspaces.createWorkspace, list: () => ctx.workspaceRegistry.list(), environments: ctx.workspaceRegistry.environments },
     projectionCache: watch(ctx.sessionProjectionCache, ['coldSnapshot']),
     attachments: watch(ctx.attachments, ['saveImage']),
     seam: tree.seam,

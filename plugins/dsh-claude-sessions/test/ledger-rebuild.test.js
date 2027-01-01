@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { MAX_REBUILD_HEADERS, sessionIdFor } from '../src/continuation.js'
+import { NOTICE_WINDOW, MAX_REBUILD_HEADERS, sessionIdFor } from '../src/continuation.js'
 import { ledgerEntryOf } from '../src/ledger.js'
 import { localOf, uuidOf } from './fixtures/make-links.js'
 import { modelOf, prompt, seedOf } from './helpers/seed.js'
@@ -72,7 +72,7 @@ test('Sessions without a marker are skipped and counted; others are not opened',
   const { value } = await openLedger(at).rebuildLedger({ persistence })
   assert.deepEqual([value.entries, value.skipped], [1, 2])
   assert.ok(!persistence.reads.some(({ id }) => id === 'ordinary'))
-  assert.ok(persistence.reads.every(({ access, offset, length }) => access === 'read' && offset === 0 && length === 16))
+  assert.ok(persistence.reads.every(({ access, offset, length }) => access === 'read' && offset === 0 && length === NOTICE_WINDOW))
 })
 
 test('a copied marker makes no entry', async (t) => {

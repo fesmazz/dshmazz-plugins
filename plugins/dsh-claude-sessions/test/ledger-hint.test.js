@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
-import { MAX_CHECKED, MAX_SHOWN, markerLine, sessionIdFor } from '../src/continuation.js'
+import { NOTICE_WINDOW, MAX_CHECKED, MAX_SHOWN, markerLine, sessionIdFor } from '../src/continuation.js'
 import { verifyEntry } from '../src/ledger.js'
 import { uuidOf } from './fixtures/make-links.js'
 import { modelOf, prompt, seedOf } from './helpers/seed.js'
@@ -49,7 +49,7 @@ test('the view shows verified rows only and counts the mismatches', async (t) =>
       [uuidOf(4)]: [{ session: entryFor(4).session, importedAtMs: NOW + 4, role: 'root', state: 'unverified' }],
     },
   })
-  assert.ok(persistence.reads.every(({ access, length }) => access === 'read' && length === 16))
+  assert.ok(persistence.reads.every(({ access, length }) => access === 'read' && length === NOTICE_WINDOW))
 })
 
 test('a verified row takes its values from the marker, not from the file', async (t) => {

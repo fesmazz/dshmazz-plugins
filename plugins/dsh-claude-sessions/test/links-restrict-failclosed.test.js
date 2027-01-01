@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { visibleTools } from '../src/host.js'
 import { MAX_LIMITS, createChildLimits } from '../src/links-limit.js'
 import { createAgent, createFakeCtx, createSession } from './fakes/dsh.js'
 import { TOOL_NAMES, localOf, makeRestore, nameOf, statusOf } from './helpers/restore.js'
@@ -26,7 +27,7 @@ test('the child gets exactly the tools that the root could see at the restore', 
   setup.ctx.tools.register({ name: 'later' })
   let seen
   await setup.message(nameOf(setup, 1), async (agent) => {
-    seen = setup.ctx.tools.definitions(agent).map(({ name }) => name)
+    seen = visibleTools(setup.ctx.tools, agent).map(({ name }) => name)
     assert.deepEqual(agent.restrictions, [{ allow: seen }])
     // DSH would find no such tool; the guard refuses the call before that.
     for (const name of ['deploy', 'later', 'write']) assert.equal((await setup.run(agent, name)).code, 'child-tool-limit', name)

@@ -39,7 +39,7 @@ test('the steps run in order and the stored Session is the validated seed', asyn
   const marker = readMarker(noticeTextOf(events))
   assert.deepEqual([marker.transcript, marker.importedAtMs, marker.role], [ID, NOW, 'root'])
   assert.deepEqual(recorded, [ledgerEntryOf(marker, SESSION)])
-  assert.deepEqual(ctx.workspaceRegistry.list().map(({ path, sessionIds }) => [path, sessionIds]), [[tree.project, [SESSION]]])
+  assert.deepEqual([...ctx.workspaceRegistry.byPath].map(([path, { sessionIds }]) => [path, sessionIds]), [[tree.project, [SESSION]]])
 
   const { counts, warnings, ...value } = result.value
   assert.deepEqual(value, {
@@ -254,7 +254,7 @@ test('a storage failure during a cancel is not reported as nothing written', asy
 
 test('another Session format or a missing service is unsupported-dsh before any write', async (t) => {
   const { run, journal, services, ctx } = makeImport(t)
-  const prepare = (id, options) => ({ ...ctx.sessions.prepare(id, options), header: { version: 5 } })
+  const prepare = (id, options) => ({ ...services.sessions.prepare(id, options), header: { version: 5 } })
   assertFailure(await importSession(ctx, { ...services, sessions: { prepare } }, { ref: REF }), 'unsupported-dsh')
   for (const name of ['persistence', 'sessions', 'workspaces']) {
     assertFailure(await importSession(ctx, { ...services, [name]: undefined }, { ref: REF }), 'unsupported-dsh')

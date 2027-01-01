@@ -19,10 +19,12 @@ First version, 0.1.0. How to use it: [docs/claude-sessions.md](../../docs/claude
 - **Linked sessions.** Sessions that the original one started can be confirmed at the import and restored as idle teammates, with no more tools than the Session that restores them. One that you did not confirm needs a question of its own. The agent can read and search the transcripts of the confirmed ones in quoted pages, within a limit for each turn, and a limit on messages keeps teammates from writing to each other without end.
 - **Gates, off by default.** A limit for added lines, a required line on cost in the brief of a subagent, and a list of models that may not do reviews. A gate whose settings are not valid blocks its own tools and says so.
 - **Ledger.** One private file in the DSH data folder remembers which Sessions continue which transcripts. It holds ids, counts and times, and no text of a session. It can be rebuilt with the slash command. A folder that every user can change is refused; one that only its group can change is used.
+- **DSH 0.3 and 0.4.** The plugin works with the changed Session, tool, Workspace and subagent services of these versions. DSH 0.4 refused to install it before. The tests run a second time with fakes of DSH 0.4, and the whole way was run on 0.2.2-rc.5, 0.3.0-rc.5 and 0.4.0-rc.2 with made-up sessions.
 
 ### Limits
 
-- Needs DSH 0.2.2-rc.5 or later, below 0.3.0, with Session format version 4. It was checked against the source of 0.2.2-rc.5 only, not on a running DSH and not against later releases.
+- Needs DSH 0.2.2-rc.5 or later, below 0.5.0, with Session format version 4. Later releases of DSH change the services that the plugin uses, so each new minor version has to be checked first.
+- Since DSH 0.3 a restored linked session starts empty and gets its history right after. When that fails, its name is taken by an empty teammate, and the answer says how to go on.
 - DSH can ask for approval only while the agent works, and it refuses every question under the approval policy `never`, so nothing can be imported under that policy. `import --yes` asks too.
 - With the default memory budget one session is read at a time. A second preview, import or read of a linked session is told to try again.
 - Project rules for shell commands and file paths are best effort, and masking of secrets is too. Neither is a security boundary.
