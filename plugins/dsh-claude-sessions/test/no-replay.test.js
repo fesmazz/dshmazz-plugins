@@ -6,7 +6,7 @@ import { syncBuiltinESMExports } from 'node:module'
 import { validateModel } from '../src/model.js'
 import { validateSeed } from '../src/seed.js'
 import { DSH_SCHEMAS } from '../src/toolmap-table.js'
-import { createFakeCtx } from './fakes/dsh.js'
+import { createFakeCtx, pluginSessions } from './fakes/dsh.js'
 import { makeModel } from './fixtures/make-model.js'
 import { SESSION, makeImport } from './helpers/import.js'
 import { CWD, SESSION_ID, assistant, messageOf, modelOf, prompt, result, seedOf, use } from './helpers/seed.js'
@@ -81,7 +81,7 @@ test('building a seed and resuming it executes nothing', (t) => {
   for (const name of Object.keys(DSH_SCHEMAS)) ctx.tools.register({ name, execute() { executions++ } })
 
   const { header, events } = seedOf(everyDisposition())
-  const session = ctx.sessions.prepare(SESSION_ID, { seed: events, meta: { cwd: CWD, createdAt: header.createdAt } })
+  const session = pluginSessions(ctx.sessions).prepare(SESSION_ID, { seed: events, meta: { cwd: CWD, createdAt: header.createdAt } })
   // A resume runs only what the log left open.
   for (const id of openCalls(session.snapshotEvents())) {
     const { data } = events.find(({ type, data: call }) => type === 'tool/call' && call.callId === id)

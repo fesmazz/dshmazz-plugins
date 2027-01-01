@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 
+import { visibleTools } from '../src/host.js'
 import { validateModel } from '../src/model.js'
 import { makeModel, MODEL_NAMES } from './fixtures/make-model.js'
 import {
@@ -15,10 +16,12 @@ import {
   createSessionLookup,
   createSessionPersistence,
   createSessions,
+  pluginSessions,
   createSystemPrompt,
   createWorkspaceRegistry,
   interpolatePrompt,
   openTurn,
+  DIRECTORY_EVENT,
 } from './fakes/dsh.js'
 
 // ---------------------------------------------------------------------------
@@ -64,7 +67,7 @@ function toolEvents() {
 }
 
 const prepare = (seed, id = 'claude-test', meta = { cwd: '/Users/example/work/demo-test', createdAt: 1000 }) =>
-  createSessions().prepare(id, { seed, meta })
+  pluginSessions().prepare(id, { seed, meta })
 
 // ---------------------------------------------------------------------------
 // sessions.prepare rejection tests
@@ -160,7 +163,8 @@ test('sessions.prepare rejects a non-absolute header cwd and a duplicate id', ()
   assert.throws(() => prepare(validEvents(), 'claude-test', { cwd: 'relative/path', createdAt: 1000 }), /absolute path/)
 
   // `prepare` stores nothing; only an entered Session takes its id.
-  const store = createSessions()
+  const sessions = createSessions()
+  const store = { enter: sessions.enter, prepare: pluginSessions(sessions).prepare }
   const options = { seed: validEvents(), meta: { cwd: '/Users/example/work/demo-test', createdAt: 1000 } }
   store.prepare('claude-test', options)
   const leave = store.enter(store.prepare('claude-test', options))
@@ -400,7 +404,7 @@ test('a child has the header directory of its parent and keeps its own in an eve
   const [[, first]] = seen
   assert.deepEqual([first.session.header.cwd, first.session.header.origin, first.session.header.parentSession], ['/work/root', 'subagent', 'root'])
   const own = first.session.snapshotEvents(first.session.inheritedEventCount)
-  assert.equal(own.find(({ type }) => type === 'working-directory/change').data.cwd, '/work/child')
+  assert.equal(own.find(({ type }) => type === DIRECTORY_EVENT).data.cwd, '/work/child')
   await subagents.sendMessage(root, await subagents.resolveName(root, 'child'), [{ type: 'text', text: 'hi' }], { signal })
   await subagents.lastRun
   assert.deepEqual([seen.length, seen[1][0], seen[1][1] !== first, seen[1][1].session.id], [2, 'resume', true, childId])
@@ -411,7 +415,7 @@ test('a restriction follows the rules of DSH', () => {
   const { tools } = createFakeCtx()
   for (const name of ['read', 'bash']) tools.register({ name })
   const agent = createAgent({ tools })
-  const names = () => tools.definitions(agent).map(({ name }) => name)
+  const names = () => visibleTools(tools, agent).map(({ name }) => name)
   assert.throws(() => agent.ctx.tools.restrict({}), /no-op/)
   assert.throws(() => agent.ctx.tools.restrict({ allow: ['read', 'nothing'] }), /unknown/)
   assert.throws(() => agent.ctx.tools.restrict({ allow: ['run_code'] }), /reserved/)

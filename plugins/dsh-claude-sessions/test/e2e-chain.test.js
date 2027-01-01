@@ -13,6 +13,7 @@ import { join } from 'node:path'
 import tls from 'node:tls'
 import { SEED_EVENT_TYPES, validateSeed } from '../src/seed.js'
 import { uuidOf } from './fixtures/make-links.js'
+import { historyOf } from './fakes/dsh.js'
 import { TOOLS, buildWorld, inEnvironment, startPlugin, travel } from './helpers/journey.js'
 import { plain } from './helpers/service.js'
 import './helpers/umask.js'
@@ -152,7 +153,7 @@ test('the whole way starts no process, uses no network and runs no call of the h
   const sessions = [...ctx.sessionPersistence.store.values()]
   assert.equal(sessions.length, 3)
   for (const { header, events, inheritedEventCount } of sessions) {
-    const seed = events.slice(0, inheritedEventCount || undefined)
+    const seed = header.origin === 'subagent' ? historyOf({ events, inheritedEventCount }) : events
     // DSH adds the time and the parent of a restored child to the header by itself.
     const { version, id, cwd } = header
     assert.deepEqual(validateSeed(seed, { version, id, createdAt: seed[0].time, cwd, isSeeded: false }), { ok: true, value: true })

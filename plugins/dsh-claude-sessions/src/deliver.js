@@ -92,20 +92,22 @@ const isCount = (value) => Number.isSafeInteger(value) && value >= 0
 
 /** Events of its own that a restored child gets before its first turn. */
 const OWN_WINDOW = 16
+/** The change of a directory in the log of DSH 0.2, and since 0.3. */
+const DIRECTORY_EVENTS = new Set(['working-directory/change', 'workspace-root/change'])
 
 /**
  * The directory that was confirmed for a Session. DSH gives a subagent the header
  * directory of its parent. That of a restored child is the change that DSH writes
- * to its log at the start, after the seed and before any turn; a change that the
+ * to its log at the start, after the seed if DSH had it, and before any turn; a change that the
  * child makes later is none.
  */
 function confirmedCwd({ session, entry: { marker }, own }) {
   const { header } = session
   if (marker?.role !== 'child' || header.origin !== 'subagent') return header.cwd
-  const from = session.inheritedEventCount
+  const from = session.inheritedEventCount ?? 0
   const events = own ?? (isCount(from) ? session.snapshotEvents(from, from + OWN_WINDOW) : [])
   const firstTurn = events.findIndex(({ type }) => type === 'turn/start')
-  const change = events.slice(0, firstTurn < 0 ? undefined : firstTurn).find(({ type }) => type === 'working-directory/change')
+  const change = events.slice(0, firstTurn < 0 ? undefined : firstTurn).find(({ type }) => DIRECTORY_EVENTS.has(type))
   return change?.data.cwd ?? header.cwd
 }
 

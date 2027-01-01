@@ -8,7 +8,7 @@ import { createSkillExposure } from '../../src/agents-skills.js'
 import { sessionIdFor } from '../../src/continuation.js'
 import { registerDelivery } from '../../src/deliver.js'
 import { openProject } from '../../src/instructions.js'
-import { createAgent, createFakeCtx, createSession, createSessionLookup, createSessionPersistence, createSessions, createSystemPrompt } from '../fakes/dsh.js'
+import { createAgent, createFakeCtx, createSession, createSessionLookup, createSessionPersistence, createSystemPrompt, pluginSessions } from '../fakes/dsh.js'
 import { uuidOf } from '../fixtures/make-links.js'
 import { makeProject } from './project.js'
 import { assistant, modelOf, prompt, seedOf } from './seed.js'
@@ -51,7 +51,7 @@ export function makeDelivery(t, { files = {}, config = {}, services = {}, system
   const { exposeSkills } = createSkillExposure({ config: tree.config, openProject: (cwdLocal) => openProject({ cwdLocal, config: tree.config, home: tree.home }, tree.seam) })
   const dispose = registerDelivery(ctx, {
     config: tree.config, seam: tree.seam, home: tree.home, count: (code) => codes.push(code),
-    sessions: { get: live.get, prepare: createSessions().prepare }, persistence, exposeSkills, ...services,
+    sessions: { get: live.get, prepare: pluginSessions().prepare }, persistence, exposeSkills, ...services,
   })
   return {
     tree, ctx, codes, logged, live, dispose, persistence,
