@@ -21,7 +21,7 @@ import { buildSeed, storedMarker } from './import.js'
 import { mapCwd } from './instructions.js'
 import { ledgerEntryOf } from './ledger.js'
 import { err, isErr, ok } from './result.js'
-import { readTranscript, scanTranscript } from './tree.js'
+import { areSidecarsAsSeen, readTranscript, scanTranscript, wereSidecarsAsApproved } from './tree.js'
 
 registerCodes('links-restore', {
   'already-restored': 'info',
@@ -39,6 +39,10 @@ const STANDBY_TEXT = 'Continue standing by; wait for instructions.'
 
 const aborted = () => err('aborted', 'The request was cancelled.')
 const changed = () => err('child-changed', 'The transcript is not the one that was confirmed. Preview the original session again and confirm it with `reimport`, then restore it in the new Session.')
+/** The list of the import does not hold the files beside a transcript, so a second restore takes them as they are. */
+const changedBeside = () => err('child-changed', 'A file beside the transcript of the linked session, such as that of its title, changed while it was read. Restore it again.')
+/** The user was asked about this linked session alone and just now, so the question is what has to be repeated. */
+const stale = () => err('stale-preview', 'A transcript or a file beside it changed after you were asked, so nothing was restored. Restore it again; the question then shows it as it is now.')
 const failed = (message) => err('child-failed', message)
 const noTeammates = () => err('unsupported-dsh', 'DSH could not list the teammates of this Session. Nothing was restored.')
 export const tooMany = () => err('too-large', 'This Session would have more restored linked sessions than links.maxChildren.')
@@ -198,17 +202,18 @@ export async function isSameFile(services, entry, { size, mtimeMs, ctimeMs }, si
 }
 
 /** Convert a scanned child to its seed and start it. */
-async function restoreChild(services, { agent, marker, allow }, { localId, entry, file, scanned }, signal) {
+async function restoreChild(services, { agent, marker, allow, approval }, { localId, entry, file, scanned }, signal) {
   const childId = services.newId()
+  const seen = new Map()
   const built = await buildSeed(
-    { ...services, toolInfo: { available: new Set(allow) }, readModel: (ref, options) => readTranscript(services, scanned, options) },
+    { ...services, toolInfo: { available: new Set(allow) }, readModel: (ref, options) => readTranscript(services, scanned, { ...options, sidecars: seen }) },
     { ref: file.ref, cwd: entry.cwd, rules: marker.rules, role: 'child', root: marker.transcript },
     childId, { signal, confirmed: { cwdLocal: entry.cwd } },
   )
   if (signal.aborted) return aborted()
+  if (approval !== undefined && !(wereSidecarsAsApproved(seen, approval.sidecars) && await approval.isUnchanged())) return stale()
   if (!await isSameFile(services, entry, file, signal)) return changed()
-  // One that the user was asked about alone must be as it was in the question, with the files beside it.
-  if (services.isUnchanged !== undefined && !await services.isUnchanged()) return changed()
+  if (!await areSidecarsAsSeen(services, file.ref, seen)) return changedBeside()
   if (isErr(built)) return built
   const { seed: { events, stats }, warnings } = built.value
 
@@ -287,13 +292,16 @@ const NOT_LIMITED = 'Its tools could not be limited to those of this Session, so
  *
  * @param {object} services - those of the service, with `teammates`, `persistence`,
  *   `sessions`, `attachments`, `ledger` and `newId`.
- * @param {{agent: object, marker: object, entries: [string, object][]}} request -
+ * @param {{agent: object, marker: object, entries: [string, object][], approval?: object}} request -
  *   `agent` is the root, `marker` its marker and `entries` those of `readLinked`.
+ *   `approval` is for one that the user was asked about alone: `isUnchanged()` is false
+ *   when a file is not as it was in the question, `sidecars` are the states of those
+ *   beside the linked transcript.
  * @param {object} admission - of the gate.
  * @returns {Promise<object>} Result of `{children, warnings}`. The status of a row
  *   is `restored`, `already-restored` or `failed:<code>`.
  */
-export async function restoreLinked(services, { agent, marker, entries }, admission) {
+export async function restoreLinked(services, { agent, marker, entries, approval }, admission) {
   const { config, teammates } = services
   const { signal } = admission
   for (const [, { uuid }] of entries) {
@@ -310,7 +318,7 @@ export async function restoreLinked(services, { agent, marker, entries }, admiss
   const restoredBefore = [...existing.values()].filter(isRestoredRow).length
   if (fresh.length > 0 && restoredBefore + fresh.length > config['links.maxChildren']) return tooMany()
 
-  const request = { agent, marker, allow: visibleTools(teammates, agent) }
+  const request = { agent, marker, allow: visibleTools(teammates, agent), approval }
   const rows = new Map()
   const warnings = []
   for (const [localId, entry] of entries) {
@@ -327,7 +335,7 @@ export async function restoreLinked(services, { agent, marker, entries }, admiss
     if (!isErr(found)) opened.push(found.value)
     // The budget is that of the whole call; every other failure is one of this child.
     else if (found.code === 'busy' || found.code === 'too-large') return found
-    else rows.set(child[0], failure(...child, found))
+    else rows.set(child[0], failure(...child, approval !== undefined && found.code === 'child-changed' ? stale() : found))
   }
   const bytes = opened.map(({ scanned }) => scanned.selectedBytes)
   if (bytes.reduce((sum, size) => sum + size, 0) > config['links.maxTreeBytes']) return err('too-large', 'The linked sessions are larger than links.maxTreeBytes. Restore fewer of them in one call.')

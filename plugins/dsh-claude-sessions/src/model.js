@@ -26,21 +26,6 @@ const isStr = (v) => typeof v === 'string'
 const bad = (invariant, detail) =>
   err('model-invalid', `model invalid (invariant ${invariant})${detail ? ': ' + detail : ''}`)
 
-/** True when a string holds a lone surrogate (invalid UTF-16). */
-function hasLoneSurrogate(text) {
-  for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i)
-    if (code >= 0xd800 && code <= 0xdbff) {
-      const next = text.charCodeAt(i + 1)
-      if (!(next >= 0xdc00 && next <= 0xdfff)) return true
-      i++ // consume the valid pair
-    } else if (code >= 0xdc00 && code <= 0xdfff) {
-      return true // lone low surrogate
-    }
-  }
-  return false
-}
-
 /** A store-relative name: non-empty, not an absolute POSIX or Windows path. */
 function isStoreRelative(name) {
   if (!isStr(name) || name.length === 0) return false
@@ -64,7 +49,7 @@ function walkClean(value, depth, problems) {
     if (!Number.isSafeInteger(value)) problems.push('non-integer number')
   } else if (typeof value === 'string') {
     if (value.includes('\u0000')) problems.push('NUL in text')
-    if (hasLoneSurrogate(value)) problems.push('lone surrogate in text')
+    if (!value.isWellFormed()) problems.push('lone surrogate in text')
   } else if (Array.isArray(value)) {
     for (const item of value) walkClean(item, depth + 1, problems)
   } else if (isPlainObject(value)) {

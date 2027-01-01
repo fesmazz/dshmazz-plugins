@@ -21,7 +21,7 @@ import { loadPack as loadProjectPack, mapCwd } from './instructions.js'
 import { buildGraph } from './links.js'
 import { buildModel } from './normalize.js'
 import { err, isErr, ok } from './result.js'
-import { toSeed } from './seed.js'
+import { toSeedWithBreaks } from './seed.js'
 import { TITLE_SIDECAR } from './store.js'
 import { classify } from './toolmap.js'
 
@@ -107,6 +107,29 @@ async function lookAtSidecars(store, ref, names) {
     states.push(sidecarState(name, stat, name === TITLE_SIDECAR ? await store.readCustomTitle(ref) : undefined))
   }
   return states
+}
+
+/** True when two lists of states are the same. */
+const sameStates = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+
+/**
+ * True when the files beside a transcript are now as they were when a reading looked
+ * at them.
+ * @param {Map<string, object>} seen - `sidecars` of `readTranscript`.
+ */
+export async function areSidecarsAsSeen({ store }, ref, seen) {
+  return sameStates(await lookAtSidecars(store, ref, [...seen.keys()]), [...seen.values()])
+}
+
+/**
+ * True when a reading looked at the files beside a transcript as an approval covers them.
+ * A file that was another one during the reading only is not found by looking afterwards.
+ * @param {Map<string, object>} seen - `sidecars` of `readTranscript`.
+ * @param {object[]} sidecars - of `files` of `recheckTree`.
+ */
+export function wereSidecarsAsApproved(seen, sidecars) {
+  const approved = new Map(sidecars.map((state) => [state.name, state]))
+  return [...seen].every(([name, state]) => sameStates(state, approved.get(name)))
 }
 
 /** The two sidecar readers of a store, which keep in `seen` the first state of each file, by name. */
@@ -457,7 +480,7 @@ export async function previewTree(services, { ref, options, available }, admissi
 
   const seedOptions = { nowMs: now(), config, toolInfo: { available }, rules: options.rules, gates }
   const linked = Object.fromEntries(chosen.map((child) => [child.localId, linkedEntry(child)]))
-  const { stats } = toSeed(model, { ...seedOptions, sessionId: sessionIdFor(ref.transcriptId), cwdLocal: cwd ?? '/', pack: pack.value ?? undefined, linked, skills })
+  const { stats } = await toSeedWithBreaks(model, { ...seedOptions, sessionId: sessionIdFor(ref.transcriptId), cwdLocal: cwd ?? '/', pack: pack.value ?? undefined, linked, skills })
   if (stats.noticeBytes > config['import.seedNoticeMaxBytes']) return tooLarge('The seed notice does not fit. Raise import.seedNoticeMaxBytes or choose fewer linked sessions.')
 
   const figures = new Map()
@@ -471,13 +494,16 @@ export async function previewTree(services, { ref, options, available }, admissi
       tree.value.problems.set(child.localId, childModel.code)
       continue
     }
-    const { stats: childStats } = toSeed(childModel.value, {
+    const { stats: childStats } = await toSeedWithBreaks(childModel.value, {
       ...seedOptions, sessionId: sessionIdFor(child.scanned.ref.transcriptId), cwdLocal: child.cwd ?? '/', role: 'child', root: ref.transcriptId,
     })
     figures.set(child.localId, figuresOf(childModel.value, childStats, child.scanned.selectedBytes))
     childSidecars.set(child.localId, [...seenByChild.values()])
     if (chosen.includes(child)) maskedInChildren += maskedOf(childModel.value.diagnostics.warnings)
   }
+
+  // The call can have been cancelled in a break of the last seed.
+  if (signal.aborted) return aborted()
 
   const sidecarsOf = ({ localId }) => childSidecars.get(localId)
   return ok({
@@ -531,7 +557,7 @@ export async function areUnchanged({ store }, files) {
   for (const { ref, size, mtimeMs, ctimeMs, sidecars } of files) {
     const { ok: isThere, value } = await store.stat(ref)
     if (!isThere || value.size !== size || value.mtimeMs !== mtimeMs || value.ctimeMs !== ctimeMs) return false
-    if (JSON.stringify(await lookAtSidecars(store, ref, namesOf(sidecars))) !== JSON.stringify(sidecars)) return false
+    if (!sameStates(await lookAtSidecars(store, ref, namesOf(sidecars)), sidecars)) return false
   }
   return true
 }

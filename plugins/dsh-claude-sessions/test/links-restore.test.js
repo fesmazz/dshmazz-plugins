@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout } from 'node:timers/promises'
 import { readMarker, noticeTextOf } from '../src/continuation.js'
@@ -525,4 +525,82 @@ test('a subagent of a stored child gets the rules of the confirmed directory of 
     assert.ok(setup.tree.nested !== setup.tree.project)
     assert.deepEqual(governedBy(agent).sources.map(({ cwdLocal }) => cwdLocal), [setup.tree.project, setup.tree.nested])
   }, root)
+})
+
+// ---- changes while the files are read ----
+
+const besideOf = (file, name) => join(file.replace(/\.jsonl$/, ''), name)
+function writeTitle(file, title) {
+  mkdirSync(besideOf(file, ''), { recursive: true })
+  writeFileSync(besideOf(file, 'custom-title.json'), JSON.stringify({ customTitle: title }))
+}
+/** Add a line to a transcript without a change of what was there. */
+function grow(file) {
+  const last = JSON.parse(readFileSync(file, 'utf8').trim().split('\n').at(-1))
+  appendFileSync(file, `${JSON.stringify({ ...last, uuid: uuidOf(40), parentUuid: last.uuid })}\n`)
+}
+test('a file beside a confirmed transcript that changes while the restore reads it stops the restore', async (t) => {
+  let isArmed = false
+  const setup = await makeRestore(t, { children: [1], watchStore: (store) => ({ ...store, async readCustomTitle(ref) {
+    const title = await store.readCustomTitle(ref)
+    if (isArmed) writeTitle(setup.files[1], 'other')
+    isArmed = false
+    return title
+  } }) })
+  writeTitle(setup.files[1], 'shown')
+  isArmed = true
+  const { children: [row] } = await setup.restore()
+  assert.equal(row.status, 'failed:child-changed')
+  assert.match(row.message, /^A file beside the transcript .* Restore it again\.$/)
+  assert.deepEqual(setup.subagents.activations, [])
+  // The advice is true: the list of the import does not hold these files.
+  assert.equal((await setup.restore()).children[0].status, 'restored')
+})
+
+/** Restore a linked session that is off the list; `act` runs when the first line is read after the answer. */
+async function restoreUnlisted(t, act, { prepare = () => {} } = {}) {
+  let isArmed = false
+  const setup = await makeRestore(t, { children: [1], watchStore: (store) => ({ ...store, readLine: async (...args) => {
+    if (isArmed) act(setup)
+    isArmed = false
+    return store.readLine(...args)
+  } }) })
+  prepare(setup)
+  setup.ctx.approval.enqueue(() => { isArmed = true; return 'allowed-once' })
+  const { children: [row] } = await setup.restore({ linkedIds: [localOf(2)] })
+  assert.equal(isArmed, false)
+  return { setup, row }
+}
+
+test('a change after the question about one linked session asks for another restore, not for another import', async (t) => {
+  const changes = {
+    'the root grew': ({ files }) => grow(files[0]),
+    'the linked transcript grew': ({ files }) => grow(files[2]),
+    'the linked transcript was replaced': ({ files }) => writeFileSync(files[2], `${readFileSync(files[2], 'utf8').replace('start', 'STArt')}`),
+    'a title appeared': ({ files }) => writeTitle(files[2], 'other'),
+  }
+  for (const [what, act] of Object.entries(changes)) {
+    const { setup, row } = await restoreUnlisted(t, act)
+    assert.equal(row.status, 'failed:stale-preview', what)
+    assert.match(row.message, /Restore it again/)
+    assert.doesNotMatch(row.message, /reimport/)
+    assert.deepEqual(setup.subagents.activations, [], what)
+    setup.ctx.approval.enqueue('allowed-once')
+    assert.equal((await setup.restore({ linkedIds: [localOf(2)] })).children[0].status, 'restored', `${what}: the advice is true`)
+  }
+})
+
+test('a folder that is another one only while an unlisted session is read stops its restore', async (t) => {
+  let folder
+  const swap = (from, to) => { renameSync(folder, `${folder}-${from}`); renameSync(`${folder}-${to}`, folder) }
+  const { setup, row } = await restoreUnlisted(t, ({ ctx }) => {
+    swap('own', 'other')
+    const { prepare } = ctx.sessions
+    ctx.sessions.prepare = (...args) => { swap('other', 'own'); return prepare(...args) }
+  }, { prepare: ({ files }) => {
+    folder = files[2].replace(/\.jsonl$/, '')
+    writeTitle(files[2], 'shown')
+    writeTitle(`${folder}-other.jsonl`, 'other')
+  } })
+  assert.deepEqual([row.status, setup.subagents.activations], ['failed:stale-preview', []])
 })

@@ -161,7 +161,8 @@ G  C11: lock(transcriptId); scan; selectChain; reserve(charge)          nothing 
 3  toSeed(...)  (pure); release the model reference
 4  validateSeed(events, header)    own rules: D-S 2 envelope, contiguous seq, closed turns and steps, call/result pairing
 5  sessions.prepare(id, { seed: events, meta: { cwd } })        DSH's own validation on a detached Session; throws -> invalid-input, nothing written
-5b size, mtime and ctime of every confirmed transcript once more, and the state (4.5) of every file beside it that was looked up  a difference is stale-preview, nothing written
+5b size, mtime and ctime of every confirmed transcript once more, and the state (4.5) of every file beside it that was looked up,
+   also as the reading of step 2 found it  a difference is stale-preview, nothing written
 6  persistence.create(header, {signal}) -> handle.append(events) -> flush -> close    in one batch (precedent)
 7  projectionCache?.coldSnapshot(header, 0, events)             fail-soft; a failure is a warning, not an error
 8  workspaces.create(cwd); workspace.attachSession(id)          attach-failed is reported with the id

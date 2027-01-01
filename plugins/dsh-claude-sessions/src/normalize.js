@@ -35,7 +35,8 @@ import { validateModel } from './model.js'
 import { redactShown } from './redact.js'
 import { checkImage } from './image-check.js'
 import { convertResultContent, sidecarCapBlock, truncationBlock } from './result-parts.js'
-import { truncateUtf8, utf8ByteLength } from './text.js'
+import { finishWithBreaks, giveWay } from './steps.js'
+import { tailUtf8, truncateUtf8, utf8ByteLength } from './text.js'
 
 registerCodes('normalize', {
   'meta-dropped': 'warning',
@@ -77,6 +78,10 @@ const MODE_PATTERN = /^[a-zA-Z-]{1,32}$/
  * word is `other`: it would be text of the transcript (section 6). */
 const PERMISSION_MODES = new Set(['default', 'acceptEdits', 'plan', 'auto', 'dontAsk', 'bypassPermissions'])
 
+const TOOL_NAME_MAX_BYTES = 64
+/** A longer name is cut before it is searched: longer than every secret shape. */
+const NAME_SCAN_CHARS = 16 * KiB
+
 /** Tool-result sidecar read cap and relief cap (4 step 4; 5 rule 2). */
 const SIDECAR_MAX_BYTES = 16 * KiB
 const RESULT_RELIEF_BYTES = 2 * KiB
@@ -117,32 +122,8 @@ function pickOpt(opts, key, fallback) {
  */
 export function sanitizeText(text) {
   if (typeof text !== 'string') return ''
-  let out = ''
-  for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i)
-    if (code === 0) continue
-    if (code === 0x0d) {
-      if (text.charCodeAt(i + 1) === 0x0a) i++
-      out += '\n'
-      continue
-    }
-    if (code >= 0xd800 && code <= 0xdbff) {
-      const next = text.charCodeAt(i + 1)
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        out += text[i] + text[i + 1]
-        i++
-        continue
-      }
-      out += '\uFFFD'
-      continue
-    }
-    if (code >= 0xdc00 && code <= 0xdfff) {
-      out += '\uFFFD'
-      continue
-    }
-    out += text[i]
-  }
-  return out
+  // Half characters first: without the NUL between them two could become one character.
+  return text.toWellFormed().replace(/\r\n?/g, '\n').replaceAll('\0', '')
 }
 
 /** A name or id as model text, or null when there is none left. */
@@ -152,22 +133,6 @@ const cleanName = (value) => (typeof value === 'string' ? sanitizeText(value) : 
  * characters it would name another directory. */
 const recordedPath = (value) => (typeof value === 'string' && !value.includes('\u0000') && value.isWellFormed() ? value : null)
 
-/** Keep the last `maxBytes` UTF-8 bytes on a code-point boundary (5 rule 1). */
-function tailUtf8(text, maxBytes) {
-  if (typeof text !== 'string' || maxBytes <= 0) return ''
-  if (utf8ByteLength(text) <= maxBytes) return text
-  const chars = [...text]
-  const tail = []
-  let used = 0
-  for (let i = chars.length - 1; i >= 0; i--) {
-    const bytes = utf8ByteLength(chars[i])
-    if (used + bytes > maxBytes) break
-    tail.push(chars[i])
-    used += bytes
-  }
-  return tail.reverse().join('')
-}
-
 /**
  * Redact one string and fold the counts into the warnings map as
  * `secret-masked:<class>` (`mask`) or `secret-found:<class>` (`warn`). The
@@ -176,9 +141,13 @@ function tailUtf8(text, maxBytes) {
  */
 function redactString(text, mode, keyName, warnings) {
   const { text: out, counts } = redactShown(text, mode, { keyName })
+  countSecrets(counts, mode, warnings)
+  return out
+}
+
+function countSecrets(counts, mode, warnings) {
   const prefix = mode === 'warn' ? 'secret-found:' : 'secret-masked:'
   for (const [cls, count] of counts) addWarning(warnings, prefix + cls, count)
-  return out
 }
 
 /**
@@ -342,7 +311,7 @@ function assistantBlocks(content, ctx) {
       if (callId === null || callId !== b.id) ctx.badIds++
       // No result can belong to a call without an id.
       if (callId === null) continue
-      blocks.push({ type: 'tool_use', callId, name: sanitizeToolName(b.name, ctx.warnings), input: sanitizeInput(b.input, ctx.warnings, ctx.redactMode) })
+      blocks.push({ type: 'tool_use', callId, name: toolName(b.name, ctx), input: sanitizeInput(b.input, ctx.warnings, ctx.redactMode) })
     } else if (b.type === 'thinking') {
       if (ctx.includeReasoning) {
         const text = typeof b.thinking === 'string' ? b.thinking : typeof b.text === 'string' ? b.text : ''
@@ -355,20 +324,28 @@ function assistantBlocks(content, ctx) {
   return blocks
 }
 
-/** Cap and strip control characters from a tool name (T-20/AC-09). */
-function sanitizeToolName(name, warnings) {
-  const text = typeof name === 'string' ? sanitizeText(name) : ''
-  if (utf8ByteLength(text) <= 64) return text
-  addWarning(warnings, 'tool-name-truncated')
-  let cut = 0
-  let out = ''
-  for (const ch of text) {
-    const n = utf8ByteLength(ch)
-    if (cut + n > 64) break
-    out += ch
-    cut += n
+/**
+ * A recorded name of a tool or a model as model text, or null when there is none left.
+ * Names are shown before the user agrees, like titles, so a secret in one is masked
+ * whatever `redact.mode` says. Each name is counted once.
+ */
+function shownName(value, ctx) {
+  if (typeof value !== 'string') return null
+  const recorded = value.slice(0, NAME_SCAN_CHARS)
+  if (!ctx.names.has(recorded)) {
+    const { text, counts } = redactShown(sanitizeText(recorded), 'mask', { isName: true })
+    countSecrets(counts, ctx.redactMode, ctx.warnings)
+    ctx.names.set(recorded, text || null)
   }
-  return out
+  return ctx.names.get(recorded)
+}
+
+/** The name of a tool, masked and then cut (T-20/AC-09). */
+function toolName(name, ctx) {
+  const shown = shownName(name, ctx) ?? ''
+  const cut = truncateUtf8(shown, TOOL_NAME_MAX_BYTES)
+  if (cut !== shown) addWarning(ctx.warnings, 'tool-name-truncated')
+  return cut
 }
 
 /** Convert one recorded tool-result content (tool-mapping 4) with the cleaning,
@@ -376,6 +353,7 @@ function sanitizeToolName(name, warnings) {
 function toolResultBlocks(content, ctx) {
   const { blocks, imageState } = convertResultContent(content, {
     clean: (text) => redactString(sanitizeText(text), ctx.redactMode, undefined, ctx.warnings),
+    cleanName: (name) => shownName(name, ctx),
     warn: (code) => addWarning(ctx.warnings, code),
     keepImages: ctx.keepImages,
     imageLimits: ctx.imageLimits,
@@ -552,24 +530,23 @@ function keepEntries(entries, isKept) {
   entries.length = length
 }
 
-/** Cut one text to the first 75% + last 25% of `cap` with an omission note
- * (5 rule 1); accumulates `bytesCut`. The caller records the reason. */
-function cutText(text, cap, truncation) {
-  if (utf8ByteLength(text) <= cap) return text
+/** Cut one text of `size` bytes to the first 75% + last 25% of `cap` with an omission
+ * note (5 rule 1); accumulates `bytesCut`. The caller records the reason. */
+function cutText(text, size, cap, truncation) {
   const first = Math.floor(cap * 0.75)
   const last = cap - first
   const head = truncateUtf8(text, first)
   const tail = tailUtf8(text, last)
-  const omitted = utf8ByteLength(text) - utf8ByteLength(head) - utf8ByteLength(tail)
+  const omitted = size - utf8ByteLength(head) - utf8ByteLength(tail)
   truncation.bytesCut += omitted
   return `${head}\n[${omitted} bytes omitted by the import]\n${tail}`
 }
 
 /** Cut one text to a cap with a reason, or return it unchanged. */
-function capTextBlock(text, cap, truncation, reason) {
-  if (utf8ByteLength(text) <= cap) return text
+function capTextBlock(text, cap, truncation, reason, size = utf8ByteLength(text)) {
+  if (size <= cap) return text
   truncation.reasons.add(reason)
-  return cutText(text, cap, truncation)
+  return cutText(text, size, cap, truncation)
 }
 
 /**
@@ -583,7 +560,7 @@ function capResultBlock(entry, block, cap, truncation, reason) {
   const before = isNote ? 0 : utf8ByteLength(block.text)
   if (isNote || before <= cap) return 0
   const originalBytes = entry.truncated === null ? entryBytes(entry) : null
-  block.text = capTextBlock(block.text, cap, truncation, reason)
+  block.text = capTextBlock(block.text, cap, truncation, reason, before)
   const change = utf8ByteLength(block.text) - before
   if (originalBytes === null) return change
   const note = truncationBlock(originalBytes, entry.sidecarSkipped === true)
@@ -658,10 +635,11 @@ function dropNotices(entries, maxNotices, warnings) {
  * the whole list again after each cut is quadratic and stops the Host for seconds.
  * @returns {number} the new total.
  */
-function shrinkResults(entries, sizes, total, budgetBytes, truncation) {
+function* shrinkResults(entries, sizes, total, budgetBytes, truncation) {
   for (let i = 0; i < entries.length && total > budgetBytes; i++) {
     const e = entries[i]
     if (e.kind !== 'tool_result') continue
+    yield
     for (const b of e.blocks) {
       if (b.type !== 'text') continue
       const change = capResultBlock(e, b, RESULT_RELIEF_BYTES, truncation, 'result-cap')
@@ -726,18 +704,21 @@ function cutLastTurn(entries, limits, truncation, warnings) {
 /**
  * Apply the size budget (section 5): per-block caps, the notice-count cap, tool
  * results to 2 KiB, whole-turn drops, the `maxEntries` cap and the last resort.
- * Mutates `entries` and fills `truncation`.
+ * Mutates `entries` and fills `truncation`. In steps, for `finishWithBreaks`.
  */
-function applyBudget(entries, limits, warnings, truncation) {
+function* applyBudget(entries, limits, warnings, truncation) {
   // 1. Per-block caps (always).
-  for (const e of entries) capEntryBlocks(e, limits, truncation)
+  for (const e of entries) {
+    capEntryBlocks(e, limits, truncation)
+    yield
+  }
 
   // Notice-count cap (3): at most `maxNotices` non-user-unclassified notices.
   dropNotices(entries, limits.maxNotices, warnings)
 
   // 2. Tool results to 2 KiB, oldest first, until within budget.
   const sizes = entries.map(entryBytes)
-  const total = shrinkResults(entries, sizes, sizes.reduce((sum, size) => sum + size, 0), limits.budgetBytes, truncation)
+  const total = yield* shrinkResults(entries, sizes, sizes.reduce((sum, size) => sum + size, 0), limits.budgetBytes, truncation)
 
   // 3. Drop oldest whole turns (budget and entry-count relief).
   dropTurns(entries, sizes, total, limits, truncation)
@@ -850,6 +831,8 @@ export async function buildModel(store, ref, tree, selection, opts = {}) {
     maxSidecarReads: limits.maxSidecarReads,
     sidecarReads: 0,
     badIds: 0,
+    /** Recorded names of tools and models, and how they are shown. */
+    names: new Map(),
   }
 
   const entries = []
@@ -869,7 +852,7 @@ export async function buildModel(store, ref, tree, selection, opts = {}) {
     }
     const version = cleanName(line.version)
     if (version !== null) versions.add(version)
-    const model = cleanName(line.message?.model)
+    const model = shownName(line.message?.model, ctx)
     if (model !== null) models.add(model)
 
     const node = pick.node
@@ -998,7 +981,7 @@ export async function buildModel(store, ref, tree, selection, opts = {}) {
 
   // Size budget and truncation notes (section 5).
   const truncation = { entriesDropped: 0, bytesCut: 0, reasons: new Set() }
-  applyBudget(paired, limits, warnings, truncation)
+  await finishWithBreaks(applyBudget(paired, limits, warnings, truncation))
   truncation.reasons = [...truncation.reasons]
 
   // Identity from the transcript tail and the title sidecar (section 6).
@@ -1068,6 +1051,7 @@ export async function buildModel(store, ref, tree, selection, opts = {}) {
     diagnostics: { warnings: [...warnings.entries()].map(([code, count]) => ({ code, count })) },
   }
 
+  await giveWay()
   const valid = validateModel(model)
   if (!valid.ok) return valid
 

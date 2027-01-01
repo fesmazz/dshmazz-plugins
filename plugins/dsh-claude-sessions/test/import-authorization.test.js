@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { mkdirSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { quotedPath } from '../src/display.js'
 import { localOf, uuidOf } from './fixtures/make-links.js'
@@ -290,4 +290,98 @@ test('files beside the transcripts that stay as they were let the import run', a
   } })
   assert.deepEqual([done.ok, done.title], [true, 'shown'], done.message)
   assert.ok(JSON.stringify([...setup.stored.values()][0].events).includes('the full output'))
+})
+
+/** A store in which the state of one file beside a transcript can be another one than that of the disk. */
+const withStates = (change) => (store) => ({ ...store, async statSidecar(ref, name) {
+  const stat = await store.statSidecar(ref, name)
+  return stat.ok ? { ...stat, value: { ...stat.value, ...change(ref, name, stat.value) } } : stat
+} })
+
+test('each part of the state of a file beside a transcript counts alone', async (t) => {
+  for (const name of [TITLE, OUTPUT]) {
+    for (const part of ['size', 'mtimeMs', 'ctimeMs', 'dev', 'ino']) {
+      let isOther = false
+      const watchStore = withStates((ref, one, value) => (isOther && one.endsWith(name.split('/').at(-1)) ? { [part]: value[part] + 1 } : {}))
+      const setup = makeService(t, { transcripts: pointing, config: { 'reader.readSidecars': true }, watchStore })
+      writeBeside(setup.files[0], TITLE, titled('shown'))
+      writeBeside(setup.files[0], OUTPUT, 'shown')
+      const refused = await setup.import({}, { between: () => { isOther = true } })
+      assert.deepEqual([refused.code, setup.stored.size], ['stale-preview', 0], `${name} ${part}`)
+    }
+  }
+})
+
+test('a title that changed is noticed also when the file looks the same', async (t) => {
+  const fixed = { size: 1, mtimeMs: 1, ctimeMs: 1, dev: 1, ino: 1 }
+  const setup = makeService(t, { watchStore: withStates(() => fixed) })
+  writeBeside(setup.files[0], TITLE, titled('shown'))
+  const refused = await setup.import({}, { between: () => writeBeside(setup.files[0], TITLE, titled('other')) })
+  assert.deepEqual([refused.code, setup.stored.size], ['stale-preview', 0])
+})
+
+test('a tool result of the same length with its time put back is another one', async (t) => {
+  for (const at of [0, 1]) {
+    const setup = makeService(t, { transcripts: pointing, config: { 'reader.readSidecars': true } })
+    const file = join(setup.files[at].replace(/\.jsonl$/, ''), OUTPUT)
+    writeBeside(setup.files[at], OUTPUT, 'shown')
+    const setTime = () => utimesSync(file, 1780000000, 1780000000)
+    setTime()
+    const { mtimeMs, ino, size } = statSync(file)
+    const refused = await setup.import({ children: [localOf(1)] }, { between: () => {
+      writeBeside(setup.files[at], OUTPUT, 'other')
+      setTime()
+      const now = statSync(file)
+      assert.deepEqual([now.ino, now.size, now.mtimeMs], [ino, size, mtimeMs])
+    } })
+    assert.deepEqual([refused.code, setup.stored.size], ['stale-preview', 0], `session ${at}`)
+  }
+})
+
+test('a tool result that changed while the preview read it cannot be approved', async (t) => {
+  // Once right after its only reading, and once between two readings of the same file.
+  for (const readings of [1, 2]) {
+    let isArmed = false
+    const texts = []
+    const transcripts = ({ project }) => {
+      const made = plain(project)
+      for (let i = 0; i < readings; i++) made.call('Bash', { command: 'ls' }, OUTPUT)
+      return [made]
+    }
+    const setup = makeService(t, { transcripts, config: { 'reader.readSidecars': true }, watchStore: (store) => ({ ...store, async readSidecar(...args) {
+      const read = await store.readSidecar(...args)
+      texts.push(read.value.text)
+      if (isArmed) writeBeside(setup.files[0], OUTPUT, 'other')
+      isArmed = false
+      return read
+    } }) })
+    writeBeside(setup.files[0], OUTPUT, 'shown')
+    isArmed = true
+    const refused = await setup.import()
+    assert.deepEqual([refused.code, setup.stored.size], ['stale-preview', 0], `${readings} readings`)
+    assert.deepEqual(texts, ['shown', 'other'].slice(0, readings))
+  }
+})
+
+test('a folder beside the transcript that is another one only while the import reads it stops the import', async (t) => {
+  for (const name of [TITLE, OUTPUT]) {
+    let isArmed = false
+    const setup = makeService(t, { transcripts: pointing, config: { 'reader.readSidecars': true }, watchStore: (store) => ({ ...store, readLine: async (...args) => {
+      if (isArmed) swap()
+      isArmed = false
+      return store.readLine(...args)
+    } }) })
+    const folder = setup.files[0].replace(/\.jsonl$/, '')
+    const swap = () => { renameSync(folder, `${folder}-own`); renameSync(`${folder}-other`, folder) }
+    const swapBack = () => { renameSync(folder, `${folder}-other`); renameSync(`${folder}-own`, folder) }
+    writeBeside(setup.files[0], TITLE, titled('shown'))
+    writeBeside(setup.files[0], OUTPUT, 'shown')
+    writeBeside(`${folder}-other.jsonl`, TITLE, titled(name === TITLE ? 'other' : 'shown'))
+    writeBeside(`${folder}-other.jsonl`, OUTPUT, name === OUTPUT ? 'other' : 'shown')
+    // DSH checks the finished seed after the last reading and before the last look at the files.
+    const { prepare } = setup.ctx.sessions
+    setup.ctx.sessions.prepare = (...args) => { swapBack(); return prepare(...args) }
+    const refused = await setup.import({}, { between: () => { isArmed = true } })
+    assert.deepEqual([refused.code, isArmed, setup.stored.size], ['stale-preview', false, 0], name)
+  }
 })

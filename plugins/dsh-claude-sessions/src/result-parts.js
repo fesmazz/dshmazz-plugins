@@ -60,8 +60,9 @@ function convertImage(part, state) {
 }
 
 function convertReference(part, state) {
-  const shown = displayName(part.tool_name, state.unsafeNames + 1)
-  if (shown !== part.tool_name) state.unsafeNames++
+  const name = state.cleanName(part.tool_name)
+  const shown = displayName(name, state.unsafeNames + 1)
+  if (shown !== name) state.unsafeNames++
   return text(`[tool reference: ${shown}]`)
 }
 
@@ -73,7 +74,7 @@ function convertPart(part, state) {
     case 'document': return text(`[document omitted: ${mediaTypeOf(sourceOf(part))}, ${dataBytes(sourceOf(part))} bytes]`)
     default:
       state.warn('result-part-unknown')
-      return text(`[unsupported result part: ${sanitizeType(part?.type) ?? 'unknown'}]`)
+      return text(`[unsupported result part: ${state.cleanName(sanitizeType(part?.type)) ?? 'unknown'}]`)
   }
 }
 
@@ -83,6 +84,7 @@ function convertPart(part, state) {
  * @param {unknown} content - a string, an array of parts, or nothing.
  * @param {object} [opts]
  * @param {(text: string) => string} [opts.clean] - cleaning and redaction of text.
+ * @param {(name: unknown) => string|null} [opts.cleanName] - the same for the name of a tool or a part.
  * @param {(code: string) => void} [opts.warn] - counts one warning code.
  * @param {boolean} [opts.keepImages] - `import.keepImages` (default false).
  * @param {object} [opts.imageLimits] - limits of `checkImage`.
@@ -94,6 +96,7 @@ function convertPart(part, state) {
 export function convertResultContent(content, opts = {}) {
   const state = {
     clean: opts.clean ?? ((value) => value),
+    cleanName: opts.cleanName ?? ((name) => name),
     warn: opts.warn ?? (() => {}),
     keepImages: opts.keepImages === true,
     imageLimits: opts.imageLimits,

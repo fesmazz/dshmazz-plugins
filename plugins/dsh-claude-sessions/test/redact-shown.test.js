@@ -1,9 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { cleanWarnings } from '../src/display.js'
 import { fence, foldCompatibility, stripHidden } from '../src/fence.js'
 import { sanitizeInput } from '../src/normalize.js'
 import { redactShown } from '../src/redact.js'
-import { family } from './helpers/service.js'
+import { family, makeService, plain } from './helpers/service.js'
 import { localOf, makeRestore } from './helpers/restore.js'
 import { startWork } from './helpers/work-time.js'
 
@@ -135,4 +136,74 @@ test('no page, search hit, tool note, peer message, title or event of the seed h
   // the notice of each.
   const masked = setup.imported.shown.masked.total
   assert.ok(masked >= 8 * secrets.length, `only ${masked} are counted`)
+})
+
+test('ordinary Chinese, Japanese and Korean text about tokens stays as it is', () => {
+  const texts = [
+    '\u8BF7\u68C0\u67E5 token\uFF1A\u5982\u679C\u8FC7\u671F\u5C31\u5237\u65B0\u4EE4\u724C\uFF0C\u7136\u540E\u518D\u6B21\u53D1\u9001\u8BF7\u6C42\u3002',
+    '\u8BBE\u7F6E password\uFF1ArefreshToken\u8FC7\u671F\u540E\u5FC5\u987B\u66F4\u65B0\uFF1B\uFF21\uFF22\uFF23',
+    '\u5C06 API_KEY\uFF1DGPT4 \u7684\u5BC6\u94A5\u66FF\u6362\u4E3A\u65B0\u7684\u5BC6\u94A5',
+    '\u30C6\u30B9\u30C8\u7528 secret\uFF1A\u671F\u9650\u304C\u5207\u308C\u305F\u3089\u66F4\u65B0\u3057\u3066\u304F\u3060\u3055\u3044\u3002\uFF76\uFF9E',
+    '\uD1A0\uD070 token\uFF1A\uB9CC\uB8CC\uB418\uBA74\uB2E4\uC2DC\uBC1C\uAE09\uBC1B\uC73C\uC138\uC694 \uADF8\uB9AC\uACE0 \uC7AC\uC2DC\uB3C4',
+  ]
+  for (const text of texts) {
+    for (const mode of ['mask', 'warn']) assert.deepEqual(redactShown(text, mode), { text, counts: new Map() }, text)
+    // Also beside a secret that stands in it openly.
+    assert.equal(redactShown(`${text} ${TOKEN}`, 'mask').text, `${text} [redacted:github-token]`)
+  }
+})
+
+test('a value behind a fullwidth sign is masked without the prose after it', () => {
+  const after = '\u7136\u540E\u767B\u5F55'
+  const cases = [
+    [`password\uFF1Ahunter2hunter2${after}`, `password:[redacted:assignment]${after}`],
+    ['password\uFF1Acorrecthorse', 'password:[redacted:assignment]'],
+    ['token\uFF1D"abcdefghij" x', 'token="[redacted:assignment]" x'],
+    // Nothing is counted or masked twice.
+    [`token=abcdefgh1 password\uFF1Ahunter2hunter2`, 'token=[redacted:assignment] password:[redacted:assignment]'],
+    [`token=abcdefgh1 ${splitAt(TOKEN, 2)}`, 'token=[redacted:assignment] [redacted:github-token]'],
+  ]
+  for (const [text, masked] of cases) {
+    const { text: shown, counts } = redactShown(text, 'mask')
+    assert.deepEqual([shown, [...counts.values()].reduce((a, b) => a + b)], [masked, masked.split('[redacted:').length - 1])
+  }
+})
+
+test('a name of a tool or a model with the shape of a secret is masked in the preview and the Session', async (t) => {
+  const key = `${'s'}k-${'A1b2'.repeat(6)}`
+  const names = [TOKEN, key, `mcp__${key}__run`, splitAt(TOKEN, 2), `${'x'.repeat(50)}-${TOKEN}`]
+  for (const mode of ['mask', 'warn']) {
+    const transcripts = ({ project }) => {
+      const { all } = family(project, 1)
+      for (const one of all) {
+        for (const name of names) one.call(name, { a: 1 }, 'r')
+        one.add('assistant', { message: { role: 'assistant', id: `msg-${one.uuid}`, model: key, content: [{ type: 'text', text: 'hi' }] } })
+        one.add('user', { message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'none', content: 'x' }] } })
+        one.call('Bash', { command: 'ls' }, 'r')
+        one.lines.at(-1).message.content[0].content = [{ type: 'tool_reference', tool_name: TOKEN }, { type: TOKEN }]
+        one.prompt('end')
+      }
+      return all
+    }
+    const setup = await makeRestore(t, { children: [1], transcripts, config: { 'redact.mode': mode } })
+    const restored = await setup.restore()
+    assert.equal(restored.children[0].status, 'restored')
+    const sessions = [...setup.stored.events, ...[...setup.subagents.records.values()].flatMap(({ events }) => events)]
+    for (const text of [JSON.stringify(setup.imported.shown), JSON.stringify(setup.imported), setup.imported.shown.text, JSON.stringify(sessions)]) {
+      for (const secret of [TOKEN, key]) assert.ok(!text.includes(secret), `${mode}: ${text.slice(Math.max(0, text.indexOf(secret) - 80), text.indexOf(secret))}`)
+    }
+    assert.ok(setup.imported.shown.masked.total > 0)
+  }
+})
+
+test('a tool whose name only contains sk- keeps it', async (t) => {
+  const name = 'mcp__task-master-ai__get_tasks_by_status'
+  const setup = makeService(t, { transcripts: ({ project }) => [plain(project).call(name, {}, 'r')] })
+  const shown = await setup.preview()
+  assert.deepEqual([shown.tools.some((tool) => tool.name === name), shown.masked.total], [true, 0])
+})
+
+test('a warning names no type that has the shape of a secret', () => {
+  const warnings = [TOKEN, 'plain-type', `x-${AWS}`].map((type) => ({ code: `attachment-dropped:${type}`, count: 1 }))
+  assert.deepEqual(cleanWarnings(warnings), [{ code: 'attachment-dropped', count: 2 }, { code: 'attachment-dropped:plain-type', count: 1 }])
 })
