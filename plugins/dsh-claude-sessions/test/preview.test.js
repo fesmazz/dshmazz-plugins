@@ -276,7 +276,7 @@ test('a linked session past the limit is said to be choosable by name', async (t
 test('the preview states the limits of the rules it counts', async (t) => {
   const shown = await makeService(t, { files: { 'work/app/.claude/settings.json': rulesFile('Bash(rm:*)') } }).preview()
   assert.match(shown.text, /^Rules for shell commands and paths are best effort:/m)
-  assert.match(shown.text, /^A rule with a pattern does not see what code in `run_code` does/m)
+  assert.match(shown.text, /^A rule with a pattern does not see what code in `run_code` does; a rule for the whole tool `Bash`, `Read`, `Edit`, `Write` or `Task` \(`Agent`\) also covers `run_code`\.$/m)
   assert.doesNotMatch((await makeService(t).preview()).text, /run_code/)
 })
 

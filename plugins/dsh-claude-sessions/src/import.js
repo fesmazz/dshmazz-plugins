@@ -124,23 +124,16 @@ function workspaceOf(workspaces, sessionId) {
 }
 
 /**
- * Answer for a transcript that has a Session. Only a missing Workspace
- * membership is repaired, and only when the marker proves whose Session it is:
- * the header of an unknown Session must not choose a directory.
+ * Answer for a transcript that has a Session. It changes nothing: a Session that is
+ * in no Workspace may have been taken out by the user, and nobody was asked here.
  */
-async function answerExisting({ persistence, workspaces }, transcriptId, { sessionId, existing }, signal) {
+async function answerExisting({ persistence, workspaces }, transcriptId, sessionId, signal) {
   const marker = await storedMarker(persistence, sessionId, signal)
   if (signal?.aborted) return aborted()
   const verified = marker?.transcript === transcriptId && marker.role === 'root'
-  let workspacePath = workspaceOf(workspaces, sessionId)?.path ?? null
-  if (verified && workspacePath === null) {
-    const attached = await attach(workspaces, sessionId, existing.header.cwd)
-    if (isErr(attached)) return attached
-    workspacePath = attached.value
-  }
   return ok({
     sessionId,
-    workspacePath,
+    workspacePath: workspaceOf(workspaces, sessionId)?.path ?? null,
     title: null,
     counts: verified ? { entries: marker.entries, dropped: marker.dropped } : {},
     warnings: [],
@@ -332,7 +325,7 @@ async function attach(workspaces, sessionId, cwd) {
     await workspace.attachSession(sessionId)
     return ok(workspace.path)
   } catch {
-    return withSession(err('attach-failed', 'The Session is stored but is not in its Workspace. Import again to add it.'), sessionId)
+    return withSession(err('attach-failed', 'The Session is stored but is not in its Workspace. Another import does not add it; preview again with `reimport` to make a second Session.'), sessionId)
   }
 }
 
@@ -351,7 +344,7 @@ async function runImport(services, request, { signal, confirmed = {} }) {
   const target = await findTarget(services, request, signal)
   if (isErr(target)) return target
   const { sessionId } = target.value
-  if (target.value.existing !== undefined) return answerExisting(services, request.ref.transcriptId, target.value, signal)
+  if (target.value.existing !== undefined) return answerExisting(services, request.ref.transcriptId, sessionId, signal)
 
   const built = await buildSeed(services, request, sessionId, { signal, confirmed })
   if (isErr(built)) return built
@@ -399,7 +392,7 @@ const hasServices = ({ persistence, sessions, workspaces }) => [
 export async function earlierImport(services, ref, { signal } = {}) {
   const target = await findTarget(services, { ref }, signal)
   if (isErr(target)) return target
-  return target.value.existing === undefined ? ok(null) : answerExisting(services, ref.transcriptId, target.value, signal)
+  return target.value.existing === undefined ? ok(null) : answerExisting(services, ref.transcriptId, target.value.sessionId, signal)
 }
 
 /**

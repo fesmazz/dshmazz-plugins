@@ -47,6 +47,25 @@ test('a question that a listener in front turned into allow is no approval', asy
   assert.deepEqual(codes, ['rule-ask', 'rule-ask', 'rule-ask-bypassed'])
 })
 
+test('only an answer that allows this very call is an approval', async (t) => {
+  // While a listener in front holds our call, another call is asked about in the same Session.
+  for (const [label, callId, answer] of [['another call was allowed', 'call-2', 'allowed-once'], ['the same call id was rejected', 'call-1', 'rejected']]) {
+    const { ctx, openImported, run } = makePolicy(t, { rules: RULES })
+    const agent = await openImported()
+    let isFirst = true
+    ctx.on('tools/pre-execute', async (exec, next) => {
+      const decision = await next()
+      if (!isFirst) return decision
+      isFirst = false
+      ctx.approval.enqueue(answer)
+      assert.equal((await run(agent, 'bash', push, { callId })).ran, answer === 'allowed-once')
+      return { kind: 'allow' }
+    }, { prepend: true })
+    const denied = await run(agent, 'bash', push)
+    assert.deepEqual([denied.ran, denied.code, ctx.approval.requests.length], [false, 'rule-ask-bypassed', 1], label)
+  }
+})
+
 test('a Session whose log cannot be read gives no approval', async (t) => {
   const { ctx, openImported, run } = makePolicy(t, { rules: RULES })
   const [first, second] = [await openImported(1), await openImported(2)]

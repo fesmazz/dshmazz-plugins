@@ -114,7 +114,7 @@ test('a long unfinished message tag is read in linear time', () => {
 test('the module opens no file, has no clock and uses no DSH service', () => {
   const code = readFileSync(new URL('../src/links.js', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
   const imports = [...code.matchAll(/from '([^']+)'/g)].map((match) => match[1])
-  assert.deepEqual(imports, ['./codes.js', './fence.js', './format.js', './paths.js', './redact.js', './text.js'])
+  assert.deepEqual(imports, ['./codes.js', './display.js', './fence.js', './format.js', './paths.js', './redact.js', './text.js'])
   assert.doesNotMatch(code, /Date\.now|new Date\(\)|Math\.random|process\.|ctx\.|setTimeout/)
 })
 

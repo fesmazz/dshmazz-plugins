@@ -70,7 +70,7 @@ function rulesLines({ isEnforced, offBy, deny, ask }) {
     `Project rules: on (${counts})`,
     ...(deny + ask === 0 ? [] : [
       'Rules for shell commands and paths are best effort: a command can be written so that no rule recognizes it.',
-      'A rule with a pattern does not see what code in `run_code` does; a rule for a whole tool also blocks `run_code`.',
+      'A rule with a pattern does not see what code in `run_code` does; a rule for the whole tool `Bash`, `Read`, `Edit`, `Write` or `Task` (`Agent`) also covers `run_code`.',
     ]),
   ]
 }
@@ -163,7 +163,7 @@ export function previewText(value) {
 }
 
 export function importText({ sessionId, workspacePath, title, counts, warnings, continuation, alreadyImported, verified, confirmedChildren, unrecordedChildren }) {
-  const place = workspacePath === null ? 'It is in no Workspace.' : `Workspace: ${visible(workspacePath)}`
+  const place = workspacePath === null ? 'It was found in no Workspace and was not added to one.' : `Workspace: ${visible(workspacePath)}`
   if (alreadyImported) {
     return [
       `This transcript was imported before as Session ${sessionId}. Nothing was written.`,

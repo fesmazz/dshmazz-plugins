@@ -436,7 +436,7 @@ not from a fresh command. Repositories searched: the installed DSH tree and the 
 | Session id already exists anywhere in the store | C6/C7 store-wide check before `create` | Report "already imported" with the id; offer a re-import with a suffix; never overwrite. The check is a prevention, not a report: the JSONL backend throws on every listing if one id exists in two project directories (V6). |
 | `Session` validation rejects the seed | C6 via `ctx.sessions.prepare` | Nothing was written (validation precedes `create`); error `invalid-input` naming the event index and rule, no content. |
 | Failure after `create`, before `flush` | C6 | Best effort `close`; no removal API was found (V8, SI-V10), so the error `persist-failed` names the Session id for the user to delete; a repeated import sees the orphan through `stat` and answers `alreadyImported` with `verified: false`. |
-| Import gate busy or over budget | C11 | `busy` (retry later) or `too-large` (smaller window); nothing written. |
+| Import gate busy or over budget | C11 | `busy` (retry later) or `too-large` (fewer linked sessions or a higher `import.budgetBytes`); nothing written. |
 | Provider rejects foreign names or blocks | D5 (rewritten or textual) | Tool traffic never reaches the provider with foreign names. |
 | Marker unreadable by the context provider | C9 | Seed-notice-only delivery (D3 fallback) and a visible warning in the notice. |
 | DSH version mismatch | `apply` | Tools answer `unsupported-dsh`; no store access. |
@@ -565,7 +565,7 @@ Every numbered marker of every document, by id, with its owning document and how
 | SI-V5 | session-import | Retired (the plugin never creates a directory). | n/a |
 | SI-V6 | session-import | Id charset and length limits of the JSONL backend. Evidence so far: ids are path-encoded (`dsh-session-persistence-jsonl/src/format.ts:207`). | Live: create and resume a `claude-<uuid>` id. |
 | SI-V7 | session-import | `persistence.stat` and `create` share one store-wide lookup, and `create` throws `SessionAlreadyExistsError` for an existing id. **Cleared by reading** (`dsh-session-persistence-jsonl/src/index.ts:360-380,483-498`); the result shape of `stat` is an implementation detail. | Cleared (read). |
-| SI-V8 | session-import | How to ask Workspace membership; otherwise call `attachSession` and ignore "already attached". | Read: `dsh-workspace` API. |
+| SI-V8 | session-import | How to ask Workspace membership. | Read: `dsh-workspace` API. |
 | SI-V9 | session-import | Reading the marker back through `open(id, 'read')` to report entries added since import. | Live: open a stored Session for read from the plugin. |
 | SI-V10 | session-import | No Session removal API found (= V8); orphan answered with `verified: false`. | Read and live as V8. |
 | SI-V11 | session-import | Absence of a Session size limit is not proof (= V5). | Live scale import. |

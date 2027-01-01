@@ -61,6 +61,12 @@ const CHECKS = Object.freeze({
 
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 
+/** `hooks:` with nothing below it asks for no gate. */
+const isEmptyHooks = (key, value) => key === 'hooks' && (value === null || value === undefined || (isRecord(value) && Object.keys(value).length === 0))
+
+/** A key in the wrong form that only says that something is off, so no tool has to be blocked for it. */
+const asksForNothing = ([key, value]) => key.endsWith('.enabled') && value === false
+
 /**
  * The keys below `hooks` that no setting has, with their values. A gate that is
  * written as nested objects is read as its dotted keys, so that it can be named.
@@ -74,7 +80,7 @@ function unknownHookKeys(row) {
     for (const [name, child] of children) visit(`${key}.${name}`, child)
   }
   for (const [key, value] of Object.entries(row)) {
-    if ((key === 'hooks' || key.startsWith('hooks.')) && !KNOWN_KEYS.has(key)) visit(key, value)
+    if ((key === 'hooks' || key.startsWith('hooks.')) && !KNOWN_KEYS.has(key) && !isEmptyHooks(key, value)) visit(key, value)
   }
   return found
 }
@@ -89,7 +95,7 @@ function isAboutGate(key, name) {
  * The settings of one gate. `config` alone does not show a mistake, because the
  * normalization has put a default in its place, so the plugin row is read as well. A
  * key of the row that no setting has refuses its gate, whatever `enabled` says: what
- * the owner wanted of the gate is not known.
+ * the owner wanted of the gate is not known, unless such keys only switch it off.
  * @param {[string, unknown][]} unknown - the unknown keys that can be about this gate.
  * @returns {{name: string, state: 'off'|'on'|'refused', settings: object}} the tools
  *   of a refused gate are those named and the default ones.
@@ -108,7 +114,7 @@ function readGate(name, valueOf, unknown) {
   }
   // Only a plain `false` switches a gate off; any other value was meant to say something.
   const isOff = valueOf(`hooks.${name}.enabled`) === false
-  if (unknown.length === 0) return { name, state: isOff ? 'off' : isValid ? 'on' : 'refused', settings }
+  if (unknown.every(asksForNothing)) return { name, state: isOff ? 'off' : isValid ? 'on' : 'refused', settings }
   const meant = unknown.filter(([key]) => key === `hooks.${name}.tools`).flatMap(([, value]) => value).filter((tool) => typeof tool === 'string')
   return { name, state: 'refused', settings: { ...settings, tools: [...settings.tools, ...meant] } }
 }
@@ -116,8 +122,8 @@ function readGate(name, valueOf, unknown) {
 /**
  * @param {Record<string, unknown>} config - the normalized configuration.
  * @param {unknown} [rowConfig] - the configuration of the plugin row as it was written.
- * @returns {{gates: object[], isForAll: boolean, isScopeValid: boolean}} a scope that
- *   is not valid counts as the wider one.
+ * @returns {{gates: object[], isForAll: boolean, isScopeValid: boolean, hasUnknownKeys: boolean}}
+ *   a scope that is not valid counts as the wider one.
  */
 export function readGates(config, rowConfig) {
   const row = rowConfig !== null && typeof rowConfig === 'object' ? rowConfig : {}
@@ -129,6 +135,7 @@ export function readGates(config, rowConfig) {
     gates: Object.keys(CHECKS).map((name) => readGate(name, valueOf, unknown.filter(([key]) => isAboutGate(key, name)))),
     isForAll: scope !== 'continued' || isScopeUnknown,
     isScopeValid: (scope === 'continued' || scope === 'all') && !isScopeUnknown,
+    hasUnknownKeys: unknown.length > 0,
   }
 }
 
@@ -215,7 +222,7 @@ function createGuard({ name, state, settings }, decideOn, isInScope, report) {
  */
 export function createGates(services) {
   const { config, rowConfig, governedBy, report } = services
-  const { gates, isForAll, isScopeValid } = readGates(config, rowConfig)
+  const { gates, isForAll, isScopeValid, hasUnknownKeys } = readGates(config, rowConfig)
   const isInScope = (agent) => isForAll || governedBy(agent) !== undefined
   const active = gates.filter(({ state }) => state !== 'off')
   const { settings } = active.find(({ name, state }) => name === 'stopGate' && state === 'on') ?? {}
@@ -225,7 +232,7 @@ export function createGates(services) {
     guards: active.map((gate) => createGuard(gate, decisionOf(gate), isInScope, report)),
     stopGate,
     states: Object.freeze(Object.fromEntries(gates.map(({ name, state }) => [name, state]))),
-    isConfigValid: active.every(({ state }) => state === 'on') && (isScopeValid || active.length === 0),
+    isConfigValid: !hasUnknownKeys && active.every(({ state }) => state === 'on') && (isScopeValid || active.length === 0),
     resetStopGate: (agent) => stopGate?.reset(agent) ?? err('hook-gate-off', 'The stop gate is not on.'),
   }
 }

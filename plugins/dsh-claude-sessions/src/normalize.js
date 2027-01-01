@@ -29,12 +29,13 @@
 
 import { ok, err } from './result.js'
 import { registerCodes } from './codes.js'
+import { cleanTitle } from './display.js'
 import { classifyUser, findSidecarName } from './format.js'
 import { validateModel } from './model.js'
 import { redact } from './redact.js'
 import { checkImage } from './image-check.js'
 import { convertResultContent, sidecarCapBlock, truncationBlock } from './result-parts.js'
-import { normalizeTitle, truncateUtf8, utf8ByteLength } from './text.js'
+import { truncateUtf8, utf8ByteLength } from './text.js'
 
 registerCodes('normalize', {
   'meta-dropped': 'warning',
@@ -659,15 +660,12 @@ function applyBudget(entries, limits, warnings, truncation) {
   if (lastTurnBytes(entries) > limits.budgetBytes) cutLastTurn(entries, limits, truncation, warnings)
 }
 
-/** Mask secret-shaped text before it enters a title or agent name (T-14).
- *  Titles and agent names reach the model provider and the session list, so
- *  they are always masked here regardless of `redact.mode` (warn is for
- *  in-body text the user chose to keep visible). */
-function redactValue(value) {
-  return typeof value === 'string' ? redact(value, 'mask').text : value
-}
-
-/** Derive the identity (section 6): title order, agent name, mode, cwd. */
+/**
+ * Derive the identity (section 6): title order, agent name, mode, cwd. Titles and
+ * agent names reach the model provider and the session list, so secrets in them are
+ * masked whatever `redact.mode` says (T-14). `cleanTitle` does it before the cut:
+ * afterwards no pattern finds the part that is left.
+ */
 async function deriveIdentity(store, ref, tree, warnings) {
   const latest = tree.latest ?? {}
   const sidecar = await store.readCustomTitle(ref)
@@ -682,7 +680,7 @@ async function deriveIdentity(store, ref, tree, warnings) {
   let title = null
   let titleSource = 'none'
   for (const [value, source] of titleCandidates) {
-    const normalized = normalizeTitle(redactValue(value))
+    const normalized = cleanTitle(value)
     if (normalized !== null) {
       title = normalized
       titleSource = source
@@ -690,7 +688,7 @@ async function deriveIdentity(store, ref, tree, warnings) {
     }
   }
 
-  const agentName = normalizeTitle(redactValue(latest.agentName?.value))
+  const agentName = cleanTitle(latest.agentName?.value)
 
   const modeRaw = latest.mode?.value
   const mode = typeof modeRaw === 'string' && MODE_PATTERN.test(modeRaw) ? modeRaw : null
