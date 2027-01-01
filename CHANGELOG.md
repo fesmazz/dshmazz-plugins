@@ -7,6 +7,8 @@ releases and repository-level changes.
 ## Unreleased
 
 ### Security
+- `@fesmazz/dsh-token-balance` 1.4.0 puts its data route behind the login of DSH
+  ([changelog](plugins/dsh-token-balance/CHANGELOG.md)).
 - `@fesmazz/dsh-delegation-models` 0.4.0 puts its routes behind the login of DSH
   ([changelog](plugins/dsh-delegation-models/CHANGELOG.md)).
 
