@@ -9,6 +9,10 @@
 
 /** Parts between two breaks. One part is an entry, a block or an event of a few KiB. */
 const PARTS = 64
+const PART_CHARS = 4096
+
+/** How many parts the work on a text was. A step yields it when a text can be long. */
+export const partsOf = (text) => 1 + Math.floor(text.length / PART_CHARS)
 
 /** Let everything run that waits for the event loop. */
 export const giveWay = () => new Promise((resolve) => { setImmediate(resolve) })
@@ -21,11 +25,15 @@ export function finish(steps) {
   }
 }
 
-/** The same with breaks. */
+/** The same with breaks. A step that yields no number was one part. */
 export async function finishWithBreaks(steps) {
-  for (let count = 1; ; count++) {
+  let parts = 0
+  for (;;) {
     const { done, value } = steps.next()
     if (done) return value
-    if (count % PARTS === 0) await giveWay()
+    parts += value ?? 1
+    if (parts < PARTS) continue
+    parts = 0
+    await giveWay()
   }
 }

@@ -169,6 +169,23 @@ test('a value behind a fullwidth sign is masked without the prose after it', () 
   }
 })
 
+test('an open value is masked to its end when hidden or mathematical characters make it long', () => {
+  const bold = (text) => [...text].map((sign) => String.fromCodePoint(0x1D41A + sign.charCodeAt(0) - 97)).join('')
+  const values = {
+    'hidden characters before it': `${ZERO_WIDTH.repeat(250)}hunter2-Secret-Value-99`,
+    'hidden characters in it': [...'Tr0ub4dor-and-3-horse-battery-staple'].join(ZERO_WIDTH.repeat(8)),
+    'mathematical letters': bold('abc'.repeat(50)),
+  }
+  for (const [name, value] of Object.entries(values)) {
+    for (const [text, masked] of [[`password=${value}`, 'password=[redacted:assignment]'], [`a token="${value}" b`, 'a token="[redacted:assignment]" b']]) {
+      assert.deepEqual(redactShown(text, 'mask'), { text: masked, counts: new Map([['assignment', 1]]) }, name)
+      assert.deepEqual(redactShown(text, 'warn'), { text, counts: new Map([['assignment', 1]]) }, name)
+    }
+  }
+  // The length of a value is still 256 characters, in ASCII and in Chinese.
+  for (const sign of ['a', '\u7136']) assert.equal(redactShown(`token=${sign.repeat(300)}`, 'mask').text, `token=[redacted:assignment]${sign.repeat(44)}`)
+})
+
 test('a name of a tool or a model with the shape of a secret is masked in the preview and the Session', async (t) => {
   const key = `${'s'}k-${'A1b2'.repeat(6)}`
   const names = [TOKEN, key, `mcp__${key}__run`, splitAt(TOKEN, 2), `${'x'.repeat(50)}-${TOKEN}`]

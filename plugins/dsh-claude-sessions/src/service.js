@@ -21,7 +21,7 @@ import { availableTools, isTurnOpen, routeOf, routeOfAgent, serviceOf } from './
 import { earlierImport, importSession } from './import.js'
 import * as ledgerFiles from './ledger-fs.js'
 import { createReadBudget, quotedBytes, readPage, searchLinked } from './links-read.js'
-import { restoreLinked, restoredUnlisted, tooMany } from './links-restore.js'
+import { restoreLinked, restoredUnlisted, stale as staleRestore, tooMany } from './links-restore.js'
 import { createListings, createPreviews } from './references.js'
 import { err, isErr, ok } from './result.js'
 import { createSeam } from './store-fs.js'
@@ -477,7 +477,7 @@ export function createService(ctx, config, { isSupported = true, unload, gates =
         if (isErr(locked)) return locked
         const now = await recheckTree(services, { ref, options, sidecars, children }, admission)
         if (isErr(now)) return now
-        if (now.value.token !== token || !sameOptions(route, routeOfAgent(agent))) return stalePreview()
+        if (now.value.token !== token || !sameOptions(route, routeOfAgent(agent))) return staleRestore()
         // The root and this linked session, in this order.
         const { files } = now.value
         const approval = { isUnchanged: () => areUnchanged(services, files), sidecars: files[1].sidecars }

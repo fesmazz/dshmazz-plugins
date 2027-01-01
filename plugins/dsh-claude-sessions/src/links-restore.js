@@ -42,7 +42,7 @@ const changed = () => err('child-changed', 'The transcript is not the one that w
 /** The list of the import does not hold the files beside a transcript, so a second restore takes them as they are. */
 const changedBeside = () => err('child-changed', 'A file beside the transcript of the linked session, such as that of its title, changed while it was read. Restore it again.')
 /** The user was asked about this linked session alone and just now, so the question is what has to be repeated. */
-const stale = () => err('stale-preview', 'A transcript or a file beside it changed after you were asked, so nothing was restored. Restore it again; the question then shows it as it is now.')
+export const stale = () => err('stale-preview', 'A transcript, a file beside it, the project rules or the model changed after you were asked, so nothing was restored. Restore it again; the question then shows it as it is now.')
 const failed = (message) => err('child-failed', message)
 const noTeammates = () => err('unsupported-dsh', 'DSH could not list the teammates of this Session. Nothing was restored.')
 export const tooMany = () => err('too-large', 'This Session would have more restored linked sessions than links.maxChildren.')

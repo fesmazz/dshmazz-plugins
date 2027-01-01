@@ -1,6 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { redact, redactShown, PATTERN_BOUNDS } from '../src/redact.js'
+import { convertResultSteps } from '../src/result-parts.js'
+import { finishWithBreaks, partsOf } from '../src/steps.js'
 import { makeService, plain } from './helpers/service.js'
 import { startWork } from './helpers/work-time.js'
 
@@ -138,4 +140,90 @@ test('a JWT is found wherever its first part can start in a longer run', () => {
 test('the lower case of a text has its length, so a secret behind \u0130 is masked where it stands', () => {
   const text = `\u0130\u0130\u212A BEARER ${'a'.repeat(20)} end, Token=abcdefgh`
   assert.equal(redact(text, 'mask').text, '\u0130\u0130\u212A [redacted:bearer] end, Token=[redacted:assignment]')
+})
+
+const CUT = '[redacted:time-budget]'
+const ZERO_WIDTH = '\u200B'
+const SPLIT_KEY = `s${ZERO_WIDTH}${API_KEY.slice(1)}`
+/** A line of 4 MiB in UTF-8 that is `part` again and again. */
+const lineOf = (part, start = '') => start + part.repeat(Math.floor((FOUR_MIB - 400) / Buffer.byteLength(part)))
+
+test('a line of 4 MiB stays fast when its shown form is long or every sign needs work', () => {
+  const inputs = {
+    'one character that becomes 18': lineOf('\uFDFA', `token=abcdefgh1 ${SPLIT_KEY} `),
+    'passwords in addresses': lineOf(`://u:p@${ZERO_WIDTH}`),
+    'a character without a lower case of its length': lineOf('\u0130eyJ', `${API_KEY} ${SPLIT_KEY} `),
+    'a keyword before a fullwidth colon': lineOf('token\uFF1A\u7136', `token=abcdefgh1 ${SPLIT_KEY} `),
+  }
+  for (const [name, text] of Object.entries(inputs)) {
+    // With a budget for each pass alone eight times the first two took 11 s and more.
+    const times = name.startsWith('a ') ? 3 : 8
+    const done = startWork()
+    for (let i = 0; i < times; i++) redactShown(text, 'mask')
+    done(name)
+  }
+})
+
+test('a shown form that is many times as long as its text is not searched, and nothing of it is shown', () => {
+  const text = lineOf('\uFDFA', `token=abcdefgh1 ${SPLIT_KEY} `)
+  assert.deepEqual(redactShown(text, 'mask'), { text: CUT, counts: new Map([['time-budget', 1]]) })
+  assert.deepEqual(redactShown(text, 'warn'), { text, counts: new Map([['time-budget', 1]]) })
+  // Text that only becomes three times as long, and a short one that becomes longer.
+  for (const long of [lineOf('\u2026'), lineOf('\u00BD'), '\uFDFA '.repeat(3000)]) assert.equal(redactShown(long, 'mask').text === long, true)
+})
+
+test('a pass ends after 100,000 secrets, and the rest is replaced', () => {
+  const secrets = (count, sign = '') => `${sign}${'token=abcdefgh1 '.repeat(count)}`
+  for (const sign of ['', '\u00E9']) {
+    const all = redactShown(secrets(99_999, sign), 'mask', { timeBudgetMs: Infinity })
+    assert.deepEqual([all.counts.get('assignment'), all.counts.has('time-budget')], [99_999, false])
+    const cut = redactShown(secrets(100_001, sign), 'mask', { timeBudgetMs: Infinity })
+    assert.deepEqual([...cut.counts], [['assignment', 100_000], ['time-budget', 1]])
+    assert.ok(cut.text.endsWith(`token=[redacted:assignment]${CUT}`) && !cut.text.includes('abcdefgh'))
+  }
+})
+
+test('what stands before a cut holds no secret, also none that is split', () => {
+  // Each look at the clock comes 150 ms after the one before it, so the second of a pass is too late.
+  let time = 0
+  const text = `\u00E9 ${`${API_KEY} ${SPLIT_KEY} pass${ZERO_WIDTH}word=hunter2hunter2 `.repeat(3000)}`
+  const { text: shown, counts } = redactShown(text, 'mask', { now: () => (time += 150) })
+  assert.equal(counts.get('time-budget'), 1)
+  assert.ok(shown.startsWith('\u00E9 [redacted:api-key] [redacted:api-key] password=[redacted:assignment] ') && shown.endsWith(CUT))
+  assert.ok(!shown.includes(API_KEY.slice(1)) && !shown.includes('hunter2'))
+})
+
+test('ordinary long text never meets a limit, however slow the machine is', () => {
+  const lines = {
+    code: '  const total = sizes.reduce((sum, size) => sum + size, 0) // constru\u00E7\u00E3o\n', log: '2026-01-02T10:11:12Z INFO token: refreshed https://a.example/b?c=d :: caf\u00E9\n',
+    Chinese: '\u8BF7\u68C0\u67E5 token\uFF1A\u5982\u679C\u8FC7\u671F\u5C31\u5237\u65B0\u4EE4\u724C\uFF0C\u7136\u540E\u518D\u6B21\u53D1\u9001\u3002\n', Vietnamese: 'Ti\u00EA\u0301ng Vi\u00EA\u0323t r\u00E2\u0301t \u0111e\u0323p. ',
+  }
+  for (const [name, line] of Object.entries(lines)) {
+    let time = 0
+    const text = lineOf(line, `${API_KEY} `)
+    const { text: shown, counts } = redactShown(text, 'mask', { now: () => (time += 150) })
+    assert.deepEqual([[...counts], shown === text.replace(API_KEY, '[redacted:api-key]')], [[['api-key', 1]], true], name)
+  }
+})
+
+test('a long text counts as many steps, so the event loop goes on between the texts of one line', async () => {
+  const long = 'x'.repeat(64 * 4096)
+  assert.deepEqual([...convertResultSteps([{ type: 'text', text: long }, null, { type: 'text', text: 'x' }])], [65, 1, 1])
+  let turns = 0
+  const count = () => { turns++; timer = setImmediate(count) }
+  let timer = setImmediate(count)
+  const done = await finishWithBreaks((function* () {
+    for (let i = 0; i < 4; i++) yield partsOf(long)
+    return 'done'
+  })())
+  clearImmediate(timer)
+  assert.deepEqual([done, turns >= 3], ['done', true])
+})
+
+test('a token is found behind a start of another one', () => {
+  const body = 'A1b2'.repeat(9)
+  for (const [text, masked] of [
+    [`gh${'gh'}o_${body}`, 'gh[redacted:github-token]'], [`gh${'gh'}x_${body}`, `gh${'gh'}x_${body}`], [`xo${'xox'}b-${body}`, 'xo[redacted:slack-token]'],
+    [`xoxb-${'xox'}p-${body}`, '[redacted:slack-token]'], [`${'gh'}p_${'gh'}u_${body}`, `${'gh'}p_[redacted:github-token]`],
+  ]) assert.equal(redact(text, 'mask').text, masked)
 })

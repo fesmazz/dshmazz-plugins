@@ -590,6 +590,25 @@ test('a change after the question about one linked session asks for another rest
   }
 })
 
+test('a change while the question about one linked session is open asks for another restore too', async (t) => {
+  const changes = {
+    'the linked transcript grew': ({ files }) => grow(files[2]),
+    'a title appeared': ({ files }) => writeTitle(files[2], 'other'),
+    'another model': ({ root }) => { root.options = { provider: 'provider-z', model: 'model-z' } },
+  }
+  for (const [what, act] of Object.entries(changes)) {
+    const setup = await makeRestore(t, { children: [1] })
+    setup.ctx.approval.enqueue(() => { act(setup); return 'allowed-once' })
+    const refused = await setup.restore({ linkedIds: [localOf(2)] })
+    assert.equal(refused.code, 'stale-preview', what)
+    assert.match(refused.message, /after you were asked.*Restore it again/)
+    assert.doesNotMatch(refused.message, /Preview again|options you want/)
+    assert.deepEqual(setup.subagents.activations, [], what)
+    setup.ctx.approval.enqueue('allowed-once')
+    assert.equal((await setup.restore({ linkedIds: [localOf(2)] })).children[0].status, 'restored', `${what}: the advice is true`)
+  }
+})
+
 test('a folder that is another one only while an unlisted session is read stops its restore', async (t) => {
   let folder
   const swap = (from, to) => { renameSync(folder, `${folder}-${from}`); renameSync(`${folder}-${to}`, folder) }
