@@ -207,6 +207,25 @@ test('a subagent of a child is blocked when the stored child cannot be read', as
   assert.deepEqual(await codesOf(setup, grandchild, ['read'], ctx.agents.get(root.session.id)), ['restrict'], 'readable, but without a limit since the restart')
 })
 
+test('an ordinary subagent below too many levels is refused with a text that is true of it', async (t) => {
+  const setup = await makeRestore(t, { children: [1], subagents: { maxDepth: 12, maxActive: 20 } })
+  setup.subagents.registerProvider(plainProvider)
+  const answers = []
+  const deeper = async (parent, level) => {
+    const own = setup.ctx.subagents.turn
+    setup.ctx.subagents.turn = async (agent) => {
+      answers.push(await setup.run(agent, 'read'))
+      if (level < 10) await deeper(agent, level + 1)
+    }
+    await (await setup.ctx.subagents.startActivation({ provider: 'spawn', name: `n${level}`, label: 'l', prompt: [{ type: 'text', text: 'go' }], parent, delivery: 'caller', signal: new AbortController().signal })).result
+    setup.ctx.subagents.turn = own
+  }
+  await deeper(setup.root, 1)
+  assert.deepEqual([answers[0].ran, answers.at(-1).code], [true, 'restrict'])
+  assert.match(answers.at(-1).text, /^Subagent \S+ is blocked: .*too many levels.*could belong to a linked session/)
+  assert.ok(answers.every(({ text }) => !String(text).startsWith('Linked session')))
+})
+
 test('a direct subagent of the root stays free also when only the subagent service knows the root', async (t) => {
   const setup = await makeGrandchild(t)
   const { ctx, root, grandchild } = setup

@@ -552,7 +552,13 @@ export function createService(ctx, config, { isSupported = true, unload, gates =
     if (isErr(counted)) return counted
 
     const entry = linked[linkedId]
-    const found = await gate.run({ signal }, async (admission) => {
+    let isAdmitted = false
+    const found = await gate.run({ signal }, async (gated) => {
+      const admission = { ...gated, reserve(bytes) {
+        const charge = gated.reserve(bytes)
+        isAdmitted ||= !isErr(charge)
+        return charge
+      } }
       if (query !== undefined) {
         const entries = linkedId === undefined ? Object.entries(linked) : [[linkedId, entry]]
         return searchLinked(services, { entries, query, deadline: services.deadline(config['links.searchTimeMs']) }, admission)
@@ -560,6 +566,8 @@ export function createService(ctx, config, { isSupported = true, unload, gates =
       const locked = admission.lock(entry.uuid)
       return isErr(locked) ? locked : readPage(services, { entry, before, limit: Math.min(limit ?? Infinity, config['links.readLines']) }, admission)
     })
+    // One that found the gate busy has read nothing.
+    if (isErr(found) && found.code === 'busy' && !isAdmitted) counted.value()
     if (isErr(found)) return found
     const taken = budget.take(rootIdOf(agent), quotedBytes(found.value.hits ?? found.value.messages))
     return isErr(taken) ? taken : ok({ ...(query === undefined ? { linkedId, name: entry.name } : { query }), ...found.value, warnings: [] })

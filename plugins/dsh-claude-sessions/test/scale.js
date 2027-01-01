@@ -10,7 +10,13 @@
  * scan runs in a process of its own with a heap of 512 MiB, so that no figure holds
  * the memory of another one.
  *
- * Run: `node test/scale.js`. The files are written to a temporary directory and
+ * Then whole previews are measured, from the scan to the model, the linked sessions
+ * and the seed, of sessions with 5,000 and 20,000 small calls: in one turn and with a
+ * prompt before each call, over and under `context.budgetBytes`. The longest block is
+ * the time in which the Host could do nothing else. Four times the calls should take
+ * about four times the processor time.
+ *
+ * Run: `node test/scale.js`, or `node test/scale.js previews` for the second part only. The files are written to a temporary directory and
  * removed afterwards. No real transcript is read.
  */
 
@@ -23,6 +29,7 @@ import { normalizeConfig } from '../src/config.js'
 import { createSeam } from '../src/store-fs.js'
 import { createStore } from '../src/store.js'
 import { REAL_LINE_BYTES, generateScale } from './fixtures/make-transcript.js'
+import { makeService, plain } from './helpers/service.js'
 
 const MiB = 1024 * 1024
 const BYTES = 450 * MiB
@@ -57,7 +64,52 @@ async function measure({ outDir, ref, limits }) {
   }
 }
 
+/** The shapes of a long session. A call of the small one is far below the budget. */
+const SHAPES = {
+  'one turn over the budget': { isTurn: false, command: 400 },
+  'many turns over the budget': { isTurn: true, command: 400 },
+  'one turn of tiny calls': { isTurn: false, command: 2 },
+  'many turns of tiny calls': { isTurn: true, command: 2 },
+}
+
+/** Preview one session of small calls in this process and give its figures. */
+async function measurePreview({ shape, calls }) {
+  const { isTurn, command } = SHAPES[shape]
+  const cleanups = []
+  try {
+    const { preview } = makeService({ after: (work) => cleanups.push(work) }, { transcripts: ({ project }) => {
+      const made = plain(project)
+      for (let i = 0; i < calls; i++) {
+        if (isTurn) made.prompt(`go ${i}`)
+        made.call('Bash', { command: 'x'.repeat(command) }, 'y'.repeat(command / 2))
+      }
+      return [made]
+    } })
+    let longestBlockMs = 0
+    let last = performance.now()
+    const beat = () => {
+      const now = performance.now()
+      longestBlockMs = Math.max(longestBlockMs, now - last)
+      last = now
+    }
+    const timer = setInterval(beat, 1)
+    const cpu = process.cpuUsage()
+    const shown = await preview()
+    const { user, system } = process.cpuUsage(cpu)
+    beat()
+    clearInterval(timer)
+    return {
+      shape, calls, code: shown.ok ? 'ok' : shown.code, entries: shown.counts?.entries, dropped: shown.counts?.dropped,
+      cpuMs: Math.round((user + system) / 1000), longestBlockMs: Math.round(longestBlockMs), peakRssMiB: Math.round(process.resourceUsage().maxRSS / 1024),
+    }
+  } finally {
+    for (const work of cleanups.reverse()) await work()
+  }
+}
+
 const measureApart = (options) => JSON.parse(execFileSync(process.execPath, [`--max-old-space-size=${HEAP_MIB}`, '--expose-gc', fileURLToPath(import.meta.url), JSON.stringify(options)], { encoding: 'utf8' }))
+
+const previewFigures = () => Object.keys(SHAPES).flatMap((shape) => [5000, 20_000].map((calls) => measureApart({ shape, calls })))
 
 async function main() {
   const { config } = normalizeConfig({})
@@ -77,11 +129,17 @@ async function main() {
       rmSync(outDir, { recursive: true, force: true })
     }
   }
+  report.previews = previewFigures()
   console.log(JSON.stringify(report, null, 2))
 }
 
 // `node --test` loads every file under `test/`, and this one must then do nothing.
 if (process.env.NODE_TEST_CONTEXT === undefined) {
-  if (process.argv[2] === undefined) await main()
-  else console.log(JSON.stringify(await measure(JSON.parse(process.argv[2]))))
+  const [, , request] = process.argv
+  if (request === undefined) await main()
+  else if (request === 'previews') console.log(JSON.stringify({ node: process.version, previews: previewFigures() }, null, 2))
+  else {
+    const options = JSON.parse(request)
+    console.log(JSON.stringify(await (options.shape === undefined ? measure(options) : measurePreview(options))))
+  }
 }

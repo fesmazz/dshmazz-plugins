@@ -144,7 +144,7 @@ const CODES = {
   'stale-preview': ['Something changed since the preview.', PREVIEW_AGAIN],
   'unsupported-dsh': ['This DSH version lacks a service or uses another Session format.', 'Update the plugin.'],
   'persist-failed': ['DSH could not store the Session.', 'Delete the Session that is named, when there is one, and try again.'],
-  'attach-failed': ['The Session was written but is in no Workspace.', 'Repeat the import, which then only adds it to the Workspace.'],
+  'attach-failed': ['The Session was written but is in no Workspace.', 'Preview again with `reimport` and import it to make a second Session, because another import does not add this one.'],
   'projection-warm-failed': ['DSH could not prepare the view of the new Session.', 'Open the Session, and DSH builds the view then.'],
   'unstable-source': ['The transcript was still changing when it was read.', 'Close the session in Claude Code and import it again when the end is missing.'],
   'interrupted-tail': ['The last turn was not finished.', 'Check what its last calls did before you repeat them.'],

@@ -1,6 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { buildModelForScenario, runLines } from './fixtures/golden-harness.js'
+import { makeService, plain } from './helpers/service.js'
+import { startWork } from './helpers/work-time.js'
 import './helpers/umask.js'
 
 // AC-14 (context-reconstruction.md section 5): the size budget. Per-block caps
@@ -166,4 +168,38 @@ test('scenario G18: 2000 turns under a small budget keep the newest whole turns'
   assert.deepEqual([kept[0].kind, kept.at(-1).kind], ['user', 'assistant'])
   const bytes = kept.flatMap(({ blocks }) => blocks).reduce((sum, { text }) => sum + text.length, 0)
   assert.ok(bytes <= budgetBytes && bytes > budgetBytes / 2, `${bytes} bytes`)
+})
+
+// T-15: each step over the list must be linear. The work of one of these files took 18 s
+// of processor time and more while the total was counted again after each cut.
+test('the preview of a long session over the budget costs linear time', async (t) => {
+  const result = 'y'.repeat(100)
+  const shapes = {
+    'one turn of many calls': (made, i) => made.call('Bash', { command: 'x'.repeat(400) }, result),
+    'many turns': (made, i) => made.prompt(`go ${i}`).call('Bash', { command: 'x'.repeat(400) }, result),
+    'many calls under the budget': (made, i) => made.call('Bash', { command: 'ls' }, 'y'),
+    'many tools without a safe name': (made, i) => made.call(`t\u00F6ol ${i}`, { command: 'x'.repeat(400) }, result),
+  }
+  for (const [name, add] of Object.entries(shapes)) {
+    const setup = makeService(t, { transcripts: ({ project }) => {
+      const made = plain(project)
+      for (let i = 0; i < 2500; i++) add(made, i)
+      return [made]
+    } })
+    const done = startWork()
+    const shown = await setup.preview()
+    done(name)
+    assert.equal(shown.ok, true, shown.message)
+  }
+})
+
+test('a turn that fits exactly is kept, and one byte less drops it', async () => {
+  const lines = transcript(3, 10)
+  const whole = await runLines(lines)
+  const bytesOf = ({ blocks }) => blocks.reduce((sum, { text }) => sum + Buffer.byteLength(text), 0)
+  const total = whole.value.entries.reduce((sum, entry) => sum + bytesOf(entry), 0)
+  for (const [budgetBytes, entriesDropped] of [[total, 0], [total - 1, 2], [total / 3, 4], [1, 4]]) {
+    const { value } = await runLines(lines, { opts: { budgetBytes } })
+    assert.equal(value.context.truncation.entriesDropped, entriesDropped, String(budgetBytes))
+  }
 })

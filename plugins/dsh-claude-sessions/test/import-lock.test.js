@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { scanCharge } from '../src/gate.js'
+import { createGate, scanCharge } from '../src/gate.js'
 import { uuidOf } from './fixtures/make-links.js'
 import { makeService, plain } from './helpers/service.js'
 
@@ -127,6 +127,46 @@ test('unload stops an import before the Session is created, and not after', asyn
   const done = await late.import()
   assert.equal(done.ok, true, done.message)
   assert.equal([...late.stored.values()][0].events.length, done.counts.events)
+})
+
+test('a call that is cancelled during its scan gives everything back', async (t) => {
+  for (const how of ['the caller', 'the plugin']) {
+    let stop = () => {}
+    const setup = makeService(t, {
+      config: { ...SMALL, 'import.budgetBytes': 1.5 * 1024 * 1024 },
+      watchStore: (store) => ({ ...store, scan: async (ref, options) => {
+        const found = await store.scan(ref, options)
+        stop()
+        return options.signal.aborted ? { ok: false, code: 'aborted', message: 'x' } : found
+      } }),
+    })
+    const own = new AbortController()
+    stop = () => (how === 'the caller' ? own : setup.unload).abort()
+    const { reference } = (await setup.call('list')).candidates[0]
+    assert.equal((await setup.call('preview', { session: reference }, { signal: own.signal })).code, 'aborted', how)
+    stop = () => {}
+    // After the end of the plugin nothing runs any more, so only the other one can show it here.
+    const after = await setup.call('preview', { session: reference })
+    assert.equal(after.code, how === 'the caller' ? undefined : 'aborted', after.message)
+  }
+})
+
+test('the gate holds nothing after an abort, whatever the work was doing', async () => {
+  for (const abort of ['caller', 'unload']) {
+    const signals = { caller: new AbortController(), unload: new AbortController() }
+    const gate = createGate({ budgetBytes: 100, unload: signals.unload.signal })
+    for (const end of [async () => ({ ok: false, code: 'aborted' }), async () => { throw new Error('x') }]) {
+      const work = async (admission) => {
+        assert.ok(admission.lock('a').ok && admission.reserve(100).ok)
+        signals[abort].abort()
+        assert.equal(admission.signal.aborted, true)
+        return end()
+      }
+      await gate.run({ signal: signals.caller.signal }, work).catch(() => {})
+      assert.deepEqual(gate.usage(), { locks: 0, bytes: 0 }, abort)
+      signals.caller = new AbortController()
+    }
+  }
 })
 
 test('a cancelled call writes nothing', async (t) => {

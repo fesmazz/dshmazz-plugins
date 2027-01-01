@@ -213,10 +213,11 @@ function siblingResultsOf(node, chainChild, tree, childrenIndex, chainUuids, war
  */
 function assembleChain(chainNodes, tree, childrenIndex, warnings, conversationalOnly) {
   const chainUuids = new Set(chainNodes.map((node) => node.uuid))
-  const result = [...chainNodes]
-  for (let p = chainNodes.length - 2; p >= 0; p--) {
-    const siblings = siblingResultsOf(chainNodes[p], chainNodes[p + 1], tree, childrenIndex, chainUuids, warnings)
-    if (siblings.length > 0) result.splice(p + 2, 0, ...siblings)
+  // Built from the front: an insert in the middle moves the rest of a long chain each time.
+  const result = chainNodes.slice(0, 1)
+  for (let p = 1; p < chainNodes.length; p++) {
+    result.push(chainNodes[p])
+    for (const sibling of siblingResultsOf(chainNodes[p - 1], chainNodes[p], tree, childrenIndex, chainUuids, warnings)) result.push(sibling)
   }
   if (!conversationalOnly) return result
   return result.filter(

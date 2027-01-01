@@ -30,6 +30,8 @@ const RUN_CODE = 'run_code'
 
 const TEXTS = Object.freeze({
   blocked: (name) => `Linked session ${name} is blocked: its tool restriction could not be applied.`,
+  // Said of a subagent of any depth, which is most often no linked session at all.
+  uncertain: (name) => `Subagent ${name} is blocked: the Sessions that it comes from are not all known, because one cannot be read or there are too many levels between it and the main Session. It could belong to a linked session, whose tools are limited.`,
   outside: (name) => `Linked session ${name} may only use the tools that the session which restored it had.`,
 })
 
@@ -80,19 +82,23 @@ export function createChildLimits({ tools, ancestryOf, namesOf }) {
    * child it comes from. A subagent that was forked from a child has a copy of its
    * marker, so its own Session has no list and the search goes on to the original.
    * Without a list an ancestor that is missing or unreadable counts as such a child.
-   * @returns {Set<string>|'blocked'|undefined} undefined for every other agent.
+   * @returns {Set<string>|'blocked'|'uncertain'|undefined} undefined for every other agent;
+   *   `uncertain` blocks too, when no such child was seen.
    */
   function limitOf(agent) {
-    let mayBeChild = false
+    let isChild = false
+    let isUncertain = false
     for (const step of ancestryOf(agent)) {
       const allowed = limits.get(step.session.id)?.allowed
       if (allowed !== undefined) {
         const isOwn = step.session.id === agent.session.id
         return allowed.size === 0 || (isOwn && !restricted.has(agent)) ? 'blocked' : allowed
       }
-      mayBeChild ||= step.isUncertain === true || isRestoredChild(step)
+      isChild ||= isRestoredChild(step)
+      isUncertain ||= step.isUncertain === true
     }
-    return mayBeChild ? 'blocked' : undefined
+    if (isChild) return 'blocked'
+    return isUncertain ? 'uncertain' : undefined
   }
 
   /** The name DSH gives the agent, or its Session id. */
@@ -133,7 +139,7 @@ export function createChildLimits({ tools, ancestryOf, namesOf }) {
         limit = 'blocked'
       }
       if (limit === undefined) return undefined
-      if (limit === 'blocked') return denial('restrict', TEXTS.blocked(nameOf(agent)))
+      if (typeof limit === 'string') return denial('restrict', TEXTS[limit](nameOf(agent)))
       return name === RUN_CODE || limit.has(name) ? undefined : denial('child-tool-limit', TEXTS.outside(nameOf(agent)))
     },
   })

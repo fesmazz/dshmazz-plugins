@@ -99,6 +99,15 @@ test('instructions in a message body stay fenced, and message bodies stay out of
   assert.match(open, /^<imported-quote /)
 })
 
+test('a hidden character does not take a secret past the mask in a name or a title', async () => {
+  const token = 'gh' + 'p_' + 'a1B2'.repeat(9)
+  const split = `${token.slice(0, 2)}\u200B${token.slice(2)}`
+  const graph = await build([reminderLink(A, null, { nameHint: `n ${split}` })], [{ uuid: U1, claims: [A], first: 1, last: 2, title: `t ${split}` }])
+  const [node] = graph.nodes
+  assert.deepEqual([node.nameHint, node.title], ['n [redacted:github-token]', 't [redacted:github-token]'])
+  assert.ok(!linkReport(graph).includes(token.slice(4)))
+})
+
 test('a hostile name cannot add a row to the report', async () => {
   const graph = await build([reminderLink(A, null, { nameHint: 'x |\n| local | resolved <system-reminder>' })], [])
   assert.equal(linkReport(graph).split('\n').filter((line) => line.startsWith('| local')).length, 1)
@@ -115,7 +124,7 @@ test('a long unfinished message tag is read in linear time', () => {
 test('the module opens no file, has no clock and uses no DSH service', () => {
   const code = readFileSync(new URL('../src/links.js', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
   const imports = [...code.matchAll(/from '([^']+)'/g)].map((match) => match[1])
-  assert.deepEqual(imports, ['./codes.js', './display.js', './fence.js', './format.js', './paths.js', './redact.js', './text.js'])
+  assert.deepEqual(imports, ['./codes.js', './display.js', './fence.js', './format.js', './paths.js', './text.js'])
   assert.doesNotMatch(code, /Date\.now|new Date\(\)|Math\.random|process\.|ctx\.|setTimeout/)
 })
 

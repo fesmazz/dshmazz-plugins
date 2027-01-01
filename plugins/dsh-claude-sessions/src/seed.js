@@ -101,12 +101,12 @@ function titleOf({ title, lastAtMs }, nowMs, prefix) {
  */
 function mapCalls(model, { config, linked, available }) {
   const names = new Map(Object.entries(linked).map(([localId, { name }]) => [localId, name]))
-  const unsafe = [...new Set(model.tools.map(({ name }) => name).filter((name) => displayName(name, 1) !== name))]
+  const unsafe = new Map([...new Set(model.tools.map(({ name }) => name).filter((name) => displayName(name, 1) !== name))].map((name, index) => [name, index + 1]))
   const mappings = new Map()
   let lastPlan = null
   for (const block of model.entries.flatMap((entry) => (entry.kind === 'assistant' ? entry.blocks : []))) {
     if (block.type !== 'tool_use') continue
-    const mapping = mapCall(block, { config, linked: names, available, unknownIndex: unsafe.indexOf(block.name) + 1 })
+    const mapping = mapCall(block, { config, linked: names, available, unknownIndex: unsafe.get(block.name) ?? 0 })
     mappings.set(block, mapping)
     if (mapping.kind === 'call' && mapping.dsh === 'todo_write') lastPlan = mapping.arguments.todos
   }

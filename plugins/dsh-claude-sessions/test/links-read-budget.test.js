@@ -28,6 +28,69 @@ test('a turn has links.readsPerTurn reads, whatever they give', async (t) => {
   assert.equal((await read(setup)).ok, true)
 })
 
+test('a call that finds the gate busy uses up no read, and calls at the same time never pass the limit', async (t) => {
+  let release
+  const waiting = new Promise((resolve) => { release = resolve })
+  let scans = 0
+  let isHeld = false
+  const setup = await makeRestore(t, { config: { 'links.readsPerTurn': 3 }, watchStore: (store) => ({ ...store, scan: async (...args) => {
+    if (isHeld) { scans++; await waiting }
+    return store.scan(...args)
+  } }) })
+  isHeld = true
+  const calls = Array.from({ length: 8 }, (_, n) => read(setup, [ID, { linkedId: localOf(2) }, { query: 'start' }][n % 3]))
+  setTimeout(release, 20)
+  const done = await Promise.all(calls)
+  assert.deepEqual([done.filter(({ ok }) => ok).length, scans], [1, 1])
+  assert.ok(done.filter(({ ok }) => !ok).every(({ code }) => code === 'busy'))
+  isHeld = false
+  assert.deepEqual([(await read(setup)).ok, (await read(setup)).ok, (await read(setup)).code], [true, true, 'busy'])
+})
+
+test('a call is taken back only in its own turn', () => {
+  const budget = createReadBudget({ 'links.readsPerTurn': 1 })
+  const first = budget.countCall('a', 1)
+  first.value()
+  const second = budget.countCall('a', 1)
+  assert.deepEqual([second.ok, budget.countCall('a', 1).code], [true, 'busy'])
+  assert.equal(budget.countCall('a', 2).ok, true)
+  second.value()
+  first.value()
+  assert.equal(budget.countCall('a', 2).code, 'busy')
+})
+
+test('a page that is too large for the memory budget says what helps', async (t) => {
+  const transcripts = (at) => {
+    const made = family(at.project, 1)
+    for (let i = 0; i < 4; i++) made.children[0].add('user', { message: { role: 'user', content: [{ type: 'text', text: `picture ${i}` }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'A'.repeat(200_000) } }] } })
+    return made.all
+  }
+  const setup = await makeRestore(t, { children: [1], transcripts, config: { 'limits.maxNodes': 1000 } })
+  const agent = await setup.restart({ 'import.budgetBytes': 2.5 * 1024 * 1024 })
+  const page = await read(setup, ID, { agent })
+  assert.equal(page.code, 'too-large')
+  assert.match(page.message, /smaller `limit`/)
+  assert.doesNotMatch(page.message, /linked sessions|window/)
+  assert.equal((await read(setup, { ...ID, limit: 1 }, { agent })).ok, true, 'the advice works')
+  const small = await setup.restart({ 'import.budgetBytes': 1.5 * 1024 * 1024 })
+  assert.match((await read(setup, { ...ID, limit: 1 }, { agent: small })).message, /^This message.*Raise import\.budgetBytes/)
+})
+
+test('a busy gate says that one session is read at a time and that a page can hold it', async (t) => {
+  let release
+  const waiting = new Promise((resolve) => { release = resolve })
+  let isHeld = false
+  const setup = await makeRestore(t, { watchStore: (store) => ({ ...store, scan: async (...args) => { if (isHeld) await waiting; return store.scan(...args) } }) })
+  isHeld = true
+  const first = read(setup)
+  await new Promise((resolve) => { setTimeout(resolve, 20) })
+  const { code, message } = await read(setup, { linkedId: localOf(2) })
+  assert.equal(code, 'busy')
+  assert.match(message, /only one is read at a time.*a page or search of a linked session/)
+  release()
+  assert.equal((await first).ok, true)
+})
+
 test('without a turn from DSH one count holds for the whole Session', async (t) => {
   const setup = await makeRestore(t, { config: { 'links.readsPerTurn': 2 } })
   setup.ctx.agents.turnBoundaryOf = () => { throw new Error('x') }
