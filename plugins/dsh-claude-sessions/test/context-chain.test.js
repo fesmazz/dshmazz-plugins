@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { selectChain, FLAGS, hasFlag, isConversational } from '../src/context.js'
 import { parseCompactMetadata } from '../src/format.js'
 import { hasCode } from '../src/codes.js'
+import { startWork } from './helpers/work-time.js'
 
 const F = FLAGS
 
@@ -308,4 +309,21 @@ test('a chain over the 1,000,000-step guard stops with chain-break in bounded ti
   assert.equal(r.value.plan.mode, 'whole')
   assert.deepEqual(r.value.warnings, [{ code: 'chain-break', count: 1 }])
   assert.equal(r.value.picks.length, N - 1)
+})
+
+test('a long chain in which every call has a result beside it costs linear time', () => {
+  // prompt, then call i with its result and the next call: the result is a sibling each time.
+  const calls = 300_000
+  const nodes = [node(0, 'user', 'p')]
+  for (let i = 0; i < calls; i++) {
+    nodes.push(node(nodes.length, 'assistant', `c${i}`, i === 0 ? 'p' : `c${i - 1}`))
+    nodes.push(node(nodes.length, 'user', `r${i}`, `c${i}`, F.HAS_TOOL_RESULT))
+  }
+  nodes.push(node(nodes.length, 'assistant', 'end', `c${calls - 1}`))
+  const index = tree(nodes)
+  const done = startWork()
+  const { value: { picks } } = selectChain(index)
+  done()
+  assert.equal(picks.length, nodes.length)
+  assert.deepEqual(uuids(picks.slice(0, 5)), ['p', 'c0', 'c1', 'r0', 'c2'])
 })

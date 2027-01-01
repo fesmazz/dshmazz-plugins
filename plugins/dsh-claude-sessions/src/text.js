@@ -36,8 +36,9 @@ const TITLE_MAX_BYTES = 80
  */
 const MARK_RUN = /[\p{M}\uFF9E\uFF9F]{32}(?=[\p{M}\uFF9E\uFF9F])/gu
 
-/** The same from the start of a run only, so that a search never reads a run twice. */
-const LONG_RUN = /(?<![\p{M}\uFF9E\uFF9F])[\p{M}\uFF9E\uFF9F]{33}/u
+/** The same from the start of a run only, so that a search never reads a run twice. The
+ * first check is cheap and passes over the other characters, which are nearly all. */
+const LONG_RUN = /(?=[\p{M}\uFF9E\uFF9F])(?<![\p{M}\uFF9E\uFF9F])[\p{M}\uFF9E\uFF9F]{33}/u
 
 /** True when a text holds a longer run of combining marks than any language writes. */
 export function hasLongMarkRun(text) {
@@ -63,9 +64,9 @@ export function normalizeUnicode(text, form) {
   return output + text.slice(from).normalize(form)
 }
 
-/** Byte length of a string in UTF-8. */
+/** Byte length of a string in UTF-8, without a copy of it. */
 export function utf8ByteLength(text) {
-  return encoder.encode(text).length
+  return Buffer.byteLength(text, 'utf8')
 }
 
 /**
@@ -73,17 +74,30 @@ export function utf8ByteLength(text) {
  * code-point boundary (never splitting a multi-byte character).
  */
 export function truncateUtf8(text, maxBytes) {
-  if (typeof text !== 'string' || maxBytes <= 0) return ''
-  if (utf8ByteLength(text) <= maxBytes) return text
-  let used = 0
-  let output = ''
-  for (const character of text) {
-    const bytes = encoder.encode(character).length
-    if (used + bytes > maxBytes) break
-    output += character
-    used += bytes
+  if (typeof text !== 'string' || !(maxBytes > 0)) return ''
+  // No UTF-16 unit takes more than three bytes. One call for the whole text: to encode
+  // each character alone costs about a hundred times as much.
+  const { read } = encoder.encodeInto(text, new Uint8Array(Math.min(Math.floor(maxBytes), 3 * text.length)))
+  return read === text.length ? text : text.slice(0, read)
+}
+
+const isHighHalf = (unit) => unit >= 0xD800 && unit <= 0xDBFF
+const isLowHalf = (unit) => unit >= 0xDC00 && unit <= 0xDFFF
+
+/** The same for the end of `text`: its last `maxBytes` UTF-8 bytes at most. */
+export function tailUtf8(text, maxBytes) {
+  if (typeof text !== 'string') return ''
+  let from = text.length
+  let room = maxBytes
+  while (from > 0) {
+    const unit = text.charCodeAt(from - 1)
+    const isPair = isLowHalf(unit) && from > 1 && isHighHalf(text.charCodeAt(from - 2))
+    // Half a character alone is written as U+FFFD, which takes three bytes too.
+    room -= isPair ? 4 : unit < 0x80 ? 1 : unit < 0x800 ? 2 : 3
+    if (!(room >= 0)) break
+    from -= isPair ? 2 : 1
   }
-  return output
+  return text.slice(from)
 }
 
 /** Remove controls and produce one trimmed, whitespace-normalized line (D-S 6). */

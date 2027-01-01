@@ -27,7 +27,8 @@ import { loadPack as loadProjectPack, mapCwd } from './instructions.js'
 import { ledgerEntryOf } from './ledger.js'
 import { validateModel } from './model.js'
 import { err, isErr, ok } from './result.js'
-import { SESSION_FORMAT_VERSION, keptImages, toSeed, validateSeed } from './seed.js'
+import { SESSION_FORMAT_VERSION, keptImages, toSeedWithBreaks, validateSeed } from './seed.js'
+import { giveWay } from './steps.js'
 import { utf8ByteLength } from './text.js'
 
 // `aborted` belongs to the reader and `ledger-write-failed` to the ledger.
@@ -265,14 +266,17 @@ export async function buildSeed(services, request, sessionId, { signal, confirme
   if (signal?.aborted) return aborted()
 
   const linked = confirmed.linked ?? {}
-  const seed = toSeed(model, {
+  const seed = await toSeedWithBreaks(model, {
     sessionId, cwdLocal: cwd.value, pack: pack.value, toolInfo, images, nowMs: now(), config,
     rules: request.rules, gates, linked, skills: confirmed.skills, role: request.role, root: request.root,
   })
   for (const check of [() => checkSize(seed, config), () => checkSeed(seed, linked), () => checkWithDsh(services, seed)]) {
+    await giveWay()
     const checked = check()
     if (isErr(checked)) return checked
   }
+  // The call can have been cancelled in one of the breaks.
+  if (signal?.aborted) return aborted()
   return ok({ seed, lastAtMs: model.identity.lastAtMs, warnings: warningsOf(model, pack.value, seed.stats) })
 }
 

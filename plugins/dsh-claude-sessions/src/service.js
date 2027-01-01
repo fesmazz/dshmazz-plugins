@@ -27,7 +27,7 @@ import { err, isErr, ok } from './result.js'
 import { createSeam } from './store-fs.js'
 import { createStore } from './store.js'
 import { classify, displayName } from './toolmap.js'
-import { areUnchanged, linkGraph, optionsOf, previewTree, readTranscript, recheckTree, scanTranscript } from './tree.js'
+import { areUnchanged, linkGraph, optionsOf, previewTree, readTranscript, recheckTree, scanTranscript, wereSidecarsAsApproved } from './tree.js'
 
 registerCodes('ui', {
   'caller-not-allowed': 'error',
@@ -301,7 +301,9 @@ export function createService(ctx, config, { isSupported = true, unload, gates =
     toolInfo: { available: availableTools(ctx, agent) },
     recordContinuation: ledger.recordContinuation,
     async readModel(ref, { signal }) {
-      const read = await readTranscript(services, scanned, { window: options.window ?? undefined, signal })
+      const seen = new Map()
+      const read = await readTranscript(services, scanned, { window: options.window ?? undefined, signal, sidecars: seen })
+      if (!isErr(read) && !wereSidecarsAsApproved(seen, files[0].sidecars)) return stalePreview()
       // A line that cannot be read any more is most often a changed file.
       return isErr(read) && !signal.aborted && !await areUnchanged(services, files) ? stalePreview() : read
     },
@@ -476,7 +478,10 @@ export function createService(ctx, config, { isSupported = true, unload, gates =
         const now = await recheckTree(services, { ref, options, sidecars, children }, admission)
         if (isErr(now)) return now
         if (now.value.token !== token || !sameOptions(route, routeOfAgent(agent))) return stalePreview()
-        return restoreEntries({ agent, marker, entries: [[localId, entry]], isUnchanged: () => areUnchanged(services, now.value.files) }, admission)
+        // The root and this linked session, in this order.
+        const { files } = now.value
+        const approval = { isUnchanged: () => areUnchanged(services, files), sidecars: files[1].sidecars }
+        return restoreEntries({ agent, marker, entries: [[localId, entry]], approval }, admission)
       })
     } finally {
       asked.delete(entry.uuid)
@@ -487,8 +492,8 @@ export function createService(ctx, config, { isSupported = true, unload, gates =
   const confirmedList = (session) => readLinked(noticeTextOf(session.snapshotEvents(0, NOTICE_WINDOW)), { maxChildren: config['links.maxChildren'] })
 
   /** Restore entries of a list and keep the outcome for the provider text. */
-  async function restoreEntries({ agent, marker, entries, isUnchanged }, admission) {
-    const restored = await restoreLinked({ ...writingServices(), teammates, isUnchanged }, { agent, marker, entries }, admission)
+  async function restoreEntries({ agent, marker, entries, approval }, admission) {
+    const restored = await restoreLinked({ ...writingServices(), teammates }, { agent, marker, entries, approval }, admission)
     if (!isErr(restored)) board?.setRows(agent.session.id, restored.value.children)
     return restored
   }
@@ -553,21 +558,25 @@ export function createService(ctx, config, { isSupported = true, unload, gates =
 
     const entry = linked[linkedId]
     let isAdmitted = false
-    const found = await gate.run({ signal }, async (gated) => {
-      const admission = { ...gated, reserve(bytes) {
-        const charge = gated.reserve(bytes)
-        isAdmitted ||= !isErr(charge)
-        return charge
-      } }
-      if (query !== undefined) {
-        const entries = linkedId === undefined ? Object.entries(linked) : [[linkedId, entry]]
-        return searchLinked(services, { entries, query, deadline: services.deadline(config['links.searchTimeMs']) }, admission)
-      }
-      const locked = admission.lock(entry.uuid)
-      return isErr(locked) ? locked : readPage(services, { entry, before, limit: Math.min(limit ?? Infinity, config['links.readLines']) }, admission)
-    })
-    // One that found the gate busy has read nothing.
-    if (isErr(found) && found.code === 'busy' && !isAdmitted) counted.value()
+    let found
+    try {
+      found = await gate.run({ signal }, async (gated) => {
+        const admission = { ...gated, reserve(bytes) {
+          const charge = gated.reserve(bytes)
+          isAdmitted ||= !isErr(charge)
+          return charge
+        } }
+        if (query !== undefined) {
+          const entries = linkedId === undefined ? Object.entries(linked) : [[linkedId, entry]]
+          return searchLinked(services, { entries, query, deadline: services.deadline(config['links.searchTimeMs']) }, admission)
+        }
+        const locked = admission.lock(entry.uuid)
+        return isErr(locked) ? locked : readPage(services, { entry, before, limit: Math.min(limit ?? Infinity, config['links.readLines']) }, admission)
+      })
+    } finally {
+      // One that found the gate busy has read nothing.
+      counted.value({ isRead: isAdmitted || found?.code !== 'busy' })
+    }
     if (isErr(found)) return found
     const taken = budget.take(rootIdOf(agent), quotedBytes(found.value.hits ?? found.value.messages))
     return isErr(taken) ? taken : ok({ ...(query === undefined ? { linkedId, name: entry.name } : { query }), ...found.value, warnings: [] })

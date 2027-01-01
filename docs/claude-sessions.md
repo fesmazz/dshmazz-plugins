@@ -126,7 +126,7 @@ paths. A wrong value is replaced by its default and noted in the log of DSH.
 | `store.dir` | `~/.claude/projects` | The folder with the transcripts. |
 | `roots.allowedCwd` | none | Folders whose projects an import may use without `--cwd`. With none, you choose the folder each time. |
 | `instructions.pathMap` | none | Pairs of `from` and `to`, for sessions from another machine. The `to` folder must be in `roots.allowedCwd` as well. |
-| `redact.mode` | `mask` | `mask` hides text that looks like a secret. `warn` only counts it, and the secret goes to the model. |
+| `redact.mode` | `mask` | `mask` hides text that looks like a secret. `warn` only counts it, and the secret goes to the model. Titles and the names of tools and models are masked with both. |
 | `ledger.enabled` | `true` | Keeps the list of continued sessions in `~/.dsh/claude-sessions/ledger.json`: ids, counts and times, no text. |
 | `ledger.path` | empty | Another place for that file. It must be named `ledger.json` and be outside Claude folders and repositories. |
 | `links.maxChildren` | `8` | Linked sessions for one import. |

@@ -49,6 +49,10 @@ function remember(map, key, value) {
   if (map.size > MAX_COUNTERS) map.delete(map.keys().next().value)
 }
 
+const tooManyReads = ({ calls }) => err('busy', `Linked sessions were read ${calls} times in this turn, which is the limit of links.readsPerTurn. Go on with what you have, or read more in the next turn.`)
+/** Some of the calls that run may still be refused and taken back, so the limit is not reached for sure. */
+const tooManyAtOnce = ({ calls, running }) => err('busy', `This read was not started: ${running} other reads of linked sessions are not finished, and with them the ${calls} reads that links.readsPerTurn allows in one turn are taken. One that ends as busy is given back, so try again when they have ended.`)
+
 /** @param {Record<string, unknown>} config - `links.readsPerTurn` and `links.readBytesPerTree`. */
 export function createReadBudget(config) {
   const turns = new Map()
@@ -59,17 +63,20 @@ export function createReadBudget(config) {
      * the limit. A Session whose turn is not known has one count for all.
      * @param {string} sessionId
      * @param {number} [turn]
-     * @returns {object} Result of a function that takes the call back, for one that
-     *   the gate did not let in.
+     * @returns {object} Result of a function that has to be called when the call has
+     *   ended: with `{isRead: true}` it stays counted, without it is taken back, for
+     *   one that the gate did not let in.
      */
     countCall(sessionId, turn) {
       const last = turns.get(sessionId)
-      const calls = last !== undefined && last.turn === turn ? last.calls : 0
-      if (calls >= config['links.readsPerTurn']) return err('busy', `Linked sessions were read ${calls} times in this turn, which is the limit of links.readsPerTurn. Go on with what you have, or read more in the next turn.`)
-      remember(turns, sessionId, { turn, calls: calls + 1 })
-      return ok(() => {
-        const now = turns.get(sessionId)
-        if (now !== undefined && now.turn === turn) now.calls--
+      const count = last !== undefined && last.turn === turn ? last : { turn, calls: 0, running: 0 }
+      if (count.calls >= config['links.readsPerTurn']) return count.running > 0 ? tooManyAtOnce(count) : tooManyReads(count)
+      count.calls++
+      count.running++
+      remember(turns, sessionId, count)
+      return ok(({ isRead = false } = {}) => {
+        count.running--
+        if (!isRead) count.calls--
       })
     },
     /** Take the bytes of an answer from what the tree may still read. */

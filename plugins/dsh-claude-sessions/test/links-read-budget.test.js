@@ -238,3 +238,17 @@ test('an answer over the limit says what can still fit, for a page and for a sea
   const { message } = createReadBudget({ 'links.readBytesPerTree': 1 }).take('a', 2)
   assert.match(message, /smaller `limit`, or a search in one linked session/)
 })
+
+test('a read over the limit says whether the others have ended', async (t) => {
+  const setup = await makeRestore(t, { config: { 'links.readsPerTurn': 3 } })
+  const done = await Promise.all(Array.from({ length: 10 }, () => read(setup)))
+  const early = done.slice(3)
+  for (const { code, message } of early) {
+    assert.equal(code, 'busy')
+    assert.match(message, /^This read was not started: 3 other reads of linked sessions are not finished, .* try again when they have ended\.$/)
+  }
+  // The two that found the gate busy were given back, so the advice is true.
+  assert.equal(done.filter(({ ok }) => ok).length, 1)
+  assert.deepEqual([(await read(setup)).ok, (await read(setup)).ok], [true, true])
+  assert.match((await read(setup)).message, /^Linked sessions were read 3 times in this turn, .* in the next turn\.$/)
+})

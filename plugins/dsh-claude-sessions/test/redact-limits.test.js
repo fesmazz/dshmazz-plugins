@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { redact, PATTERN_BOUNDS } from '../src/redact.js'
+import { redact, redactShown, PATTERN_BOUNDS } from '../src/redact.js'
+import { makeService, plain } from './helpers/service.js'
 import { startWork } from './helpers/work-time.js'
 
 // AC-53: the time and size bounds of 5a on adversarial 4 MiB inputs. The whole
@@ -82,4 +83,59 @@ test('an exhausted time budget fails closed before scanning (L4)', () => {
   const r = redact('Bearer ' + 'a'.repeat(2000), 'mask', { timeBudgetMs: 0, now: () => ++t })
   assert.ok(r.counts.has('time-budget'))
   assert.ok(r.text.includes('[redacted:time-budget]'))
+})
+
+/** A text that starts a secret again and again and never, or always, ends it. */
+const REPEATED = {
+  jwt: 'eyJ', 'jwt without a second part': `eyJ${'a'.repeat(20)}`, 'jwt with a short part': 'eyJaaaaaaaaaa.a.', 'jwt behind a key': `${'s'}k-${'a'.repeat(20)}eyJ`,
+  'private key': '-----BEGIN ', 'private key header': privateKeyHeader, 'api key': 's' + 'k-', 'aws key': 'AK' + 'IA', 'aws key in lower case': 'AK' + 'IAa',
+  'github token': 'gh' + 'p_', 'github token that is short': `${'gh'}p_${'a'.repeat(35)} `, 'github pat': 'github_' + 'pat_', 'google key': `${'AI'}za${'a'.repeat(34)} `, 'slack token': 'xo' + 'xb- ',
+  bearer: 'Bearer ', 'bearer that is short': `Bearer ${'a'.repeat(19)} `, url: '://', 'url with a user': '://a:', 'url without a password': '://a@',
+  assignment: 'token:', 'assignment that is short': 'token=abcdefg ', 'assignment with a quote': 'password:"', 'capital letters': 'ABC def ',
+}
+
+test('a text that repeats the start of any pattern costs linear time', () => {
+  for (const [name, part] of Object.entries(REPEATED)) {
+    const text = part.repeat(Math.ceil(FOUR_MIB / part.length))
+    // Each alone, so that one slow pattern is not lost among the others.
+    const done = startWork()
+    redactShown(text, 'mask', { timeBudgetMs: Infinity })
+    redactShown(`\u00E9${text}`, 'mask', { timeBudgetMs: Infinity })
+    done(name)
+  }
+})
+
+test('the preview of a file with 100 results that start a token without end stays usable', async (t) => {
+  const setup = makeService(t, { transcripts: ({ project }) => {
+    const made = plain(project)
+    for (let i = 0; i < 100; i++) made.call('Bash', { command: 'ls' }, 'eyJ'.repeat(100_000))
+    return [made]
+  } })
+  const done = startWork()
+  const shown = await setup.preview()
+  done()
+  assert.deepEqual([shown.ok, shown.masked.total], [true, 0], shown.message)
+})
+
+test('a JWT is found wherever its first part can start in a longer run', () => {
+  const tail = `.${'b'.repeat(10)}.${'c'.repeat(10)}`
+  const masked = (text) => redact(text, 'mask', { timeBudgetMs: Infinity }).text
+  for (const [first, kept] of [
+    [`eyJ${'a'.repeat(4093)}`, ''],
+    [`eyJ${'a'.repeat(4094)}`, null],
+    [`eyJ${'a'.repeat(50)}eyJ${'a'.repeat(4093)}`, `eyJ${'a'.repeat(50)}`],
+    [`${'eyJ'.repeat(3000)}a`, 'eyJ'.repeat(3000 - 1365)],
+    [`eyJ${'a'.repeat(5000)}eyJ${'a'.repeat(6)}`, null],
+    [`eyJ${'a'.repeat(5000)}eyJ${'a'.repeat(7)}`, `eyJ${'a'.repeat(5000)}`],
+  ]) {
+    assert.equal(masked(`x ${first}${tail} y`), kept === null ? `x ${first}${tail} y` : `x ${kept}[redacted:jwt] y`, `${first.length}`)
+  }
+  // Each of these starts a token that ends in the next one.
+  assert.equal(masked(`eyJaaaaaaa.eyJbbbbbbb${tail}`), '[redacted:jwt].cccccccccc')
+  for (const part of ['b'.repeat(9), 'b'.repeat(4097)]) assert.equal(masked(`eyJaaaaaaa.${part}.${'c'.repeat(10)}`), `eyJaaaaaaa.${part}.${'c'.repeat(10)}`)
+})
+
+test('the lower case of a text has its length, so a secret behind \u0130 is masked where it stands', () => {
+  const text = `\u0130\u0130\u212A BEARER ${'a'.repeat(20)} end, Token=abcdefgh`
+  assert.equal(redact(text, 'mask').text, '\u0130\u0130\u212A [redacted:bearer] end, Token=[redacted:assignment]')
 })

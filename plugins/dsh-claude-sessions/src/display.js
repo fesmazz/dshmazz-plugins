@@ -98,9 +98,12 @@ export function showSize(bytes) {
   return bytes < 100 * 1024 ? `${(bytes / 1024).toFixed(1)} KiB` : `${(bytes / (1024 * 1024)).toFixed(1)} MiB`
 }
 
+const isPlainWord = (text) => SUFFIX_RE.test(text) && redactShown(text, 'mask', { isName: true }).counts.size === 0
+
 /**
  * Warnings with registered codes only. The part after the colon can come from a
- * transcript (an attachment type), so one that is not a plain word is left out.
+ * transcript (an attachment type), so one that is not a plain word, or has the shape
+ * of a secret, is left out.
  * @param {{code: string, count: number}[]} warnings
  */
 export function cleanWarnings(warnings) {
@@ -109,7 +112,7 @@ export function cleanWarnings(warnings) {
     const base = baseOf(code)
     if (!hasCode(base) || !isCount(count)) continue
     const suffix = code.slice(base.length + 1)
-    const key = SUFFIX_RE.test(suffix) ? `${base}:${suffix}` : base
+    const key = isPlainWord(suffix) ? `${base}:${suffix}` : base
     // Past the limit only the base is counted, so a transcript cannot grow the list.
     const shown = counts.has(key) || counts.size < MAX_SHOWN_CODES ? key : base
     counts.set(shown, (counts.get(shown) ?? 0) + count)

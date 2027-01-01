@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { hasLongMarkRun, normalizeTitle, normalizeUnicode, truncateUtf8, utf8ByteLength } from '../src/text.js'
+import { hasLongMarkRun, normalizeTitle, normalizeUnicode, tailUtf8, truncateUtf8, utf8ByteLength } from '../src/text.js'
+import { sanitizeText } from '../src/normalize.js'
 import { runLines } from './fixtures/golden-harness.js'
 import './helpers/umask.js'
 import { startWork } from './helpers/work-time.js'
@@ -219,5 +220,41 @@ test('a secret is masked before the cut, also when a hidden character splits it 
       const identity = await identityModel([{ type: 'custom-title', customTitle: value }, { type: 'agent-name', agentName: value }], { opts: { redactMode } })
       for (const text of [identity.title, identity.agentName]) assert.equal(text, `${'x'.repeat(60)} [redacted:github-to`, JSON.stringify(hidden))
     }
+  }
+})
+
+/** The cut as it is defined: whole characters, one after the other, while they fit. */
+function cutSlowly(characters, maxBytes) {
+  let used = 0
+  const kept = []
+  for (const character of characters) {
+    used += new TextEncoder().encode(character).length
+    if (used > maxBytes) break
+    kept.push(character)
+  }
+  return kept
+}
+
+test('both cuts keep the characters that fit, at every limit and with half characters', () => {
+  const pieces = ['a', '\u007f', '\u0080', '\u00e9', '\u07ff', '\u0800', '\u4e2d', '\uffff', '\u{1F600}', '\ud83d', '\ude00']
+  const texts = pieces.flatMap((a) => pieces.flatMap((b) => pieces.map((c) => `${a}${b}${c}${a}${b}`)))
+  for (const text of ['', ...texts]) {
+    const size = new TextEncoder().encode(text).length
+    assert.equal(utf8ByteLength(text), size)
+    for (let limit = -1; limit <= size + 1; limit++) {
+      assert.equal(truncateUtf8(text, limit), cutSlowly([...text], limit).join(''), JSON.stringify([text, limit]))
+      assert.equal(tailUtf8(text, limit), cutSlowly([...text].reverse(), limit).reverse().join(''), JSON.stringify([text, limit]))
+    }
+  }
+})
+
+test('a text is cleaned as one would do it character by character', () => {
+  const pieces = ['a', '\0', '\r', '\n', '\u{1F600}', '\ud83d', '\ude00']
+  for (const text of pieces.flatMap((a) => pieces.flatMap((b) => pieces.flatMap((c) => pieces.map((d) => a + b + c + d))))) {
+    const expected = [...text].map((character, i, all) => {
+      if (character === '\0' || (character === '\n' && all[i - 1] === '\r')) return ''
+      return character === '\r' ? '\n' : character.isWellFormed() ? character : '\ufffd'
+    }).join('')
+    assert.equal(sanitizeText(text), expected, JSON.stringify(text))
   }
 })
