@@ -14,7 +14,6 @@
  * text. The policy listener (C8) owns the enforcement.
  */
 
-import { posix } from 'node:path'
 import { normalizeSkillName } from './agents-skills.js'
 import { registerCodes } from './codes.js'
 import { isErr, ok } from './result.js'
@@ -708,6 +707,8 @@ const FOLDS_CASE = process.platform === 'darwin' || process.platform === 'win32'
 const fold = (text) => (FOLDS_CASE ? normalizeText(text).toLowerCase() : normalizeText(text))
 /** No real path is longer; one that is counts as unresolved. */
 const MAX_PATH_CHARS = 8192
+/** Paths of one call that are looked at; a call with more counts as unresolved. */
+export const MAX_PATHS = 256
 /** Units for one comparison of a pattern segment with a name, and of two characters. */
 const SEGMENT_UNITS = 16
 const CHARACTER_UNITS = 4
@@ -830,20 +831,46 @@ export function pathArguments(call) {
   return values.every((value) => typeof value === 'string') ? values : null
 }
 
+/**
+ * The absolute path without dot segments, or null when it is not known. The result is
+ * that of `posix.resolve`, which needs more than linear time on a path full of `..`.
+ */
+export function absolutePath(path, base) {
+  if (path.length > MAX_PATH_CHARS || path.includes('\0') || path.startsWith('~')) return null
+  if (!path.startsWith('/') && !(typeof base === 'string' && base.startsWith('/'))) return null
+  const names = []
+  for (const name of (path.startsWith('/') ? path : `${base}/${path}`).split('/')) {
+    if (name === '..') names.pop()
+    else if (name !== '' && name !== '.') names.push(name)
+  }
+  return `/${names.join('/')}`
+}
+
+/** The absolute paths of a patch, read once per call and directory because every rule asks again. */
+const patchCache = new WeakMap()
+
+function absolutePatchPaths(call, cwd) {
+  const { input } = call.arguments
+  let entry = patchCache.get(call)
+  if (entry === undefined || entry.input !== input || entry.cwd !== cwd) {
+    const named = patchPaths(input)
+    const isReadable = named !== null && named.length <= MAX_PATHS
+    entry = { input, cwd, paths: isReadable ? named.map((path) => absolutePath(path, cwd)) : [null] }
+    patchCache.set(call, entry)
+  }
+  return entry.paths
+}
+
 /** The absolute paths to compare; `null` for one that is not resolved. */
 function pathsOf(call, { cwd }) {
   const resolved = Array.isArray(call.resolvedPaths) ? call.resolvedPaths : []
-  if (call.name === 'apply_patch') {
-    const named = cached(call, call.arguments.input, patchPaths)
-    if (named === null || typeof cwd !== 'string') return [null]
-    return [...named.map((path) => (path.startsWith('~') ? null : posix.resolve(cwd, path))), ...resolved]
-  }
+  if (call.name === 'apply_patch') return [...absolutePatchPaths(call, cwd), ...resolved]
   if (resolved.length > 0) return resolved
   return hasPath(call) || call.name === 'str_replace_editor' ? [null] : []
 }
 
 function matchesPath(specifier, call, ctx, meter) {
-  if (call.name === 'apply_patch' && !spend(meter, String(call.arguments.input).length / 16)) return true
+  if (call.name === 'apply_patch' && typeof call.arguments.input === 'string' && !spend(meter, call.arguments.input.length / 16)) return true
   const paths = pathsOf(call, ctx)
   if (paths.length === 0) return false
   if (!spend(meter, specifier.length * SEGMENT_UNITS)) return true
@@ -865,12 +892,11 @@ function matchesPath(specifier, call, ctx, meter) {
 const MAX_AUTHORITY_CHARS = 1024
 // `http:host` has no slashes and still names a host.
 const AUTHORITY_RE = /^[^:/\\?#]*:?[/\\\s]*([^/\\?#]*)/
-/** Arguments of a call to its host: parsing costs more than comparing, and every rule asks again. */
+/** Arguments of a call to its URL and host: parsing costs more than comparing, and every rule asks again. */
 const hostCache = new WeakMap()
 
 /** The host of a URL, or null when it has none or is not worth parsing: `URL` needs more than linear time on a long host. */
-function hostOf(url) {
-  const text = String(url)
+function hostOf(text) {
   if (AUTHORITY_RE.exec(text)[1].length > MAX_AUTHORITY_CHARS) return null
   try {
     return new URL(text).hostname.replace(/\.$/, '')
@@ -880,12 +906,16 @@ function hostOf(url) {
 }
 
 function hostOfCall(args) {
-  if (!hostCache.has(args)) hostCache.set(args, hostOf(args.url))
-  return hostCache.get(args)
+  const { url } = args
+  let entry = hostCache.get(args)
+  if (entry?.url !== url) hostCache.set(args, entry = { url, host: hostOf(url) })
+  return entry.host
 }
 
 function matchesHost(specifier, call, ctx, meter) {
-  const read = hostCache.has(call.arguments) ? 0 : String(call.arguments.url).length
+  const { url } = call.arguments
+  if (typeof url !== 'string') return true
+  const read = hostCache.get(call.arguments)?.url === url ? 0 : url.length
   if (!spend(meter, TEXT_UNITS + (specifier.length + read) * LEX_UNITS)) return true
   const domain = /^domain:(?:\*\.)?([^*]+)$/.exec(specifier.replace(/\s+/g, ''))
   const host = hostOfCall(call.arguments)
