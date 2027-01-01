@@ -1,5 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { checkDocs } from '../scripts/check-docs.js'
 import { check } from '../scripts/check-traceability.js'
 
 // Fixture documents. Names go in one AC/INV row of the threat model and in
@@ -128,4 +133,23 @@ test('--files passes when every acceptance-table name exists', () => {
   })
   assert.equal(result.ok, true)
   assert.deepEqual(result.missingFiles, [])
+})
+
+test('the documents and the user guide are clean, and a planted problem in either is reported', (t) => {
+  assert.deepEqual(checkDocs(fileURLToPath(new URL('../../../docs', import.meta.url))), [])
+  const folder = mkdtempSync(join(tmpdir(), 'claude-docs-'))
+  t.after(() => rmSync(folder, { recursive: true, force: true }))
+  mkdirSync(join(folder, 'claude-sessions'))
+  const problemsOf = (guide, plan = 'Status: Draft\n') => {
+    writeFileSync(join(folder, 'claude-sessions.md'), guide)
+    writeFileSync(join(folder, 'claude-sessions', 'plan.md'), plan)
+    writeFileSync(join(folder, 'claude-sessions', 'architecture.md'), 'Status: Draft\n\n## 15. Register\n\n| V1 | x |\n')
+    return checkDocs(folder)
+  }
+  assert.deepEqual(problemsOf('# Guide\n\n[a](claude-sessions/architecture.md#15-register) [b](#guide) [c](https://example.com/x#y)\n'), [])
+  assert.deepEqual(problemsOf('[a](claude-sessions/gone.md) [b](claude-sessions/plan.md#gone) [c](#gone) V9\n'), [
+    'broken link in the user guide: claude-sessions/gone.md', 'broken link in the user guide: claude-sessions/plan.md#gone', 'broken link in the user guide: #gone',
+    'Verify marker V9 in the user guide is not in the register',
+  ])
+  assert.deepEqual(problemsOf('x\n', '[a](gone.md)\n'), ['broken link in plan.md: gone.md', 'no status marker in plan.md'])
 })

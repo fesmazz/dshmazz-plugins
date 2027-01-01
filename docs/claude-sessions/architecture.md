@@ -113,7 +113,7 @@ Sessions without the marker. If the provider ever cannot read the marker, fall b
 | C. Both. | Highest. | Inherits B's risk. | Medium. |
 
 **Recommendation: A in v1.** B is revisited when the DSH Remote contract can be satisfied without imports. Owner choice (2026-12-19): none of Q1 to Q6 changes this decision; the recommendation stands.
-Approval consequence: a model-called import goes through the DSH approval path (`ask`) and is denied under approval policy `never`; the human-typed `/claude-sessions import <id> --yes` command is the confirmation path that needs no approval service (7.2).
+Approval consequence: a model-called import goes through the DSH approval path (`ask`) and is denied under approval policy `never`. The same holds for the typed `/claude-sessions import <ref> --yes`: it needs a live preview and asks the approval service too (7.2).
 
 ### D5. Tool calls found in history
 
@@ -211,7 +211,7 @@ Source: [claude-sessions-import-sequence.puml](diagrams/src/claude-sessions-impo
 6. **Confirm** (user action; see 7.2), then **import gate and seed.** C11 admits the import (lock, global budget); C6 checks the id across all project directories (section 10), maps entries to events through C4 and C7, runs `ctx.sessions.prepare` to validate,
    writes through `sessionPersistence`, attaches to the Workspace, warms the projection cache (fail-soft). A missing cwd is refused (`cwd-missing`); the plugin creates no directory.
 7. **Link graph and tree preview** (when the root's history mentions linked sessions). C10 builds the graph from the root's `links` with C1's `probeHeads` and `relatedIndex` (bounded, head windows only), resolves `local_<id>` through the two measured forms, and lists each linked session as resolved, ambiguous or unresolved with the reason. The preview covers the whole tree: counts, cwds, the route that will see the text, and one **total** size. A child that cannot be resolved is reported, never guessed; an ambiguous one is restorable only after the user chooses a uuid.
-8. **One confirmation, one named list.** The user confirms, through the approval that the import tool body requests itself (or the typed `--yes` command), a named list of transcripts with a total size cap. C11's gate takes the locks and one reservation for the whole tree for the preview and the import; a changed transcript or a different list gives `stale-preview`.
+8. **One confirmation, one named list.** The user confirms, through the approval that the import tool body requests itself (the typed `--yes` command goes through the same body), a named list of transcripts with a total size cap. C11's gate takes the locks and one reservation for the whole tree for the preview and the import; a changed transcript or a different list gives `stale-preview`.
 9. **Import the root.** C6 builds the root's seed and writes the confirmed child list, with each child's uuid, folder key, size, head-hash fingerprint and chosen cwd, into the root's seed notice. The import writes no child: it does not read or write any child transcript's Session. It ends with `ledger.record` (fail-soft: a failed write is a warning, never an import error).
 10. **Restore the children (a separate, later call).** Inside the continued Session the user (or the model, then the user's approval) calls `claude_sessions_restore_links` or `/claude-sessions restore`. One gate entry takes the locks of every child in the call and one reservation for the whole call. For each confirmed id in turn (never in parallel) C10 reads the confirmed entry from the Session (never a fresh resolution of the link), re-checks the fingerprint, builds the child's seed with its own marker (`role: child`, the root transcript id) and its own confirmed cwd, validates it with `ctx.sessions.prepare`, registers a seed provider and calls `startActivation`, so the child becomes a continuable teammate of the root. Children run under the root's model route and default preset; a child's tool set is restricted to a subset of the root's. A failure stops that child only. Each restore ends with `ledger.record`.
 11. **Continue.** The user opens the new Session; DSH resumes it. C9's provider reads the marker and delivers the instruction pack for the header cwd (it never re-maps). The orchestrator reaches its restored children with DSH's `send_message`. The plugin never starts the agent itself.
@@ -289,7 +289,7 @@ SourceInfo
 
 Identity
   title          string | null   normalized, at most 80 UTF-8 bytes (since 1.0)
-  titleSource    "custom-title" | "agent-name" | "last-prompt" | "none"
+  titleSource    "custom-title" | "agent-name" | "last-prompt" | "none"      "last-prompt" is not produced any more: the text of a prompt is never a title (AC-16)
   agentName      string | null
   mode           string | null   Claude's `mode` line value, matching ^[a-zA-Z-]{1,32}$; optional, since 1.1; informational only, never applied
   cwdRecorded    string | null   latest recorded working directory (original machine); never mapped here
@@ -345,7 +345,7 @@ The graph relations of linked-sessions (`resumed`, `parent-reported`) are builde
 4. Model fields that name files (`storeKey`, `sidecar`) are store-relative; no absolute path of this machine is stored in the model.
    Text that came from the transcript is carried unchanged and stays data.
 5. Sizes: each block and the sum respect the config limits; cuts are recorded in `context.truncation`.
-6. All numbers are safe integers; all text is valid UTF-16 without lone surrogates and without NUL.
+6. All numbers are safe integers (C5 writes any other number of a tool input as text); all text is valid UTF-16 without lone surrogates and without NUL.
 7. `tool_result.blocks` hold only Text and Image; every `LinkRef` has a non-null `localId` or `claudeId`; an `assistant` entry's `id` is the API message id, unique among entries.
 
 ### 6.3 Versioning and compatibility rule
@@ -372,9 +372,8 @@ The graph relations of linked-sessions (`resumed`, `parent-reported`) are builde
 
 ### 7.2 Who may trigger what
 
-- Listing, preview and the graph report are read-only and may be called by the model. Import writes Sessions and so requires explicit user confirmation, by one of two paths. One confirmation covers a **named list** of transcripts (the root and the chosen children) with a total size cap; restoring an id that is not on the confirmed list needs its own confirmation:
-  (a) the model-called import tool requests approval itself, inside its body, through the approval service, bound to an unexpired preview token (never through a `tools/pre-execute` listener, which an earlier third-party `allow` could pre-empt); a missing service, answerer or agent, or approval policy `never` (D-A 4), denies the import: fail closed. (b) The human-typed `/claude-sessions import <id> --yes` command is the confirmation path that
-  needs no approval service; it is a human action (`Verify` UI-V3: a command handler is reachable only by human input). Subagent callers are refused.
+- Listing, preview and the graph report are read-only and may be called by the model. Import writes Sessions and so requires explicit user confirmation, by one of two ways to ask, which end in the same approval. One confirmation covers a **named list** of transcripts (the root and the chosen children) with a total size cap; restoring an id that is not on the confirmed list needs its own confirmation:
+  (a) the model-called import tool requests approval itself, inside its body, through the approval service, bound to an unexpired preview token (never through a `tools/pre-execute` listener, which an earlier third-party `allow` could pre-empt); a missing service, answerer or agent, or approval policy `never` (D-A 4), denies the import: fail closed. (b) The typed `/claude-sessions import <ref> --yes` proves no human, because every plugin and SDK client can run a command and the handler does not learn who did. It only says that the preview was seen: it needs a live preview of the command channel with the same options and then asks the approval service exactly as (a). DSH can ask only during a turn, so with an idle agent the command is refused (`approval-denied`) and the preview stays valid. Subagent callers are refused.
 - Access is limited to the owner principal for any HTTP route; v1 registers none.
 - Linked sessions are data, not peers: ids, names and messages found in a transcript never choose a route, preset, tool set or permission for a restored child; the child's tool set is a subset of the root's, enforced with `restrict` on the child's own agent context and failing closed; hook gates and project rules apply to every subagent descendant of a marked Session, including children, and the global import budget applies to every restore call; the ledger is never an authority (it feeds only the list and the preview, each claim verified against the Session).
 - Write boundary: nothing is written into the Claude store or the user Claude folder. The only files the plugin writes are the continuation ledger and its own directory (mode 0700), in the DSH data area: mode 600, atomic, bounded, closed schema, outside every repository; `ledger-fs.js` creates that directory and nothing else and has no path to any other file.
@@ -450,7 +449,7 @@ not from a fresh command. Repositories searched: the installed DSH tree and the 
 | A confirmed child changed before restore | C10 | `child-changed`: that child is refused until a new preview and confirmation; a larger size with an unchanged head hash is tolerated; a newer transcript claiming the same id never replaces the confirmed one. |
 | A restored child's tool restriction cannot be applied | C10 | The child is blocked by a deny-only guard, the restore reports `failed:restrict`, and the root is unaffected. |
 | A plugin listener fails | every listener | The failure is wrapped, counted as a diagnostic and degrades closed; agent creation and other plugins are never failed by it. |
-| Approval service, answerer or agent missing, or policy `never` | C11 tool bodies | `approval-denied`; list and preview still work; the typed command with `--yes` is the human path. |
+| Approval service, answerer or agent missing, or policy `never` | C11 import and restore (tool and command) | `approval-denied`, for the tool and for the typed command with `--yes`; nothing can be imported; list and preview still work. |
 
 ## 11. Validation plan
 
@@ -500,7 +499,7 @@ The repository has no decisions folder yet; these are drafted for `docs/claude-s
 | DR-01 | Continue by importing a stored DSH Session in lite form (summary checkpoint plus active tail). | Reproducible, resumable, bounded memory; no compaction card in the UI; pre-summary history is not in the Session and the notice says so. Faithful form is a later opt-in. |
 | DR-02 | The normalized model is an in-memory, versioned contract; no persisted copy or index in v1. | No second copy of private text; re-scan cost per import; a derived offsets-only cache allowed later without a contract change. |
 | DR-03 | Instructions are delivered by a seed notice plus a marker-gated `systemPrompt.context` provider that supplements `dsh-agent-instructions` (never duplicates it). | Survives resume and compaction; reads the marker through `AssembleContext.agent` (V3 cleared); fallback is notice-only. |
-| DR-04 | v1 surface is tools plus one slash command over one service; no Host Remote or Client slot. The typed command with `--yes` is the confirmation path under approval policy `never`. | Pure JavaScript, no internal-marker hack; less discoverable; picker revisited later; the threat model must accept the command path (ui.md question 3). |
+| DR-04 | v1 surface is tools plus one slash command over one service; no Host Remote or Client slot. The typed command with `--yes` is the confirmation path under approval policy `never`. **Corrected on 2026-12-31:** this last sentence does not hold. Any plugin or SDK client can run a command and the handler does not learn who did, so a typed `--yes` proves no human: the command asks the approval service as the tool does, and under the policy `never` nothing can be imported. | Pure JavaScript, no internal-marker hack; less discoverable; picker revisited later; the threat model must accept the command path (ui.md question 3). |
 | DR-05 | Strictly read-only access to the Claude store and no write-back (Q2, decided); the continuation is recorded in the Session marker and in a derived ledger outside the store. | No sync race; no "already continued elsewhere" marker on the Claude side; the ledger is an extra file the plugin writes (DR-13). |
 | DR-06 | Imported permissions can only restrict; hook entries and `env` from settings are never executed, stored or echoed. Agent and skill frontmatter (`tools`, `model`, `hooks`, `allowed-tools`) is display data only. | A cloned repository cannot grant authority; Claude `allow` rules do not carry over. |
 | DR-07 | History tool calls are rewritten to DSH names or fenced as text, and are never executed. | Pairing stays valid; the model sees mapped names; unmapped tools are explained, not offered. |
@@ -603,7 +602,7 @@ Every numbered marker of every document, by id, with its owning document and how
 | HP-V8 | hooks-policy (= SI-V15) | Header cwd from the live session for the cache key. | As SI-V15. |
 | UI-V1 | ui (= V4) | Hand-written Remote markers from plain JS. | As V4. |
 | UI-V2 | ui | Option count and label limits of `ask_user_question` in the Web GUI. | Live. |
-| UI-V3 | ui | A command handler is reachable only by human input. | Read: `dsh-commands` source; live. |
+| UI-V3 | ui | A command handler is reachable only by human input. | Read in the published source: no DSH tool runs a command, but plugins and SDK clients can. No safety rests on it any more, because the command asks the approval service; live check open. |
 | UI-V4 | ui | Config reload behaviour for a plugin without a declared schema. | Live. |
 | UI-V5 | ui | Subagent caller detection from `exec.agent.session`. | Live. |
 | UI-V6 | ui | Whether tool output can follow the session locale. | Read; live. |
