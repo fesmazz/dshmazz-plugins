@@ -339,6 +339,7 @@ window.__ModuleLoader__.load({
       let navigation = 0
       let metaNumber = 0
       let focusWish = []
+      let isLateWish = false
       let isOnScreen = false
 
       const set = (change) => {
@@ -353,6 +354,7 @@ window.__ModuleLoader__.load({
       const setWithFocus = (change, ...places) => {
         if (!isOnScreen) return set(change)
         focusWish = places
+        isLateWish = false
         return set({ ...change, focusNumber: state.focusNumber + 1 })
       }
       const isOn = () => status.getSnapshot().part === 'on'
@@ -365,7 +367,9 @@ window.__ModuleLoader__.load({
         if (version === undefined || !isSourceShown()) return true
         const { id } = state.selected
         if (state.source?.id === id && state.source.version === version && (state.source.phase !== 'error' || isFinal(state.source.code))) return true
-        const source = { id, version, phase: 'loading' }
+        // An error stays on view, with its button, while the same text is asked for again.
+        const isAgain = state.source?.phase === 'error' && state.source.id === id && state.source.version === version
+        const source = isAgain ? { ...state.source } : { id, version, phase: 'loading' }
         set({ source })
         const answer = await ask('source', { query: { id, v: version }, as: 'text' })
         if (state.source !== source) return true
@@ -451,8 +455,10 @@ window.__ModuleLoader__.load({
       function endChange(confirm, isHere, { notice, ...change }, ...places) {
         const isAsked = state.confirm === confirm
         const end = { ...change, isBusy: false, ...(isAsked && { confirm: null }), ...(isHere && { notice }) }
-        if (isAsked) setWithFocus(end, ...places)
-        else set(end)
+        if (!isAsked || !isOnScreen) return set(end)
+        focusWish = places
+        isLateWish = true
+        return set({ ...end, focusNumber: state.focusNumber + 1 })
       }
 
       async function restore(confirm) {
@@ -508,11 +514,11 @@ window.__ModuleLoader__.load({
           if (isObject(params) && isId(params.id)) select(params.id, isVersionNumber(params.version) ? params.version : null, true)
         },
 
-        /** The places that may get the focus, given once. */
+        /** The places that may get the focus, given once. `isLate`: the press was a while ago. */
         takeFocus() {
-          const places = focusWish
+          const wish = { places: focusWish, isLate: isLateWish }
           focusWish = []
-          return places
+          return wish
         },
 
         open: (id) => select(id, null, true),
@@ -633,7 +639,11 @@ window.__ModuleLoader__.load({
         return places.get(name)
       }
       React.useEffect(() => {
-        tab.takeFocus().map((name) => placeOf(name).current).find((element) => element !== null)?.focus()
+        const { places: names, isLate } = tab.takeFocus()
+        // The question is gone by now, so a focus that is still somewhere is where the user went meanwhile.
+        const at = document.activeElement
+        if (isLate && at && at !== document.body) return
+        names.map((name) => placeOf(name).current).find((element) => element !== null)?.focus()
       }, [tab, focusNumber])
       return placeOf
     }

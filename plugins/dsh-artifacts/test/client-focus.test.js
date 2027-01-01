@@ -257,3 +257,37 @@ test('a small page is given in bytes', async () => {
     assert.ok((await mountTab()).text().includes(` · ${text} · `), text)
   }
 })
+
+test('TB-12: a restore or delete that ends late leaves the focus where the user went meanwhile', async () => {
+  for (const [route, button, sure] of [['restore', 'Restore', 'Restore version 1'], ['delete', 'Delete', 'Delete for good']]) {
+    const host = hostWith({}, { versions: 2 })
+    const held = hold(host, route)
+    const { mountTab, document } = await start({ host })
+    document.body = {}
+    const tab = await mountTab({ params: { id: ID, version: 1 } })
+    await tab.press(button)
+    await tab.press(sure)
+    document.activeElement = { name: 'the message box of the chat' }
+    await held.release(0)
+    assert.equal(focusOf(tab), undefined, route)
+    document.activeElement = document.body
+    assert.equal(tab.has('button', sure), false)
+  }
+})
+
+test('an error of the code view stays with its button while the text is asked for again', async () => {
+  const host = hostWith()
+  const source = hold(host, 'source')
+  const { mountTab, clock } = await start({ host })
+  const tab = await mountTab({ isRunning: true, params: { id: ID } })
+  await source.release(0)
+  host.addVersion(ID)
+  host.failures.source = { code: 'store-busy', status: 503 }
+  await clock.pass(5000)
+  await source.release(1)
+  assert.equal(tab.has('button', 'Try again'), true)
+  await clock.pass(5000)
+  await settle()
+  assert.equal(source.count(), 3, 'asked again, and the answer is on its way')
+  assert.equal(tab.has('button', 'Try again'), true)
+})
