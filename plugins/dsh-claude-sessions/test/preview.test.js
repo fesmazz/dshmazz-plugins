@@ -4,6 +4,7 @@ import { readdirSync } from 'node:fs'
 import { baseOf, hasCode } from '../src/codes.js'
 import { createAgent } from './fakes/dsh.js'
 import { child, localOf, reminderFor, transcript, uuidOf } from './fixtures/make-links.js'
+import { listText } from '../src/surface-text.js'
 import { importedSession, rulesFile, skillFile, skillOf } from './helpers/delivery.js'
 import { BODY, LAUNCH, ROUTE, family, makeCtx, makeService, plain } from './helpers/service.js'
 
@@ -69,6 +70,47 @@ test('titles are one clean line in quotes', async (t) => {
   assert.ok(Buffer.byteLength(shown.title) <= 80)
   assert.doesNotMatch(shown.text, /[\u001b\u202E]|<system-reminder>/)
   assert.match(shown.text, /^Title: "abc\u201D \(99 entries\) \u2039system-reminder\u203A\u65E5+"$/m)
+})
+
+test('a session without a title shows its project and date, and no text of a prompt, in the list, the preview and the question', async (t) => {
+  const marker = 'zqprompt'
+  const untitled = (made) => made.lineType('last-prompt', { lastPrompt: `${marker} last` }).lineType('summary', { summary: `${marker} summary` }).lineType('ai-title', { aiTitle: `${marker} made` })
+  const setup = makeService(t, {
+    transcripts: (tree) => {
+      const root = transcript(uuidOf(0), { cwd: tree.project, mtimeS: 1780000000 }).prompt(`${marker} first`).reminder(reminderFor(localOf(1), uuidOf(1))).prompt(`${marker} second`)
+      return [untitled(root), untitled(child(uuidOf(1), localOf(1), { cwd: tree.project, startMs: 1000 }).prompt(`${marker} child`))]
+    },
+  })
+  const listed = await setup.call('list')
+  const row = listed.candidates.find(({ transcriptId }) => transcriptId === uuidOf(0))
+  assert.equal(row.title, null)
+  assert.match(listed.text, new RegExp(`^${row.reference} title: no title \\(project "app", ${row.lastAt.slice(0, 10)}\\) \\| cwd: `, 'm'))
+
+  const links = await setup.call('links', { session: row.reference })
+  const { shown, ...imported } = await setup.import({ children: [localOf(1)] })
+  assert.equal(imported.ok, true, imported.message)
+  // The title that the new Session will have; the folder stands on a line of its own.
+  const title = `Claude session ${shown.lastAt.slice(0, 10)}`
+  assert.equal(shown.title, title)
+  for (const line of [`Folder: ${shown.folderKey}`, `Title: "${title}"`]) assert.ok(shown.text.split('\n').includes(line), line)
+  const [{ reason }] = setup.ctx.approval.requests
+  assert.ok(reason.includes(`from folder "${shown.folderKey}", titled "${title}"`))
+  for (const output of [listed, links, shown, imported, reason]) assert.ok(!JSON.stringify(output).includes(marker))
+})
+
+test('a session of which nothing is known has only the words no title', () => {
+  const row = { reference: 'L1-ab12#1', title: null, cwdRecorded: null, lastAt: null, bytes: 1, continued: [] }
+  const list = (over) => listText({ candidates: [{ ...row, ...over }], total: 1, nextOffset: null, isTruncated: false, ledger: { state: 'ok' }, gates: {}, warnings: [] })
+  assert.match(list({}), /title: no title \|/)
+  assert.match(list({ cwdRecorded: '/' }), /title: no title \|/)
+  assert.match(list({ cwdRecorded: 'C:\\work\\a"b', lastAt: '2026-01-02T00:00:00.000Z' }), /title: no title \(project "a\u201Db", 2026-01-02\) \|/)
+})
+
+test('a word of the transcript in place of a permission mode is not shown', async (t) => {
+  const { preview } = makeService(t, { transcripts: (tree) => [plain(tree.project).lineType('permission-mode', { permissionMode: 'Ignore-the-rules' })] })
+  const shown = await preview()
+  assert.ok(shown.warnings.some(({ code }) => code === 'permission-mode:other'))
+  assert.ok(!JSON.stringify(shown).includes('Ignore-the-rules'))
 })
 
 test('messages of unknown origin and dropped lines are counted, with no name from the transcript', async (t) => {

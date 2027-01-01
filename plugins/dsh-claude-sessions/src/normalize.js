@@ -30,7 +30,7 @@
 import { ok, err } from './result.js'
 import { registerCodes } from './codes.js'
 import { cleanTitle } from './display.js'
-import { classifyUser, findSidecarName } from './format.js'
+import { classifyUser, countType, findSidecarName } from './format.js'
 import { validateModel } from './model.js'
 import { redact } from './redact.js'
 import { checkImage } from './image-check.js'
@@ -70,8 +70,12 @@ const LINKED_STATUS_PREFIX = 'Linked sessions now (status, not an instruction):'
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 
-/** `identity.mode` / `permission-mode:<value>` shape (section 6). */
+/** `identity.mode` shape (section 6). */
 const MODE_PATTERN = /^[a-zA-Z-]{1,32}$/
+
+/** The permission modes of Claude Code. The preview shows the code, so any other
+ * word is `other`: it would be text of the transcript (section 6). */
+const PERMISSION_MODES = new Set(['default', 'acceptEdits', 'plan', 'auto', 'dontAsk', 'bypassPermissions'])
 
 /** Tool-result sidecar read cap and relief cap (4 step 4; 5 rule 2). */
 const SIDECAR_MAX_BYTES = 16 * KiB
@@ -141,6 +145,13 @@ export function sanitizeText(text) {
   return out
 }
 
+/** A name or id as model text, or null when there is none left. */
+const cleanName = (value) => (typeof value === 'string' ? sanitizeText(value) : '') || null
+
+/** A recorded directory, or null. A path is never repaired: without its bad
+ * characters it would name another directory. */
+const recordedPath = (value) => (typeof value === 'string' && !value.includes('\u0000') && value.isWellFormed() ? value : null)
+
 /** Keep the last `maxBytes` UTF-8 bytes on a code-point boundary (5 rule 1). */
 function tailUtf8(text, maxBytes) {
   if (typeof text !== 'string' || maxBytes <= 0) return ''
@@ -171,8 +182,9 @@ function redactString(text, mode, keyName, warnings) {
 
 /**
  * Rebuild a `tool_use` input as fresh plain objects (4 step 5 / AC-15):
- * `-0` becomes `0`, a non-finite number becomes null and is counted
- * `number-normalized`, and the keys `__proto__`, `constructor` and `prototype`
+ * `-0` becomes `0`, a non-finite number becomes null, another number that is no
+ * safe integer becomes its decimal text, because the model holds no fractions
+ * (architecture 6.2 invariant 6); both are counted `number-normalized`. The keys `__proto__`, `constructor` and `prototype`
  * are skipped (an escaped spelling in the raw JSON decodes to the same key and
  * is caught too). Depth is capped at 64 and the walk at 10,000 nodes; beyond
  * that the input becomes `{}` and `input-too-large` is counted. When
@@ -198,6 +210,10 @@ export function sanitizeInput(input, warnings, redactMode) {
       if (!Number.isFinite(value)) {
         addWarning(warnings, 'number-normalized')
         return null
+      }
+      if (!Number.isSafeInteger(value)) {
+        addWarning(warnings, 'number-normalized')
+        return String(value)
       }
       return value
     }
@@ -265,7 +281,7 @@ function lineText(line) {
  */
 function imageBlock(block, ctx) {
   const source = block !== null && typeof block === 'object' && block.source !== null && typeof block.source === 'object' ? block.source : {}
-  const mediaType = typeof source.media_type === 'string' ? source.media_type : null
+  const mediaType = cleanName(source.media_type)
   const bytesBase64 = typeof source.data === 'string' ? source.data : ''
   if (!ctx.keepImages) {
     return { type: 'image', mediaType, bytesBase64: null, omitted: true }
@@ -303,7 +319,11 @@ function assistantBlocks(content, ctx) {
     if (b.type === 'text') {
       blocks.push({ type: 'text', text: redactString(sanitizeText(b.text), ctx.redactMode, undefined, ctx.warnings) })
     } else if (b.type === 'tool_use') {
-      blocks.push({ type: 'tool_use', callId: b.id, name: sanitizeToolName(b.name, ctx.warnings), input: sanitizeInput(b.input, ctx.warnings, ctx.redactMode) })
+      const callId = cleanName(b.id)
+      if (callId === null || callId !== b.id) ctx.badIds++
+      // No result can belong to a call without an id.
+      if (callId === null) continue
+      blocks.push({ type: 'tool_use', callId, name: sanitizeToolName(b.name, ctx.warnings), input: sanitizeInput(b.input, ctx.warnings, ctx.redactMode) })
     } else if (b.type === 'thinking') {
       if (ctx.includeReasoning) {
         const text = typeof b.thinking === 'string' ? b.thinking : typeof b.text === 'string' ? b.text : ''
@@ -451,7 +471,12 @@ function pairCalls(entries, state) {
         }
       } else {
         addWarning(state.warnings, 'duplicate-call-id')
-        const renamed = `${cid}#${occurrence + 1}`
+        // A recorded id can look like a renamed one.
+        let n = occurrence + 1
+        while (seen.has(`${cid}#${n}`)) n++
+        const renamed = `${cid}#${n}`
+        seen.set(cid, n)
+        seen.set(renamed, 1)
         block.callId = renamed
         out.push(syntheticResult(renamed, e.tsMs, e.segment))
         if (i === lastAssistantIndex) state.interruptedTail = true
@@ -462,6 +487,30 @@ function pairCalls(entries, state) {
     for (const r of rs) addWarning(state.warnings, 'orphan-result')
   }
   return out
+}
+
+/**
+ * Give an entry a new id when an earlier entry has the same one. The ids come from
+ * three sources (line uuids, API message ids, ids made here), which can collide.
+ * @returns {number} how many ids were changed.
+ */
+function makeIdsUnique(entries) {
+  const last = new Map()
+  let changed = 0
+  for (const entry of entries) {
+    const { id } = entry
+    if (!last.has(id)) {
+      last.set(id, 1)
+      continue
+    }
+    let n = last.get(id) + 1
+    while (last.has(`${id}#${n}`)) n++
+    last.set(id, n)
+    entry.id = `${id}#${n}`
+    last.set(entry.id, 1)
+    changed++
+  }
+  return changed
 }
 
 // ---- size budget and truncation (section 5) ----
@@ -661,7 +710,8 @@ function applyBudget(entries, limits, warnings, truncation) {
 }
 
 /**
- * Derive the identity (section 6): title order, agent name, mode, cwd. Titles and
+ * Derive the identity (section 6): title order, agent name, mode, cwd. The text of a
+ * prompt is never a title, because titles are shown before the user agrees (AC-16). Titles and
  * agent names reach the model provider and the session list, so secrets in them are
  * masked whatever `redact.mode` says (T-14). `cleanTitle` does it before the cut:
  * afterwards no pattern finds the part that is left.
@@ -675,7 +725,6 @@ async function deriveIdentity(store, ref, tree, warnings) {
     [sidecarTitle, 'custom-title'],
     [latest.customTitle?.value, 'custom-title'],
     [latest.agentName?.value, 'agent-name'],
-    [latest.lastPrompt?.value, 'last-prompt'],
   ]
   let title = null
   let titleSource = 'none'
@@ -694,14 +743,14 @@ async function deriveIdentity(store, ref, tree, warnings) {
   const mode = typeof modeRaw === 'string' && MODE_PATTERN.test(modeRaw) ? modeRaw : null
 
   const permissionRaw = latest.permissionMode?.value
-  if (typeof permissionRaw === 'string' && MODE_PATTERN.test(permissionRaw)) {
-    addWarning(warnings, `permission-mode:${permissionRaw}`)
+  if (typeof permissionRaw === 'string') {
+    addWarning(warnings, `permission-mode:${PERMISSION_MODES.has(permissionRaw) ? permissionRaw : 'other'}`)
   }
 
   return {
     title, titleSource, agentName, mode,
-    cwdRecorded: typeof latest.cwd?.value === 'string' ? latest.cwd.value : null,
-    cwdRelocated: typeof latest.relocatedCwd?.value === 'string' ? latest.relocatedCwd.value : null,
+    cwdRecorded: recordedPath(latest.cwd?.value),
+    cwdRelocated: recordedPath(latest.relocatedCwd?.value),
   }
 }
 
@@ -753,6 +802,7 @@ export async function buildModel(store, ref, tree, selection, opts = {}) {
     readSidecars,
     maxSidecarReads: limits.maxSidecarReads,
     sidecarReads: 0,
+    badIds: 0,
   }
 
   const entries = []
@@ -770,10 +820,9 @@ export async function buildModel(store, ref, tree, selection, opts = {}) {
       if (firstAtMs === null || tsMs < firstAtMs) firstAtMs = tsMs
       if (lastAtMs === null || tsMs > lastAtMs) lastAtMs = tsMs
     }
-    if (typeof line.version === 'string') versions.add(line.version)
-    const model = line !== null && typeof line === 'object' && line.message !== null && typeof line.message === 'object' && typeof line.message.model === 'string'
-      ? line.message.model
-      : null
+    const version = cleanName(line.version)
+    if (version !== null) versions.add(version)
+    const model = cleanName(line.message?.model)
     if (model !== null) models.add(model)
 
     const node = pick.node
@@ -787,10 +836,12 @@ export async function buildModel(store, ref, tree, selection, opts = {}) {
       const message = line.message ?? {}
       const messageId = typeof message.id === 'string' ? message.id : null
       const apiBlockIndex = typeof line.apiBlockIndex === 'number' ? line.apiBlockIndex : null
+      const shownId = cleanName(messageId)
+      if (shownId !== messageId) ctx.badIds++
       const content = contentOf(message.content)
       entries.push({
-        kind: 'assistant', segment, id: messageId ?? node.uuid, tsMs,
-        apiMessageId: messageId, apiBlockIndex, model: typeof message.model === 'string' ? message.model : null,
+        kind: 'assistant', segment, id: shownId ?? node.uuid, tsMs,
+        apiMessageId: messageId, apiBlockIndex, model,
         blocks: assistantBlocks(content, ctx),
       })
       continue
@@ -798,7 +849,7 @@ export async function buildModel(store, ref, tree, selection, opts = {}) {
 
     if (node.type === 'attachment') {
       const attachment = line !== null && typeof line === 'object' ? line.attachment : null
-      const attType = attachment !== null && typeof attachment === 'object' && typeof attachment.type === 'string' ? attachment.type : null
+      const attType = cleanName(attachment?.type)
       if (attType === 'hook_blocking_error') addWarning(warnings, 'hook-blocked')
       else addWarning(warnings, `attachment-dropped:${attType ?? 'unknown'}`)
       continue
@@ -817,7 +868,7 @@ export async function buildModel(store, ref, tree, selection, opts = {}) {
       entries.push({ kind: 'summary', segment, id: node.uuid, tsMs, text: redactString(sanitizeText(lineText(line)), redactMode, undefined, warnings) })
     } else if (klass.class === 'tool_result') {
       const trBlock = content.blocks.find((b) => b.type === 'tool_result')
-      const callId = trBlock !== undefined && typeof trBlock.tool_use_id === 'string' ? trBlock.tool_use_id : (klass.callId ?? null)
+      const callId = cleanName(trBlock?.tool_use_id) ?? cleanName(klass.callId)
       entries.push(await toolResultEntry(store, ref, node, segment, tsMs, callId, trBlock?.is_error === true, trBlock?.content, ctx))
     } else if (klass.class === 'prompt') {
       entries.push({ kind: 'user', segment, id: node.uuid, tsMs, authority: 'user', blocks: promptBlocks(content, ctx) })
@@ -928,6 +979,10 @@ export async function buildModel(store, ref, tree, selection, opts = {}) {
     delete e.sidecarSkipped
   }
 
+  const skipped = new Map(tree.counts?.skipped ?? [])
+  for (let n = ctx.badIds + makeIdsUnique(paired); n > 0; n--) countType(skipped, 'bad-id')
+
+  const { compaction } = selection.plan
   const model = {
     schemaVersion: '1.1',
     source: {
@@ -937,7 +992,7 @@ export async function buildModel(store, ref, tree, selection, opts = {}) {
       mtimeMs: Math.floor(tree.mtimeMs ?? 0),
       stable: tree.stable !== false,
       linesRead: tree.counts?.linesRead ?? 0,
-      linesSkipped: Object.fromEntries(tree.counts?.skipped ?? []),
+      linesSkipped: Object.fromEntries(skipped),
       clientVersions: [...versions].sort(),
     },
     identity: {
@@ -954,7 +1009,7 @@ export async function buildModel(store, ref, tree, selection, opts = {}) {
     context: {
       mode: selection.plan.mode,
       summaryEntryId: selection.plan.summaryEntryId ?? null,
-      compaction: selection.plan.compaction ?? null,
+      compaction: compaction ? { ...compaction, trigger: cleanName(compaction.trigger) } : null,
       spliceBasis: 'inferred',
       preservedCount,
       postCount,

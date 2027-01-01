@@ -51,7 +51,7 @@ async function measure({ outDir, ref, limits }) {
     // The highest of the whole process, as the system counted it.
     peakRssMiB: Math.round(process.resourceUsage().maxRSS / 1024),
     peakHeapMiB: inMiB(heapPeak),
-    // What the index keeps; the import gate charges 200 bytes for a node.
+    // What the index keeps; the import gate charges 320 bytes for a node.
     indexMiB: result.ok ? inMiB(held) : null,
     bytesPerNode: result.ok ? Math.round(held / result.value.nodes.length) : null,
   }

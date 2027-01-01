@@ -65,7 +65,6 @@ function tailMeta(parsed) {
   let cwd = null
   let customTitle = null
   let agentName = null
-  let lastPrompt = null
   for (const line of parsed.lines) {
     const obj = parseLineObject(line.text)
     if (obj === null) continue
@@ -74,18 +73,17 @@ function tailMeta(parsed) {
     if (typeof obj.cwd === 'string') cwd = obj.cwd
     if (typeof obj.customTitle === 'string') customTitle = obj.customTitle
     if (typeof obj.agentName === 'string') agentName = obj.agentName
-    if (typeof obj.lastPrompt === 'string') lastPrompt = obj.lastPrompt
   }
-  return { lastAtMs, cwd, customTitle, agentName, lastPrompt }
+  return { lastAtMs, cwd, customTitle, agentName }
 }
 
-/** Title winner in 2.3 order, with secrets masked before the title is cut; `sidecarTitle` is the `custom-title.json` value. */
+/** Title winner in 2.3 order, with secrets masked before the title is cut; `sidecarTitle` is the `custom-title.json`
+ * value. The text of a prompt is never a title, because a list shows no message (AC-16). */
 function pickTitle(sidecarTitle, meta) {
   for (const [value, source] of [
     [sidecarTitle, 'custom-title'],
     [meta.customTitle, 'custom-title'],
     [meta.agentName, 'agent-name'],
-    [meta.lastPrompt, 'last-prompt'],
   ]) {
     const normalized = cleanTitle(value)
     if (normalized !== null) return { title: normalized, titleSource: source }

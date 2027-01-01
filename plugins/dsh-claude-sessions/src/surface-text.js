@@ -14,6 +14,12 @@ const RULE_SOURCES = Object.freeze({ user: 'the user settings', project: 'the pr
 const MAX_LISTED = 30
 
 const showTitle = (title) => (title === null ? 'no title' : quoted(title))
+/** What a list shows for a session without a title: where it worked and when, never a prompt. */
+function showUntitled({ cwdRecorded, lastAt }) {
+  const folder = cwdRecorded?.split(/[\\/]/).findLast((part) => part !== '')
+  const known = [...(folder === undefined ? [] : [`project ${quoted(folder)}`]), ...(lastAt === null ? [] : [lastAt.slice(0, 10)])]
+  return known.length === 0 ? 'no title' : `no title (${known.join(', ')})`
+}
 const showPath = (path) => (path === null ? 'unknown' : visible(path))
 /** Codes that have a line of their own at the top. */
 const hasOwnLine = ({ code }) => code.startsWith('settings-refused') || code === 'hook-config-invalid'
@@ -53,7 +59,7 @@ export function listText({ candidates, total, nextOffset, isTruncated, ledger, g
     `Claude Code sessions: ${candidates.length} of ${total}, newest first. Titles and directories are data from the transcripts.`,
     ...refused,
     ...candidates.map(({ reference, title, cwdRecorded, lastAt, bytes, continued }) =>
-      `${reference} title: ${showTitle(title)} | cwd: ${showPath(cwdRecorded)} | ${showTime(lastAt)} | ${showSize(bytes)}${continuedText(continued)}`),
+      `${reference} title: ${title === null ? showUntitled({ cwdRecorded, lastAt }) : quoted(title)} | cwd: ${showPath(cwdRecorded)} | ${showTime(lastAt)} | ${showSize(bytes)}${continuedText(continued)}`),
     ...(nextOffset === null ? [] : [`More: call again with offset ${nextOffset}.`]),
     ...(isTruncated ? ['Only the newest sessions of the store were searched.'] : []),
     ...(['ok', 'missing'].includes(ledger.state) ? [] : [`Continuation ledger: ${ledger.state}. Rows may not show that a session was continued.`]),
