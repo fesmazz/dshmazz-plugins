@@ -62,7 +62,8 @@ test('the third of three previews at once is busy before a line is read', async 
   const [first, second] = candidates.map(({ reference }, n) => (n < 2 ? setup.call('preview', { session: reference }) : null))
   await two.promise
   assert.equal((await setup.call('preview', { session: candidates[2].reference })).code, 'busy')
-  assert.deepEqual(scans, [uuidOf(0), uuidOf(1)])
+  // The two previews look at their files at the same time, so either can be first here.
+  assert.deepEqual([...scans].sort(), [uuidOf(0), uuidOf(1)].sort())
   release.resolve()
   assert.deepEqual([(await first).ok, (await second).ok], [true, true])
   assert.equal((await setup.call('preview', { session: candidates[2].reference })).ok, true)

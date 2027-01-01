@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { hasLongMarkRun, normalizeTitle, normalizeUnicode, truncateUtf8, utf8ByteLength } from '../src/text.js'
 import { runLines } from './fixtures/golden-harness.js'
 import './helpers/umask.js'
+import { startWork } from './helpers/work-time.js'
 
 // AC-16: titles are normalized to 80 UTF-8 bytes with no ESC, CSI/OSC, control
 // or bidi characters. This file covers the `text.js` cases; WP-14 extends it
@@ -183,10 +184,9 @@ test('normalizeUnicode is String.normalize up to 32 marks in a row and linear be
   assert.deepEqual([hasLongMarkRun(marks(16)), hasLongMarkRun(`${marks(16)}\u0301`)], [false, true])
   // The halfwidth sound marks are letters until NFKC turns them into marks.
   for (const [text, form] of [[marks(1 << 19), 'NFC'], [marks(1 << 19), 'NFKC'], [`a${'\uff9e\u0301'.repeat(1 << 19)}`, 'NFKC']]) {
-    const started = process.hrtime.bigint()
+    const done = startWork()
     const normalized = normalizeUnicode(`${text}z`, form)
-    const ms = Number(process.hrtime.bigint() - started) / 1e6
-    assert.ok(ms < 500, `${form}: ${Math.round(ms)} ms`)
+    done(form)
     assert.ok(normalized.endsWith('z') && normalized.length > text.length - 3)
   }
 })

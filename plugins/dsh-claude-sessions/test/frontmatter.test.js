@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { cleanLine, parseFrontmatter } from '../src/agents-skills.js'
+import { startWork } from './helpers/work-time.js'
 
 // instructions-and-settings.md section 6: a restricted parser, not YAML.
 
@@ -74,12 +75,12 @@ test('the body is what follows the header, also with CRLF and a byte-order mark'
 })
 
 test('hostile headers neither throw nor take long', () => {
-  const started = process.hrtime.bigint()
+  const done = startWork()
   const size = 16 * 1024 - 20
   for (const value of ['"'.repeat(size), "'".repeat(size), '\\"'.repeat(size / 2), `[${'"a",'.repeat(size / 4 - 1)}`, `[${','.repeat(size - 2)}]`, `[${"'".repeat(size - 2)}]`, ' '.repeat(size), `a${' #'.repeat(size / 2 - 1)}`, '['.repeat(size)]) {
     assert.notEqual(parse(`description: ${value}`), undefined)
   }
-  assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 2000)
+  done()
 })
 
 test('display text is one line without control or bidi characters, cut on a code point', () => {

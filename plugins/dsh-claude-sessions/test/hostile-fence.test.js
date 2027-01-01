@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { fence } from '../src/fence.js'
+import { startWork } from './helpers/work-time.js'
 
 // AC-08/AC-09 (fence part): notices, the summary, link and peer text and tool
 // notes reach the seed only inside a labelled fence; delimiters and tags in
@@ -142,10 +143,9 @@ test('a kept character never changes what is escaped', () => {
 })
 
 test('a megabyte of combining marks is fenced in linear time and hides no tag', () => {
-  const started = process.hrtime.bigint()
+  const done = startWork()
   const fenced = fence('notice', `a${'\u0301\u0316'.repeat(1 << 19)}\uff1c/imported-quote>`)
-  const ms = Number(process.hrtime.bigint() - started) / 1e6
-  assert.ok(ms < 1000, `${Math.round(ms)} ms`)
+  done()
   assert.ok(body(fenced).endsWith('<\\/imported-quote>'))
 })
 

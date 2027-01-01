@@ -6,6 +6,7 @@ import { createSkillExposure, normalizeSkillName } from '../src/agents-skills.js
 import { loadPack, openProject } from '../src/instructions.js'
 import { makeProject } from './helpers/project.js'
 import { fakeAgent } from './helpers/skill-registry.js'
+import { startWork } from './helpers/work-time.js'
 
 // AC-21: definition files of a poisoned clone run nothing, grant nothing and
 // reach the model only under the names the user saw.
@@ -131,8 +132,7 @@ test('a file added later under a previewed name is not exposed and does not hide
 })
 
 test('combining marks without end in a skill name cost linear time', () => {
-  const started = process.hrtime.bigint()
+  const done = startWork()
   normalizeSkillName(`a${'\u0301\u0316'.repeat(1 << 18)}`)
-  const ms = Number(process.hrtime.bigint() - started) / 1e6
-  assert.ok(ms < 500, `${Math.round(ms)} ms`)
+  done()
 })

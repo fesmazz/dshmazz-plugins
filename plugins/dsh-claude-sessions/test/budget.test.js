@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { runLines } from './fixtures/golden-harness.js'
+import { buildModelForScenario, runLines } from './fixtures/golden-harness.js'
 import './helpers/umask.js'
 
 // AC-14 (context-reconstruction.md section 5): the size budget. Per-block caps
@@ -150,4 +150,20 @@ test('a result cut by several rules keeps its first size and one whole note', as
   assert.deepEqual(tr.truncated, { originalBytes: 9000 })
   assert.equal(tr.blocks.length, 2)
   assert.equal(tr.blocks[1].text, '[truncated: 9000 bytes in the original; the start and the end of each cut text are shown]')
+})
+
+test('scenario G18: 2000 turns under a small budget keep the newest whole turns', async () => {
+  const budgetBytes = 64 * 1024
+  const whole = await buildModelForScenario('G18')
+  const { entries, context: { truncation } } = await buildModelForScenario('G18', { opts: { budgetBytes } })
+  const [note, ...kept] = entries
+  assert.deepEqual([note.kind, note.noticeKind], ['notice', 'other'])
+  assert.deepEqual(truncation.reasons, ['turn-drop'])
+  assert.equal(truncation.entriesDropped, whole.entries.length - kept.length)
+  assert.match(note.text, new RegExp(`^${truncation.entriesDropped} earlier entries`))
+  // The end of the history, from a prompt on, so no turn is cut in two.
+  assert.deepEqual(kept, whole.entries.slice(-kept.length))
+  assert.deepEqual([kept[0].kind, kept.at(-1).kind], ['user', 'assistant'])
+  const bytes = kept.flatMap(({ blocks }) => blocks).reduce((sum, { text }) => sum + text.length, 0)
+  assert.ok(bytes <= budgetBytes && bytes > budgetBytes / 2, `${bytes} bytes`)
 })

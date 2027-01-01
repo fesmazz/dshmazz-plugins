@@ -14,7 +14,7 @@
  *
  * Usage:
  *   node test/fixtures/make-transcript.js --out <dir> [--scenario <id> | --all]
- *       [--seed <n>] [--bytes <n>[K|M]] [--update-golden]
+ *       [--seed <n>] [--bytes <n>[K|M] [--line-bytes <n>]] [--update-golden]
  *
  * API:
  *   generate({scenario, seed, outDir}) ->
@@ -980,10 +980,49 @@ export function generate({ scenario, seed = 1, outDir }) {
 }
 
 /**
- * `--bytes` scale output: repeat plain turns through a write stream until the
- * target size is reached, never holding the file in memory.
+ * The mean line of the largest transcript that was observed: 450 MB in 176k lines
+ * (transcript-reader.md, `limits.maxNodes`).
  */
-export async function generateScale({ outDir, seed = 1, bytes }) {
+export const REAL_LINE_BYTES = 2600
+/** Its longest line, and how often the generator writes one of that length. */
+const LONGEST_LINE_BYTES = 2.3 * 1024 * 1024
+const LONGEST_LINE_EVERY = 50 * 1024 * 1024
+/** Most lines are short and a few are long; the mean of the factors is 1. */
+const LINE_FACTORS = [...Array(16).fill(0.25), ...Array(3).fill(2), 10]
+/** Bytes of a line of the scale output besides its text. */
+const LINE_FRAME_BYTES = 450
+
+/** A source of neutral texts of a given length, cut from one long text. */
+function textSource(g) {
+  const pool = g.text(LONGEST_LINE_BYTES / 8)
+  return (length) => {
+    const size = Math.min(Math.max(1, Math.floor(length)), pool.length)
+    const from = Math.floor(g.rng() * (pool.length - size))
+    return pool.slice(from, from + size)
+  }
+}
+
+/** The texts of the scale output: short ones, or a mix with the mean line length `lineBytes`. */
+function scaleTexts(g, lineBytes) {
+  if (lineBytes === undefined) return () => g.text()
+  const textOf = textSource(g)
+  let untilLongest = 0
+  return () => {
+    const wanted = lineBytes * LINE_FACTORS[Math.floor(g.rng() * LINE_FACTORS.length)]
+    untilLongest += lineBytes
+    if (untilLongest < LONGEST_LINE_EVERY) return textOf(wanted - LINE_FRAME_BYTES)
+    untilLongest = 0
+    return textOf(LONGEST_LINE_BYTES)
+  }
+}
+
+/**
+ * `--bytes` scale output: repeat plain turns through a write stream until the
+ * target size is reached, never holding the file in memory. Lines have about 500
+ * bytes; with `lineBytes` they have that length on average, and a spread like that
+ * of a real transcript.
+ */
+export async function generateScale({ outDir, seed = 1, bytes, lineBytes }) {
   const g = new Gen(seed, 'scale')
   const cwd = '/Users/example/work/demo-scale'
   const folderKey = mapFolderName(cwd)
@@ -994,32 +1033,35 @@ export async function generateScale({ outDir, seed = 1, bytes }) {
   const abs = join(outDir, rel)
   mkdirSync(dirname(abs), { recursive: true })
   const ws = createWriteStream(abs)
+  const nextText = scaleTexts(g, lineBytes)
   let written = 0
+  let lines = 0
   let parent = null
   while (written < bytes) {
-    const u = userPrompt(g, parent, g.text())
-    const a = assistantText(g, u.uuid, g.text())
+    const u = userPrompt(g, parent, nextText())
+    const a = assistantText(g, u.uuid, nextText())
     const chunk = `${JSON.stringify(u)}\n${JSON.stringify(a)}\n`
     if (!ws.write(chunk)) await once(ws, 'drain') // backpressure; rejects on error
     written += Buffer.byteLength(chunk)
+    lines += 2
     parent = a.uuid
   }
   ws.end()
   await once(ws, 'close') // resolves when the stream closes; rejects on error
-  return { folderKey, transcriptId: uuid, files: [rel], manifest: { ids: g.ids.slice(), links: [] }, bytes: written }
+  return { folderKey, transcriptId: uuid, files: [rel], manifest: { ids: g.ids.slice(), links: [] }, bytes: written, lines }
 }
 
 // ---- CLI ----
 function parseBytes(s) {
   const m = /^(\d+)([KkMm]?)$/.exec(s)
-  if (!m) throw new Error(`invalid --bytes value "${s}" (use <n>, <n>K or <n>M)`)
+  if (!m) throw new Error(`invalid number of bytes "${s}" (use <n>, <n>K or <n>M)`)
   const n = Number(m[1])
   const unit = m[2].toUpperCase()
   return unit === 'K' ? n * 1024 : unit === 'M' ? n * 1024 * 1024 : n
 }
 
 function parseArgs(argv) {
-  const opts = { outDir: null, scenario: null, all: false, seed: 1, bytes: null, updateGolden: false }
+  const opts = { outDir: null, scenario: null, all: false, seed: 1, bytes: null, lineBytes: undefined, updateGolden: false }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (a === '--out') opts.outDir = argv[++i]
@@ -1027,6 +1069,7 @@ function parseArgs(argv) {
     else if (a === '--all') opts.all = true
     else if (a === '--seed') opts.seed = Number(argv[++i])
     else if (a === '--bytes') opts.bytes = parseBytes(argv[++i])
+    else if (a === '--line-bytes') opts.lineBytes = parseBytes(argv[++i])
     else if (a === '--update-golden') opts.updateGolden = true
     else throw new Error(`unknown argument: ${a}`)
   }
@@ -1043,7 +1086,7 @@ async function main() {
     return
   }
   if (opts.bytes != null) {
-    const r = await generateScale({ outDir: opts.outDir, seed: opts.seed, bytes: opts.bytes })
+    const r = await generateScale({ outDir: opts.outDir, seed: opts.seed, bytes: opts.bytes, lineBytes: opts.lineBytes })
     console.log(`generated scale file: ${r.files.length} file(s), ${r.bytes} byte(s)`)
     return
   }
