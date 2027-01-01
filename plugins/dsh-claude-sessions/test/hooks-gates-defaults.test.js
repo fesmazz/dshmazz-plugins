@@ -47,7 +47,7 @@ test('an unknown key below hooks warns and refuses the gate it names, or all gat
     [{ hooks: { stopGate: { enabled: true } } }, stop], [{ 'hooks.stopGate': { enabled: true } }, stop], [{ 'hooks.stopGate.enable': true }, stop], [{ 'hooks.stopGate.maxLines': 5 }, stop],
     [{ hooks: { 'stopGate.enabled': true } }, stop], [{ hooks: { stopGate: true } }, stop], [{ 'hooks.stopGate': null }, stop], [{ 'hooks.stopGate.tools.0': 'write' }, stop],
     [{ 'hooks.stopGate.enabled': false, 'hooks.stopGate.maxLines': 5 }, stop], [{ hooks: { stopGate: {}, costJustification: {} } }, [...stop, ...cost]], [{ 'hooks.costJustification.command': 'x' }, cost],
-    [{ hooks: true }, all], [{ hooks: null }, all], [{ hooks: {} }, all], [{ hooks: [{ stopGate: {} }] }, all], [{ hooks: { scope: 'all' } }, all], [{ 'hooks.': 1 }, all],
+    [{ hooks: true }, all], [{ hooks: [] }, all], [{ hooks: [{ stopGate: {} }] }, all], [{ hooks: { scope: 'all' } }, all], [{ 'hooks.': 1 }, all],
     [{ 'hooks.other.enabled': true }, all], [{ 'hooks.stopgate.enabled': true }, all], [{ 'hooks.toString': 1 }, all],
     [{ hook: { stopGate: { enabled: true } } }, []], [{ 'policy.hooks.x': 1 }, []],
   ]
@@ -57,6 +57,30 @@ test('an unknown key below hooks warns and refuses the gate it names, or all gat
     assert.equal(warnings.length, 1, JSON.stringify(row))
   }
   assert.match(read({ hooks: {} }).warnings[0], /^unknown key "hooks" \(.*"hooks\.stopGate\.enabled"/)
+})
+
+test('an empty hooks key asks for no gate and is no mistake of one', async (t) => {
+  for (const hooks of [{}, null]) {
+    const { ctx, hooks: registered, codes } = makePolicy(t, { config: { 'policy.enforceProjectRules': false, hooks } })
+    assert.deepEqual([Object.values(registered.gates), ctx.tools.guards, codes], [['off', 'off', 'off'], [], []])
+    assert.equal(gateOf({ hooks, 'hooks.stopGate.enabled': true }, 'stopGate').state, 'on')
+  }
+})
+
+test('keys in the wrong form that only say enabled: false block no tool and are reported', async (t) => {
+  const off = { enabled: false }
+  for (const row of [{ hooks: { stopGate: off } }, { 'hooks.stopGate': off }, { hooks: { 'stopGate.enabled': false } }, { hooks: { stopGate: off, modelPolicy: off } }, { hooks: off }, { hooks: { other: off } }]) {
+    const { ctx, hooks, codes, logged } = makePolicy(t, { config: { 'policy.enforceProjectRules': false, ...row } })
+    assert.deepEqual([Object.values(hooks.gates), ctx.tools.guards], [['off', 'off', 'off'], []], JSON.stringify(row))
+    assert.deepEqual([codes, logged], [['hook-config-invalid'], ['claude-sessions: hook-config-invalid']], JSON.stringify(row))
+  }
+  const refusedIn = (row) => read(row).gates.filter(({ state }) => state === 'refused').map(({ name }) => name)
+  assert.deepEqual(refusedIn({ hooks: { stopGate: off, costJustification: { enabled: true } } }), ['costJustification'])
+  for (const stopGate of [{ enabled: false, maxAddedLines: 5 }, { enabled: 'false' }, { enabled: null }, { enabled: 0 }]) assert.deepEqual(refusedIn({ hooks: { stopGate } }), ['stopGate'], JSON.stringify(stopGate))
+})
+
+test('registerHooks refuses to run without the look-up of roots', (t) => {
+  for (const subagents of [undefined, {}]) assert.throws(() => makePolicy(t, { hooks: { subagents } }), /registerHooks needs subagents/)
 })
 
 test('a gate that is refused for an unknown key also covers the tools of the wrong form', () => {

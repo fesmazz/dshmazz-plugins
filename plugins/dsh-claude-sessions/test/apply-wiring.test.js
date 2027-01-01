@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { setTimeout } from 'node:timers/promises'
 import { createAgent } from './fakes/dsh.js'
 import { applyPlugin } from './helpers/apply.js'
-import { importedSession } from './helpers/delivery.js'
+import { importedSession, skillFile, skillOf } from './helpers/delivery.js'
 import { plain, writeTranscript } from './helpers/service.js'
 
 // What `apply` hands to the rules, the gates and the tools. The modules have tests
@@ -78,6 +78,29 @@ test('the plugin row reaches the gates as it was written', async (t) => {
   for (const name of ['subagent', 'write', 'edit', 'bash']) assert.equal((await run(agent, name, {})).code, 'hook-config-invalid', name)
   assert.equal((await run(agent, 'read', { file_path: 'a' })).ran, true)
   assert.ok(logged.includes('claude-sessions: hook-config-invalid'))
+})
+
+test('the tools show the state of the gates', async (t) => {
+  const { ctx, tree } = applyPlugin(t, { config: { ...STOP, 'hooks.costJustification.enabled': 'yes' } })
+  writeTranscript(tree.store, plain(tree.project))
+  const agent = { session: { id: 's', header: {} } }
+  const { gates } = await ctx.tools.get('claude_sessions_list').execute({}, { agent, signal: new AbortController().signal })
+  assert.deepEqual(gates, { stopGate: 'on', costJustification: 'refused', modelPolicy: 'off' })
+})
+
+test('a subagent gets the rules of a parent that is only in the store', async (t) => {
+  const { ctx, tree, openChild, run } = applyPlugin(t, { rules: { deny: ['Bash'] } })
+  const { id, header, events } = importedSession(1, tree.project)
+  const handle = await ctx.sessionPersistence.create(header)
+  await handle.append(events)
+  await handle.close()
+  assert.equal((await run(await openChild('child', id), 'bash', { command: 'ls' })).code, 'rule-deny')
+})
+
+test('the previewed skills of a continued Session are offered to its agent', async (t) => {
+  const { tree, open } = applyPlugin(t, { files: { 'work/app/.claude/skills/one/SKILL.md': skillFile('one') } })
+  const agent = await open(importedSession(1, tree.project, { skills: [skillOf('one')] }))
+  assert.deepEqual(agent.skills.map(({ name }) => name), ['one'])
 })
 
 test('rules and instructions work without a store and without a user Claude folder', async (t) => {

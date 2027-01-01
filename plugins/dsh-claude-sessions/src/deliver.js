@@ -24,10 +24,9 @@
  * returns nothing.
  */
 
-import { createSkillExposure } from './agents-skills.js'
 import { registerCodes } from './codes.js'
 import { NOTICE_WINDOW, SOURCE_KIND, hasMarkerLine, markerLine, noticeTextOf, readLinked, readMarker, readSkillEntries } from './continuation.js'
-import { loadPack as loadProjectPack, openProject } from './instructions.js'
+import { loadPack as loadProjectPack } from './instructions.js'
 import { degradedText, escapeInterpolation, instructionText, missingToolLines } from './notice-template.js'
 import { isErr } from './result.js'
 
@@ -358,8 +357,7 @@ function endsBefore(work, signal) {
 }
 
 function createLoader(services, count) {
-  const { config, seam, home, tools, persistence, linkText = () => '', loadPack = loadProjectPack, deadline = (ms) => AbortSignal.timeout(ms) } = services
-  const { exposeSkills = createSkillExposure({ config, openProject: (cwdLocal) => openProject({ cwdLocal, config, home }, seam) }).exposeSkills } = services
+  const { config, seam, home, tools, persistence, exposeSkills, linkText = () => '', loadPack = loadProjectPack, deadline = (ms) => AbortSignal.timeout(ms) } = services
   /** The running reads of stored parents by Session id, for siblings that are created together. */
   const parentReads = new Map()
   const limits = { maxBytes: config['delivery.maxBytes'], maxToolLines: config['toolMap.noticeMaxLines'] }
@@ -520,7 +518,7 @@ function createLoader(services, count) {
     for (let step = 0; step < MAX_ANCESTORS; step++) last = parentOf(last) ?? last
     if (!isSubagent(last) || parentOf(last) !== undefined) return
     // The next agent tries again and does not wait for a read that hangs.
-    if (!await isInTime(linkStored(last, signal), signal)) parentReads.clear()
+    if (!await isInTime(linkStored(last, signal), signal) && !signal?.aborted) parentReads.clear()
   }
 
   /**
@@ -587,7 +585,7 @@ function canReadMarker(sessions) {
  *   lines on the linked sessions, `textFor` of `createLinkBoard`.
  * @param {string} [services.home]
  * @param {Function} [services.loadPack] - default `loadPack` of instructions.js.
- * @param {Function} [services.exposeSkills] - default that of `createSkillExposure`.
+ * @param {Function} services.exposeSkills - that of `createSkillExposure`.
  * @param {(code: string) => void} [services.count] - receives each diagnostic code.
  * @param {(ms: number) => AbortSignal} [services.deadline]
  * @param {boolean} [services.hasInterpolationSwitch] - false for a DSH whose

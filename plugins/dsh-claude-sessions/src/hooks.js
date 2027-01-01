@@ -105,8 +105,9 @@ function createReport(ctx, count) {
  *   `ctx.workingDirectory`: the directory the tools of a Session work in now. This and
  *   the next two are looked up on each call by `apply`, so they can be loaded later;
  *   a method then gives undefined until its service is there.
- * @param {{rootOf: (agent: object) => object}} [services.subagents] - `ctx.subagents`:
- *   an agent whose root is another one may not reset the stop gate.
+ * @param {{rootOf: (agent: object) => object}} services.subagents - `ctx.subagents`:
+ *   an agent whose root is another one may not reset the stop gate. Required, because
+ *   without it nothing would show that this check is gone.
  * @param {{turnBoundaryOf: (session: object) => object}} [services.agents] - `ctx.agents`:
  *   the turn of a denial. Without it a denial in a cancelled turn counts for the next one.
  * @param {(code: string) => void} [services.count] - receives each diagnostic code.
@@ -121,6 +122,7 @@ export function registerHooks(ctx, services) {
   for (const name of ['governedBy', 'rootIdOf']) {
     if (typeof services[name] !== 'function') throw new TypeError(`registerHooks needs ${name}`)
   }
+  if (typeof services.subagents?.rootOf !== 'function') throw new TypeError('registerHooks needs subagents')
   const report = createReport(ctx, count)
   const disposers = []
   if (config['policy.enforceProjectRules']) {
