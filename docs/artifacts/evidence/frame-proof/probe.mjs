@@ -24,6 +24,8 @@ export const CSP = [
   'img-src data:', 'font-src data:', "connect-src 'none'", "frame-src 'none'",
   "form-action 'none'", "base-uri 'none'",
 ].join('; ')
+/** Only in the header: a meta element ignores it. */
+export const HEADER_CSP = `${CSP}; frame-ancestors 'self'; sandbox allow-scripts`
 export const MODES = ['control', 'guarded', 'guarded-allowlist']
 
 // Each case is the body of a page an agent could have written. U = address to reach.
@@ -132,7 +134,7 @@ export async function start({ host = '127.0.0.1', port = 0 } = {}) {
     if (a === 'doc' && known) {
       if (mode === 'control') return send(inner(t, mode, name))
       return send(outer(t, mode, [name]), undefined, {
-        'content-security-policy': `${CSP}; sandbox allow-scripts`, 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer',
+        'content-security-policy': HEADER_CSP, 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer',
         ...mode === 'guarded-allowlist' ? { 'connection-allowlist': '()' } : {},
       })
     }
@@ -169,7 +171,7 @@ async function selfTest() {
   try {
     for (const c of Object.keys(CASES)) {
       const r = await fetch(`${base}/doc/guarded/${c}`); const body = await r.text()
-      assert.equal(r.headers.get('content-security-policy'), `${CSP}; sandbox allow-scripts`, c)
+      assert.equal(r.headers.get('content-security-policy'), HEADER_CSP, c)
       assert.equal(body.match(/<iframe sandbox="allow-scripts" srcdoc=/g).length, 1, c)
       assert.ok(!body.split('srcdoc="')[1].split('"')[0].includes('<script src="'), c)
     }

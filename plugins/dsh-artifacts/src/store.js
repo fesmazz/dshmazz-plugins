@@ -11,7 +11,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { failure } from './codes.js'
 import {
-  artifactBytes, FORMAT, formatMeta, IMAGE_TYPES, isArtifactId, isImageName, isLibraryList, isSameContent, isSessionId, isStorableText, isTitle, isWorkspace, KINDS, versionBytes,
+  artifactBytes, FORMAT, formatMeta, IMAGE_TYPES, isArtifactId, isImageName, isLibraryList, isSameContent, isSessionId, isNewTitle, isStorableText, isWorkspace, KINDS, versionBytes,
 } from './model.js'
 import { ok } from './result.js'
 import { createStoreFiles, Refusal, sha256 } from './store-fs.js'
@@ -55,7 +55,7 @@ function assertId(id) {
   if (!isArtifactId(id)) throw new Refusal('not-found')
 }
 
-const TITLE_RULE = 'one line of 1 to 120 characters without hidden ones'
+const TITLE_RULE = 'one line of 1 to 120 characters without hidden ones, such as U+200D, which joins some emoji'
 const TEXT_RULE = 'text without a NUL character and without broken characters'
 
 /** What a caller gives for a version, checked and with sizes and hashes. */
@@ -211,7 +211,7 @@ export function createStore({ dataRoot, limits, now = Date.now, backend, lockWai
       return write(async () => {
         assertInput(input)
         const { title, html, workspace, sessionId, kind = 'page' } = input
-        assertField(isTitle(title), 'title', TITLE_RULE)
+        assertField(isNewTitle(title), 'title', TITLE_RULE)
         assertField(html !== undefined, 'html', TEXT_RULE)
         assertField(isWorkspace(workspace), 'workspace', 'the full path of a folder')
         assertField(isSessionId(sessionId), 'sessionId', 'the id of a Session')
@@ -246,7 +246,7 @@ export function createStore({ dataRoot, limits, now = Date.now, backend, lockWai
         const { id, baseVersion, title, html, libraries, assets } = input
         assertId(id)
         assertField(typeof baseVersion === 'number', 'baseVersion', 'the number of the latest version')
-        assertField(title === undefined || isTitle(title), 'title', TITLE_RULE)
+        assertField(title === undefined || isNewTitle(title), 'title', TITLE_RULE)
         assertField([title, html, libraries, assets].some((value) => value !== undefined), 'html', 'given, or a title, libraries or images')
         const given = readContent(input)
         const root = await existingRoot()
@@ -365,6 +365,27 @@ export function createStore({ dataRoot, limits, now = Date.now, backend, lockWai
         const rank = ({ updatedAt = '' }) => updatedAt
         return { rows: rows.sort((a, b) => (rank(a) === rank(b) ? (a.id < b.id ? -1 : 1) : (rank(a) > rank(b) ? -1 : 1))) }
       }, 'store-place-unsafe')
+    },
+
+    /** Whether the store folder can be used now; one that does not exist yet can. */
+    place() {
+      return answer(async () => {
+        await files.openRoot()
+        return {}
+      }, 'store-place-unsafe')
+    },
+
+    /**
+     * The real path of a Session's folder, by which artifacts know their workspace (TL-1).
+     * @param {unknown} folder - the `cwd` of the Session header.
+     * @returns {Promise<object>} `workspace`, or `no-workspace`.
+     */
+    workspaceOf(folder) {
+      return answer(async () => {
+        const workspace = isWorkspace(folder) ? await files.realFolder(folder) : undefined
+        if (!isWorkspace(workspace)) throw new Refusal('no-workspace')
+        return { workspace }
+      }, 'no-workspace')
     },
 
     /** The change number of this start (ST-18). */

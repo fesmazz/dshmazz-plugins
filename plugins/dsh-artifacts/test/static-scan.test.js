@@ -59,9 +59,50 @@ test('a network global is refused outside the browser file', () => {
     "await fetch('https://x')", 'const get = fetch', 'run(fetch)', 'globalThis.fetch(x)', 'globalThis?.fetch(x)', "globalThis['fet' + 'ch'](x)", "new WebSocket('wss://x')", "new EventSource('https://x')", '/* x */ fetch(x)', 'new XMLHttpRequest()',
   ]) {
     for (const file of ['src/tool.js', 'src/proxy.js', 'index.js']) assert.ok(isRefused(text, file), `${file}: ${text}`)
-    if (!text.includes('[')) assert.ok(!isRefused(text, 'client.js'), text)
+    assert.ok(isRefused(text, 'client.js') || text.includes('['), text)
   }
   for (const text of ['ctx.connection.fetch.register(route)', 'const route = { path, fetch: answer }', '// fetch the page\n', '/**\n * fetch of a route\n */', "const name = 'fetch'", 'prefetch(x)']) assert.ok(!isRefused(text), text)
+})
+
+const ADDRESS = 'function addressOf(route, query = {}) {\n  const url = new URL(`api/dsh-artifacts/${route}`, document.baseURI)\n  return url.href\n}\n'
+
+test('SA-5: the browser file has one way to the network, and it leads to the routes of this plugin', () => {
+  assert.ok(!isRefused(`${ADDRESS}await fetch(addressOf(route), {})`, 'client.js'))
+  for (const text of [
+    `${ADDRESS}fetch(addressOf('a')); fetch(addressOf('b'))`, `${ADDRESS}fetch('https://x')`, `${ADDRESS}fetch(title)`, `${ADDRESS}fetch(addressOf)`, `${ADDRESS}window.fetch(addressOf(x))`, `${ADDRESS}new WebSocket(addressOf(x))`, 'fetch(addressOf(x))',
+    `${ADDRESS.replace('document.baseURI', 'title')}fetch(addressOf(x))`, `${ADDRESS.replace('api/dsh-artifacts/', '')}fetch(addressOf(x))`, `${ADDRESS}${ADDRESS}fetch(addressOf(x))`,
+  ]) assert.ok(isRefused(text, 'client.js'), text)
+})
+
+test('SA-5: an address that is asked or opened without a network global is refused', () => {
+  for (const text of ["new Image().src = '//x'", 'const image = new Image', 'location.href = title', 'location = title', 'window.location=x', 'document.location.href=x', 'location.assign(x)', 'location.replace(x)', 'window.open(x)']) {
+    for (const file of ['client.js', 'src/page.js']) assert.ok(isRefused(text, file), `${file}: ${text}`)
+  }
+  for (const text of ['location.href === x', 'const { href } = location', '// new Image', 'allocation = 1', 'new ImageData(1, 1)']) assert.ok(!isRefused(text, 'client.js'), text)
+})
+
+test('SA-5: a frame needs the sandbox allow-scripts and nothing more', () => {
+  const element = (attributes) => `h('iframe', { src, ${attributes} title: t('x'), style: S.frame })`
+  assert.ok(!isRefused(element("sandbox: 'allow-scripts',"), 'client.js'))
+  for (const attributes of ['', "sandbox: 'allow-scripts allow-popups',", "sandbox: '',", 'sandbox,', 'sandbox: rights,', "sandbox: 'allow-scripts' + more,", "sandbox: 'allow-scripts', sandbox: x,", "sandbox: 'allow-scripts', ...more,"]) assert.ok(isRefused(element(attributes), 'client.js'), attributes)
+  for (const text of ["h('iframe')", "h('iframe', props)", "document.createElement('iframe')", 'h(`iframe`, { src })']) assert.ok(isRefused(text, 'client.js'), text)
+  const tag = (attributes) => `const page = \`<iframe ${attributes} title="Page" srcdoc="\${text}"></iframe>\``
+  for (const file of ['client.js', 'src/page.js']) {
+    assert.ok(!isRefused(tag('sandbox="allow-scripts"'), 'src/page.js'))
+    for (const attributes of ['', 'sandbox', 'sandbox=""', 'sandbox="allow-scripts allow-popups"', 'sandbox="${rights}"', 'data-sandbox="allow-scripts"', 'sandbox="allow-forms" sandbox="allow-scripts"']) assert.ok(isRefused(tag(attributes), file), `${file}: ${attributes}`)
+  }
+})
+
+test('raw HTML and script addresses are refused in the browser file', () => {
+  for (const text of ['<div dangerouslySetInnerHTML={x} />', 'node.innerHTML = title', 'node.outerHTML = x', "node.insertAdjacentHTML('beforeend', x)", 'document.write(x)', 'document.writeln(x)', 'range.createContextualFragment(x)', 'new DOMParser()', "h('iframe', { srcDoc: x })", "const href = 'javascript:x'"]) assert.ok(isRefused(text, 'client.js'), text)
+  for (const text of ["h('p', null, title)", 'node.textContent = title', "h('iframe', { src, sandbox: 'allow-scripts' })", '// no innerHTML here']) assert.ok(!isRefused(text, 'client.js'), text)
+})
+
+test('a page with the origin of DSH and a route without a login are refused everywhere', () => {
+  for (const file of ['client.js', 'src/page.js', 'src/routes.js', 'index.js']) {
+    assert.ok(isRefused("const sandbox = 'allow-scripts allow-same-origin'", file), file)
+    assert.ok(isRefused('ctx.webServer.register(route)', file), file)
+  }
 })
 
 test('programs, workers, packages and loading at run time are refused everywhere', () => {
@@ -73,6 +114,11 @@ test('programs, workers, packages and loading at run time are refused everywhere
   ]) for (const file of ['src/store-fs.js', 'src/launcher.js', 'src/proxy.js', 'index.js', 'client.js']) assert.ok(isRefused(text, file), `${file}: ${text}`)
   assert.ok(!isRefused("const react = require('react')", 'client.js'))
   assert.ok(isRefused("const react = require('react')", 'index.js'))
+  // The parameter by which DSH gives `require` is no use of it.
+  const wrapper = (body) => `load({\n  factory(require) {\n    ${body}\n  },\n})`
+  assert.ok(!isRefused(wrapper("const react = require('react')"), 'client.js'))
+  for (const body of ['const load = require', 'run(require)', 'factory(require)', "require('fs')"]) assert.ok(isRefused(wrapper(body), 'client.js'), body)
+  assert.ok(isRefused(wrapper(''), 'src/tool.js'))
   assert.ok(!isRefused("import x from '../index.js'"))
 })
 

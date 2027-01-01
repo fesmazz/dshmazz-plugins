@@ -6,10 +6,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
-First version, 0.1.0, in development. The plugin adds nothing to DSH yet. Plan and specifications: [docs/artifacts](../../docs/artifacts/README.md).
+First version, 0.1.0, in development. No browser engine has passed the frame proof yet, so no page is shown; source and download work. Plan and specifications: [docs/artifacts](../../docs/artifacts/README.md).
 
 ### Added
 
 - **Package.** Bundle files, checks of the documents and of the code (only named files may use the file system or open a port, and none may start a program).
 - **Contracts.** Settings with their ranges, error codes, the shape of a stored artifact, and stand-ins of the DSH services of 0.2.2-rc.5 and 0.4.0-rc.2 for tests. The browser and computer parts are off by default.
 - **Store.** Artifacts and their versions as private files in the DSH data folder: create, update on a base version, restore, delete, read and list. A stop in the middle of a write leaves the old version or no artifact. Two DSH processes share one write lock, and a write or cleanup that was suspended and lost it can neither overwrite nor remove a version of the other one. A full store refuses and deletes nothing.
+- **Tool `artifact`.** An agent creates, updates, reads and lists the artifacts of its own workspace, and sees no others. An update names its base version and gives exact replacements, the whole page or a title. Text that it reads back is marked as data, also in the value that a program gets. A new title with hidden characters is refused. When another plugin already has a tool of that name, this part stays off and says so.
+- **Page document.** A page stands in an inner frame without network, storage or the login of DSH, below a line that it cannot cover. Route and download give the same bytes, and no other site can frame the route.
+- **Routes.** Status, change number, list, versions, page, source, download, restore and delete, behind the login of DSH. Restore and delete also need an `Origin` header of DSH itself.
