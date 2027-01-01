@@ -271,6 +271,8 @@ test('custom-title.json is read; readSidecar is gated by reader.readSidecars', a
     const off = createStore({ seam: offSeam, config: offConfig })
     assert.equal((await off.readCustomTitle({ folderKey: 'f', transcriptId: ID })).value, 't')
     assert.equal((await off.readSidecar({ folderKey: 'f', transcriptId: ID }, 'out.txt')).code, 'sidecars-off')
+    assert.equal((await off.statSidecar({ folderKey: 'f', transcriptId: ID }, 'custom-title.json')).value.size, 19)
+    assert.equal((await off.statSidecar({ folderKey: 'f', transcriptId: ID }, 'out.txt')).code, 'sidecars-off')
 
     const onSeam = createSeam({ store: storeDir, userClaude: join(root, 'uc'), toolResults: true })
     const onConfig = normalizeConfig({ 'reader.readSidecars': true }).config
@@ -279,6 +281,11 @@ test('custom-title.json is read; readSidecar is gated by reader.readSidecars', a
     assert.equal(sidecar.ok, true)
     assert.equal(sidecar.value.text, 'hello sidecar')
     assert.equal(sidecar.value.truncated, false)
+    const ref = { folderKey: 'f', transcriptId: ID }
+    assert.deepEqual(Object.keys((await on.statSidecar(ref, 'out.txt')).value), ['size', 'mtimeMs', 'ctimeMs', 'dev', 'ino'])
+    assert.equal((await on.statSidecar(ref, 'gone.txt')).code, 'not-found')
+    for (const name of ['../out.txt', 'out.json', '', undefined]) assert.equal((await on.statSidecar(ref, name)).code, 'bad-ref', String(name))
+    assert.equal((await on.statSidecar({ folderKey: '..', transcriptId: ID }, 'custom-title.json')).code, 'bad-ref')
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

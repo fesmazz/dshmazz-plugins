@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { symlinkSync } from 'node:fs'
+import { mkdirSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { hasCode } from '../src/codes.js'
 import { createRulePolicy } from '../src/policy.js'
@@ -195,13 +195,99 @@ test('the paths of a patch are resolved, up to the cap', async (t) => {
 })
 
 test('a link before `..` leads to the rule on the real file', async (t) => {
+  // DSH refuses `missing/..` while there is no such directory. Here it is followed as if it
+  // were there, so that a directory which is created after the check opens no way around.
   const { tree, openImported, run } = makePolicy(t, { rules: { deny: ['Read(/secrets/**)', 'Edit(/secrets/**)'] }, files: { 'work/app/secrets/sub/x': 's', 'work/app/secrets/key': 's', 'work/app/dir/x': 's', 'work/app/free': 's' } })
   symlinkSync('secrets/sub', join(tree.project, 'link'))
   const agent = await openImported()
   const reads = async (path) => (await run(agent, 'read', { file_path: path })).ran
   for (const path of ['link/../key', 'dir/../link/../key', join(tree.project, 'dir') + '/../link/../key', 'link/../new', 'missing/../link/../key']) assert.equal(await reads(path), false, path)
   assert.equal((await run(agent, 'apply_patch', { input: '*** Delete File: link/../key' })).ran, false)
-  for (const path of ['dir/../free', './free', 'dir/../new', 'a..b']) assert.equal(await reads(path), true, path)
+  for (const path of ['dir/../free', './free', 'dir/../new', 'a..b', 'missing/../free', 'missing/more/../../new']) assert.equal(await reads(path), true, path)
+})
+
+test('a path with `..` is not denied because its directory is missing where the import put the tools', async (t) => {
+  let current
+  const { tree, openImported, run } = makePolicy(t, {
+    rules: { deny: ['Read(/secrets/**)', 'Edit(/secrets/**)'] }, files: { 'work/app/secrets/key': 's', 'work/app/pkg/src/a.js': 'a' }, hooks: { workingDirectory: { get: () => current } },
+  })
+  symlinkSync('../secrets', join(tree.project, 'pkg', 'link'))
+  current = join(tree.project, 'pkg')
+  const agent = await openImported()
+  const reads = async (file_path) => (await run(agent, 'read', { file_path })).ran
+  for (const path of ['src/../src/a.js', 'src/../src/new.js', './src/../src/a.js']) assert.equal(await reads(path), true, path)
+  assert.equal((await run(agent, 'apply_patch', { input: '*** Update File: src/../src/a.js' })).ran, true)
+  for (const path of ['src/../link/key', 'src/../../secrets/key']) assert.equal(await reads(path), false, path)
+})
+
+test('a dangling link and a directory that cannot be read stay unknown, also below `..`', async (t) => {
+  const { tree, openImported } = makePolicy(t)
+  const agent = await openImported()
+  symlinkSync('nowhere', join(tree.project, 'dangling'))
+  mkdirSync(join(tree.project, 'locked'))
+  const closed = async (path) => (path.startsWith(join(tree.project, 'locked/')) ? { ok: false, code: 'io-error', message: '' } : null)
+  const { realpath, lstat } = tree.seam.candidate
+  const candidate = { realpath: async (path) => await closed(path) ?? realpath(path), lstat: async (path) => await closed(path) ?? lstat(path) }
+  const { rules } = compileRule('Read(/elsewhere/**)', 'project')
+  const { onPreExecute } = createRulePolicy({
+    governedBy: () => ({ rules: { deny: rules, ask: [] }, cwdLocal: tree.project, projectRoot: tree.project }), seam: { candidate }, home: tree.home, report() {},
+  })
+  const decide = async (file_path) => (await onPreExecute({ agent, name: 'read', arguments: { file_path } }, async () => ({ kind: 'allow' }))).kind
+  for (const path of ['dangling', 'dangling/x', 'gone/../dangling', 'locked/x', 'gone/../locked/x']) assert.equal(await decide(path), 'deny', path)
+  for (const path of ['gone', 'gone/../free']) assert.equal(await decide(path), 'allow', path)
+})
+
+/** A policy over a file system that counts its lookups; `exists(path)` says what is there. */
+async function countedPolicy(t, { count = 1, exists }) {
+  const { openImported, tree } = makePolicy(t)
+  const agent = await openImported()
+  const lookups = new Map()
+  const answer = async (path) => {
+    lookups.set(path, (lookups.get(path) ?? 0) + 1)
+    return exists(path) ? { ok: true, value: path } : { ok: false, code: 'not-found', message: '' }
+  }
+  const { rules } = compileRule('Edit(/zz/**)', 'project')
+  const sources = Array.from({ length: count }, (_, i) => ({ rules: { deny: rules, ask: [] }, cwdLocal: `/w/s${i}`, projectRoot: '/w' }))
+  const { onPreExecute, guard } = createRulePolicy({
+    governedBy: () => ({ sources }), seam: { candidate: { realpath: answer, lstat: answer } }, home: tree.home, report() {}, workingDirectory: { get: () => '/w/now' },
+  })
+  return async (paths) => {
+    lookups.clear()
+    const exec = { agent, name: 'apply_patch', arguments: { input: paths.map((path) => `*** Add File: ${path}`).join('\n') } }
+    const { kind } = await onPreExecute(exec, async () => ({ kind: 'allow' }))
+    assert.equal(guard(exec) === undefined, kind === 'allow')
+    return { kind, total: [...lookups.values()].reduce((sum, n) => sum + n, 0), input: exec.arguments.input }
+  }
+}
+
+test('the paths of one call share their lookups, and the patch is read once', async (t) => {
+  const paths = Array.from({ length: MAX_PATHS }, (_, i) => `a/../n${i}/${'d/'.repeat(60)}x`)
+  const exists = (path) => /^\/(w(\/(s\d|now)(\/a)?)?)?$/.test(path)
+  for (const count of [1, 9]) {
+    const decide = await countedPolicy(t, { count, exists })
+    const { split } = String.prototype
+    const splitTexts = []
+    t.mock.method(String.prototype, 'split', function (...args) { if (this.length > 1000 && this.startsWith('***')) splitTexts.push(1); return split.apply(this, args) })
+    const { kind, total } = await decide(paths)
+    t.mock.restoreAll()
+    assert.equal(kind, 'allow')
+    // For each directory: itself, `a`, and two lookups for each missing name.
+    assert.ok(total <= (count + 1) * (2 * MAX_PATHS + 2) + 2, `${total} lookups for ${count}`)
+    assert.equal(splitTexts.length, 1)
+  }
+})
+
+test('the lookups of one call have a cap, and what is beyond it is unknown', async (t) => {
+  const exists = () => true
+  const decide = await countedPolicy(t, { exists })
+  const deep = (count, levels) => Array.from({ length: count }, (_, i) => `/r${i}/${'d/'.repeat(levels - 2)}x`)
+  // The home directory is looked up once more, outside the cap.
+  assert.deepEqual([(await decide(deep(128, 64))).total, (await decide(deep(128, 64))).kind], [8193, 'allow'])
+  const beyond = await decide(deep(256, 64))
+  assert.deepEqual([beyond.kind, beyond.total], ['deny', 8192])
+  // A name that is not there needs two lookups, and the second one counts as well.
+  const missing = await countedPolicy(t, { exists: (path) => !path.endsWith('x') })
+  assert.deepEqual([(await missing([...deep(126, 64), '/x'])).kind, (await missing([...deep(126, 64), '/q/x'])).kind], ['allow', 'deny'])
 })
 
 test('a new file far below an existing directory is followed up to a limit', async (t) => {

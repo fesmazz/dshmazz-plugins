@@ -362,7 +362,7 @@ async function runImport(services, request, { signal, confirmed = {} }) {
   const { seed, lastAtMs, warnings } = built.value
   const { header, events, stats } = seed
   // The lines were read after the approval was compared, so the files are compared again.
-  if (services.isUnchanged !== undefined && !await services.isUnchanged()) return err('stale-preview', 'A transcript changed while it was read. Nothing was written. Run the preview again.')
+  if (services.isUnchanged !== undefined && !await services.isUnchanged()) return err('stale-preview', 'A transcript or a file beside it changed while it was read. Nothing was written. Run the preview again.')
   const written = await writeSession(services, seed, signal)
   if (isErr(written)) return written
 
@@ -426,7 +426,7 @@ export async function earlierImport(services, ref, { signal } = {}) {
  * @param {Function} [services.loadPack] - default `loadPack` of instructions.js.
  * @param {Record<string, string>} [services.gates] - see `noticeText`.
  * @param {() => Promise<boolean>} [services.isUnchanged] - asked just before the Session
- *   is created; false when a confirmed transcript is not the file it was.
+ *   is created; false when a confirmed transcript or a file beside it is not the file it was.
  * @param {(entry: object) => unknown} [services.recordContinuation] - that of
  *   `createLedger`; it gets the `LedgerEntry` `ledgerEntryOf(marker, sessionId)`
  *   with the marker of the seed notice. A throw or a failed `Result` is a warning.

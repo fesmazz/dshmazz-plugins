@@ -371,6 +371,14 @@ test('one work budget covers a decision; when it is spent the rule matches', () 
   assert.equal(matchPermissions(commands, bash(`cat > notes.md <<'EOF'\n${'some words of a longer note.\n'.repeat(400)}EOF\nls`), CTX), null)
 })
 
+test('the length of the directories counts in the work of every path rule', () => {
+  const long = `/${'d'.repeat(4000)}`
+  const rules = { deny: Array.from({ length: 1000 }, (_, i) => rulesOf(`Edit(//q${i}/x)`)[0]), ask: [] }
+  const decide = (ctx) => matchPermissions(rules, { name: 'edit', arguments: { file_path: '/a' }, resolvedPaths: ['/a'] }, { ...CTX, cwd: '/w', projectRoot: '/w', ...ctx })
+  assert.equal(decide({}), null)
+  for (const ctx of [{ cwd: long }, { projectRoot: long }]) assert.equal(decide(ctx)?.decision, 'deny', Object.keys(ctx)[0])
+})
+
 test('text that is not a simple command matches when it holds the command word', () => {
   const tail = '\nA="x\ny" rm z\n2'
   const yes = [
