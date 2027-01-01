@@ -12,6 +12,7 @@
 import { sanitizeType } from './format.js'
 import { checkImage } from './image-check.js'
 import { registerCodes } from './codes.js'
+import { finish, partsOf } from './steps.js'
 import { utf8ByteLength } from './text.js'
 import { displayName } from './toolmap.js'
 
@@ -93,7 +94,10 @@ function convertPart(part, state) {
  * @returns {{blocks: object[], imageState: object}} `Text` and `Image` blocks,
  *   never empty, and the counters after this result.
  */
-export function convertResultContent(content, opts = {}) {
+export const convertResultContent = (content, opts) => finish(convertResultSteps(content, opts))
+
+/** The same in steps, because the parts of one result can be as long as a line. */
+export function* convertResultSteps(content, opts = {}) {
   const state = {
     clean: opts.clean ?? ((value) => value),
     cleanName: opts.cleanName ?? ((name) => name),
@@ -108,7 +112,11 @@ export function convertResultContent(content, opts = {}) {
   }
   if (typeof content === 'string') return { blocks: [text(state.clean(content))], imageState: state.imageState }
   const parts = Array.isArray(content) ? content : [content]
-  const blocks = parts.slice(0, MAX_RESULT_PARTS).map((part) => convertPart(part, state))
+  const blocks = []
+  for (const part of parts.slice(0, MAX_RESULT_PARTS)) {
+    blocks.push(convertPart(part, state))
+    yield partsOf(isRecord(part) && typeof part.text === 'string' ? part.text : '')
+  }
   if (parts.length > MAX_RESULT_PARTS) {
     state.warn('result-parts-omitted')
     blocks.push(text(`[${parts.length - MAX_RESULT_PARTS} more result parts omitted]`))

@@ -34,8 +34,8 @@ import { classifyUser, countType, findSidecarName } from './format.js'
 import { validateModel } from './model.js'
 import { redactShown } from './redact.js'
 import { checkImage } from './image-check.js'
-import { convertResultContent, sidecarCapBlock, truncationBlock } from './result-parts.js'
-import { finishWithBreaks, giveWay } from './steps.js'
+import { convertResultSteps, sidecarCapBlock, truncationBlock } from './result-parts.js'
+import { finish, finishWithBreaks, giveWay, partsOf } from './steps.js'
 import { tailUtf8, truncateUtf8, utf8ByteLength } from './text.js'
 
 registerCodes('normalize', {
@@ -145,6 +145,14 @@ function redactString(text, mode, keyName, warnings) {
   return out
 }
 
+/** One recorded text as model text, in steps because a line can hold many of them. */
+function* cleanText(text, ctx) {
+  const clean = sanitizeText(text)
+  const masked = redactString(clean, ctx.redactMode, undefined, ctx.warnings)
+  yield partsOf(clean)
+  return masked
+}
+
 function countSecrets(counts, mode, warnings) {
   const prefix = mode === 'warn' ? 'secret-found:' : 'secret-masked:'
   for (const [cls, count] of counts) addWarning(warnings, prefix + cls, count)
@@ -178,10 +186,12 @@ function keyNames(object, mask) {
  * `redactMode` is given, every string value is redacted with its object key as
  * the `key-name` context, and a secret in a key itself is masked too (5a).
  */
-export function sanitizeInput(input, warnings, redactMode) {
+export const sanitizeInput = (input, warnings, redactMode) => finish(inputSteps(input, warnings, redactMode))
+
+function* inputSteps(input, warnings, redactMode) {
   let nodes = 0
   let tooLarge = false
-  const walk = (value, depth, keyName) => {
+  function* walk(value, depth, keyName) {
     if (tooLarge) return undefined
     nodes++
     if (nodes > 10000 || depth > 64) {
@@ -190,7 +200,10 @@ export function sanitizeInput(input, warnings, redactMode) {
     }
     if (typeof value === 'string') {
       const clean = sanitizeText(value)
-      return redactMode === undefined ? clean : redactString(clean, redactMode, keyName, warnings)
+      if (redactMode === undefined) return clean
+      const masked = redactString(clean, redactMode, keyName, warnings)
+      yield partsOf(clean)
+      return masked
     }
     if (typeof value === 'number') {
       if (Object.is(value, -0)) return 0
@@ -208,7 +221,7 @@ export function sanitizeInput(input, warnings, redactMode) {
     if (Array.isArray(value)) {
       const out = []
       for (const item of value) {
-        const v = walk(item, depth + 1, undefined)
+        const v = yield* walk(item, depth + 1, undefined)
         if (v !== undefined) out.push(v)
       }
       return out
@@ -218,14 +231,15 @@ export function sanitizeInput(input, warnings, redactMode) {
       const nameOf = keyNames(value, (key) => (redactMode === undefined ? key : redactString(key, redactMode, undefined, warnings)))
       for (const k of Object.keys(value)) {
         if (FORBIDDEN_KEYS.has(k)) continue
-        const v = walk(value[k], depth + 1, k)
+        const v = yield* walk(value[k], depth + 1, k)
         if (v !== undefined) out[nameOf(k)] = v
+        yield partsOf(k)
       }
       return out
     }
     return value
   }
-  const result = walk(input, 0, undefined)
+  const result = yield* walk(input, 0, undefined)
   if (tooLarge) {
     addWarning(warnings, 'input-too-large')
     return {}
@@ -284,13 +298,13 @@ function imageBlock(block, ctx) {
 }
 
 /** Text and image blocks of a human prompt. */
-function promptBlocks(content, ctx) {
+function* promptBlocks(content, ctx) {
   const blocks = []
   if (content.form === 'string') {
-    blocks.push({ type: 'text', text: redactString(sanitizeText(content.text), ctx.redactMode, undefined, ctx.warnings) })
+    blocks.push({ type: 'text', text: yield* cleanText(content.text, ctx) })
   } else {
     for (const b of content.blocks) {
-      if (b.type === 'text') blocks.push({ type: 'text', text: redactString(sanitizeText(b.text), ctx.redactMode, undefined, ctx.warnings) })
+      if (b.type === 'text') blocks.push({ type: 'text', text: yield* cleanText(b.text, ctx) })
       else if (b.type === 'image') blocks.push(imageBlock(b, ctx))
     }
   }
@@ -298,24 +312,24 @@ function promptBlocks(content, ctx) {
 }
 
 /** Text, tool_use and (optionally) reasoning blocks of an assistant line. */
-function assistantBlocks(content, ctx) {
+function* assistantBlocks(content, ctx) {
   if (content.form === 'string') {
-    return [{ type: 'text', text: redactString(sanitizeText(content.text), ctx.redactMode, undefined, ctx.warnings) }]
+    return [{ type: 'text', text: yield* cleanText(content.text, ctx) }]
   }
   const blocks = []
   for (const b of content.blocks) {
     if (b.type === 'text') {
-      blocks.push({ type: 'text', text: redactString(sanitizeText(b.text), ctx.redactMode, undefined, ctx.warnings) })
+      blocks.push({ type: 'text', text: yield* cleanText(b.text, ctx) })
     } else if (b.type === 'tool_use') {
       const callId = cleanName(b.id)
       if (callId === null || callId !== b.id) ctx.badIds++
       // No result can belong to a call without an id.
       if (callId === null) continue
-      blocks.push({ type: 'tool_use', callId, name: toolName(b.name, ctx), input: sanitizeInput(b.input, ctx.warnings, ctx.redactMode) })
+      blocks.push({ type: 'tool_use', callId, name: toolName(b.name, ctx), input: yield* inputSteps(b.input, ctx.warnings, ctx.redactMode) })
     } else if (b.type === 'thinking') {
       if (ctx.includeReasoning) {
         const text = typeof b.thinking === 'string' ? b.thinking : typeof b.text === 'string' ? b.text : ''
-        blocks.push({ type: 'reasoning', text: redactString(sanitizeText(text), ctx.redactMode, undefined, ctx.warnings) })
+        blocks.push({ type: 'reasoning', text: yield* cleanText(text, ctx) })
       } else {
         addWarning(ctx.warnings, 'thinking-dropped')
       }
@@ -350,8 +364,8 @@ function toolName(name, ctx) {
 
 /** Convert one recorded tool-result content (tool-mapping 4) with the cleaning,
  * image limits and running counters of this build. */
-function toolResultBlocks(content, ctx) {
-  const { blocks, imageState } = convertResultContent(content, {
+function* toolResultBlocks(content, ctx) {
+  const { blocks, imageState } = yield* convertResultSteps(content, {
     clean: (text) => redactString(sanitizeText(text), ctx.redactMode, undefined, ctx.warnings),
     cleanName: (name) => shownName(name, ctx),
     warn: (code) => addWarning(ctx.warnings, code),
@@ -393,7 +407,7 @@ function syntheticResult(callId, tsMs, segment) {
  * G12). Off (default): the in-line text is kept and `sidecar-skipped` counted.
  */
 async function toolResultEntry(store, ref, node, segment, tsMs, callId, isError, content, ctx) {
-  let blocks = toolResultBlocks(content, ctx)
+  let blocks = await finishWithBreaks(toolResultBlocks(content, ctx))
   const name = findSidecarName(recordedText(content, blocks).trim())
   let truncated = null
   let sidecar = null
@@ -869,10 +883,11 @@ export async function buildModel(store, ref, tree, selection, opts = {}) {
       const shownId = cleanName(messageId)
       if (shownId !== messageId) ctx.badIds++
       const content = contentOf(message.content)
+      const blocks = await finishWithBreaks(assistantBlocks(content, ctx))
       entries.push({
         kind: 'assistant', segment, id: shownId ?? node.uuid, tsMs,
         apiMessageId: messageId, apiBlockIndex, model,
-        blocks: assistantBlocks(content, ctx),
+        blocks,
       })
       continue
     }
@@ -901,7 +916,7 @@ export async function buildModel(store, ref, tree, selection, opts = {}) {
       const callId = cleanName(trBlock?.tool_use_id) ?? cleanName(klass.callId)
       entries.push(await toolResultEntry(store, ref, node, segment, tsMs, callId, trBlock?.is_error === true, trBlock?.content, ctx))
     } else if (klass.class === 'prompt') {
-      entries.push({ kind: 'user', segment, id: node.uuid, tsMs, authority: 'user', blocks: promptBlocks(content, ctx) })
+      entries.push({ kind: 'user', segment, id: node.uuid, tsMs, authority: 'user', blocks: await finishWithBreaks(promptBlocks(content, ctx)) })
     } else if (klass.class === 'meta') {
       addWarning(warnings, 'meta-dropped')
     } else if (klass.class === 'sidechain') {

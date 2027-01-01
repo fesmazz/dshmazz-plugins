@@ -13,10 +13,12 @@
  * found with `indexOf` (case-insensitive anchors are found on a single ASCII
  * lowercase copy of the same length), then one bounded forward match. No
  * regular expression carries a quantifier, and there is no backtracking or
- * alternation, so the whole pass is linear in the input length (AC-53). Each
- * string has a time budget (200 ms default) checked between anchors; when it
- * is exceeded the unprocessed remainder becomes `[redacted:time-budget]` in
- * `mask` mode (failing closed) or is only counted in `warn` mode.
+ * alternation, so the whole pass is linear in the input length (AC-53). A pass
+ * ends after 100,000 matches or when its time budget (200 ms default, looked at
+ * between anchors) is over; the unprocessed remainder then becomes
+ * `[redacted:time-budget]` in `mask` mode (failing closed) or is only counted in
+ * `warn` mode. The number is the limit that counts: it is the same on every machine,
+ * and ordinary text is far below it.
  *
  * The "256 KiB windows that overlap by 20 KiB" of 5a bound derived memory on
  * very long inputs. This implementation scans in a single forward pass whose
@@ -33,7 +35,7 @@
  * inside images pass through.
  */
 
-import { foldCompatibility, stripHidden } from './fence.js'
+import { foldCompatibility, isHidden, stripHidden } from './fence.js'
 
 const KiB = 1024
 
@@ -60,6 +62,7 @@ const isLower = (c) => c >= 0x61 && c <= 0x7a
 const isAlpha = (c) => isUpper(c) || isLower(c)
 const isAlnum = (c) => isAlpha(c) || isDigit(c)
 const isB64url = (c) => isAlnum(c) || c === 0x2d /* - */ || c === 0x5f /* _ */
+const isPrintable = (c) => c > 0x20 && c < 0x7f
 const isAwsChar = (c) => isDigit(c) || isUpper(c)
 const isSlackChar = (c) => isAlnum(c) || c === 0x2d /* - */
 const isGithubPatChar = (c) => isAlnum(c) || c === 0x5f /* _ */
@@ -77,7 +80,9 @@ function isSpace(c) {
  * Lowercase of the same length, for a search of ASCII words. Two characters would
  * break this: \u0130 gets longer and the Kelvin sign becomes an ASCII `k`.
  */
-const asciiLower = (text) => text.replace(/[\u0130\u212A]/g, '\uFFFF').toLowerCase()
+const asciiLower = (text) => withoutSign(withoutSign(text, '\u0130'), '\u212A').toLowerCase()
+/** Another character in the place of each `sign`. Twice as fast as `replaceAll` for a text that is full of it. */
+const withoutSign = (text, sign) => (text.includes(sign) ? text.split(sign).join('\uFFFF') : text)
 
 /** The end of the run of characters accepted by `isChar` that starts at `from`, at most `cap`. */
 function runEnd(text, from, cap, isChar) {
@@ -106,6 +111,22 @@ function charRunMatcher(anchor, isChar, minRun, maxRun, cls) {
       }
       from = p + anchor.length
     }
+  }
+}
+
+/**
+ * The same for anchors that differ in one letter: `anchor`, one of `letters`, `mark`. One
+ * search for all of them, because a text of `x` only makes each search of `xox` slow.
+ */
+function familyMatcher(anchor, letters, mark, isChar, minRun, maxRun, cls) {
+  return function match(text, lower, from) {
+    for (let p = text.indexOf(anchor, from); p !== -1; p = text.indexOf(anchor, p + 1)) {
+      const letter = p + anchor.length
+      if (text[letter + 1] !== mark || !letters.includes(text[letter])) continue
+      const end = runEnd(text, letter + 2, letter + 2 + maxRun, isChar)
+      if (end - (letter + 2) >= minRun) return { start: p, end, class: cls }
+    }
+    return null
   }
 }
 
@@ -207,15 +228,44 @@ function urlCredentialsMatcher(text, lower, from) {
   }
 }
 
+const MIN_VALUE = 8
+const MAX_VALUE = 256
+
+/** True when the character at `i`, of `length` units, is one that a reader sees. */
+function isSeen(text, i, length) {
+  const c = text.charCodeAt(i)
+  if (isPrintable(c)) return true
+  // The ideographs and syllables, which are most of the other text, need no search.
+  if (c >= 0x3400 && c <= 0xd7ff) return true
+  return !isHidden(text.slice(i, i + length))
+}
+
+/**
+ * The end of a value: at a space, at the closing quote or behind 256 characters. Only
+ * the seen ones count, and one of two units counts once. Otherwise hidden characters,
+ * or the two units of a mathematical letter, would use the length up and leave the rest
+ * of a short password in view. -1 for a value that is too short.
+ */
+function valueRunEnd(text, from, quote) {
+  let i = from
+  for (let seen = 0; i < text.length && seen < MAX_VALUE;) {
+    if (isSpace(text.charCodeAt(i)) || text[i] === quote) break
+    const length = text.codePointAt(i) > 0xffff ? 2 : 1
+    if (isSeen(text, i, length)) seen++
+    i += length
+  }
+  return i - from < MIN_VALUE ? -1 : i
+}
+
 /**
  * Assignment: a name containing one of the keywords (any case) followed by `=`
- * or `:`, an optional quote, then 8..256 non-space characters. Only the value
- * is masked. Each keyword is a separate matcher so the per-keyword `indexOf`
+ * or `:`, an optional quote, then 8..256 non-space characters (`valueRunEnd`). Only the
+ * value is masked. Each keyword is a separate matcher so the per-keyword `indexOf`
  * cursor stays linear even on "TOKEN without =" inputs.
- * @param {(text: string, start: number, end: number) => number} [valueEnd] - gives
- *   another end to a value, or -1 for one that is no secret.
+ * @param {(text: string, start: number, quote?: string) => number} valueEnd - the end of
+ *   the value, or -1 when there is no secret.
  */
-function assignmentMatcher(keyword, cls, valueEnd = (text, start, end) => end) {
+function assignmentMatcher(keyword, cls, valueEnd) {
   return function match(text, lower, from) {
     while (true) {
       const p = lower.indexOf(keyword, from)
@@ -224,16 +274,9 @@ function assignmentMatcher(keyword, cls, valueEnd = (text, start, end) => end) {
       const sep = text[after]
       if (sep !== '=' && sep !== ':') { from = p + 1; continue }
       const opening = text[after + 1]
-      let vStart = after + 1
-      if (opening === '"' || opening === "'") vStart = after + 2
-      let i = vStart
-      const cap = Math.min(text.length, vStart + 256)
-      while (i < cap && !isSpace(text.charCodeAt(i))) {
-        if ((opening === '"' || opening === "'") && text[i] === opening) break
-        i++
-      }
-      if (i - vStart < 8) { from = p + 1; continue }
-      const end = valueEnd(text, vStart, i)
+      const quote = opening === '"' || opening === "'" ? opening : undefined
+      const vStart = quote === undefined ? after + 1 : after + 2
+      const end = valueEnd(text, vStart, quote)
       if (end === -1) { from = p + 1; continue }
       return { start: vStart, end, class: cls }
     }
@@ -241,7 +284,6 @@ function assignmentMatcher(keyword, cls, valueEnd = (text, start, end) => end) {
 }
 
 const PLACEHOLDER = '[redacted:'
-const isPrintable = (c) => c > 0x20 && c < 0x7f
 
 /**
  * The end of a value whose assignment shows only in the folded text. Chinese, Japanese
@@ -250,10 +292,11 @@ const isPrintable = (c) => c > 0x20 && c < 0x7f
  * more, with a digit unless the value ends with them, because a single word in such
  * prose has none.
  */
-function foldedValueEnd(text, start, end) {
-  const own = runEnd(text, start, end, isPrintable)
-  if (own - start < 8 || text.startsWith(PLACEHOLDER, start)) return -1
-  return own === end || runEnd(text, start, own, (c) => !isDigit(c)) < own ? own : -1
+function foldedValueEnd(text, start, quote) {
+  const own = runEnd(text, start, start + MAX_VALUE, (c) => isPrintable(c) && c !== quote?.charCodeAt(0))
+  if (own - start < MIN_VALUE || text.startsWith(PLACEHOLDER, start)) return -1
+  const isWhole = own === text.length || own - start === MAX_VALUE || isSpace(text.charCodeAt(own)) || text[own] === quote
+  return isWhole || runEnd(text, start, own, (c) => !isDigit(c)) < own ? own : -1
 }
 
 const anyApiKey = charRunMatcher('sk-', isB64url, 20, 200, 'api-key')
@@ -274,31 +317,24 @@ function apiKeyMatcher(text, lower, from, { isName }) {
  * The fixed pattern table: one matcher per anchor (a class may hold several
  * anchors). `maxForward` is the largest forward scan the matcher can make,
  * used by the bounds check and documented for the AC-53 "no unbounded
- * quantifier" test; for `jwt` it is that of one part, and a longer run is read once.
+ * quantifier" test; for `jwt` it is that of one part, and a longer run is read once; for
+ * `assignment` it counts the characters that are seen, and hidden ones are read once.
  * The order is the order the classes appear in 5a.
  */
 const TOKEN_PATTERNS = [
   { class: 'private-key', maxForward: 16 * KiB, match: privateKeyMatcher },
   { class: 'aws-key-id', maxForward: 16, match: charRunMatcher('AKIA', isAwsChar, 16, 16, 'aws-key-id') },
   { class: 'aws-key-id', maxForward: 16, match: charRunMatcher('ASIA', isAwsChar, 16, 16, 'aws-key-id') },
-  { class: 'github-token', maxForward: 255, match: charRunMatcher('ghp_', isAlnum, 36, 255, 'github-token') },
-  { class: 'github-token', maxForward: 255, match: charRunMatcher('gho_', isAlnum, 36, 255, 'github-token') },
-  { class: 'github-token', maxForward: 255, match: charRunMatcher('ghu_', isAlnum, 36, 255, 'github-token') },
-  { class: 'github-token', maxForward: 255, match: charRunMatcher('ghs_', isAlnum, 36, 255, 'github-token') },
-  { class: 'github-token', maxForward: 255, match: charRunMatcher('ghr_', isAlnum, 36, 255, 'github-token') },
+  { class: 'github-token', maxForward: 255, match: familyMatcher('gh', 'pousr', '_', isAlnum, 36, 255, 'github-token') },
   { class: 'github-token', maxForward: 255, match: charRunMatcher('github_pat_', isGithubPatChar, 22, 255, 'github-token') },
-  { class: 'slack-token', maxForward: 200, match: charRunMatcher('xoxa-', isSlackChar, 10, 200, 'slack-token') },
-  { class: 'slack-token', maxForward: 200, match: charRunMatcher('xoxb-', isSlackChar, 10, 200, 'slack-token') },
-  { class: 'slack-token', maxForward: 200, match: charRunMatcher('xoxp-', isSlackChar, 10, 200, 'slack-token') },
-  { class: 'slack-token', maxForward: 200, match: charRunMatcher('xoxr-', isSlackChar, 10, 200, 'slack-token') },
-  { class: 'slack-token', maxForward: 200, match: charRunMatcher('xoxs-', isSlackChar, 10, 200, 'slack-token') },
+  { class: 'slack-token', maxForward: 200, match: familyMatcher('xox', 'abprs', '-', isSlackChar, 10, 200, 'slack-token') },
   { class: 'api-key', maxForward: 200, match: apiKeyMatcher },
   { class: 'google-key', maxForward: 35, match: charRunMatcher('AIza', isB64url, 35, 35, 'google-key') },
   { class: 'jwt', maxForward: 4096, match: jwtMatcher },
   { class: 'bearer', maxForward: 2048, match: bearerMatcher },
   { class: 'url-credentials', maxForward: 4096, match: urlCredentialsMatcher },
 ]
-const assignments = (valueEnd) => ASSIGNMENT_KEYWORDS.map((kw) => ({ class: 'assignment', maxForward: 256, match: assignmentMatcher(kw, 'assignment', valueEnd) }))
+const assignments = (valueEnd = valueRunEnd) => ASSIGNMENT_KEYWORDS.map((kw) => ({ class: 'assignment', maxForward: MAX_VALUE, match: assignmentMatcher(kw, 'assignment', valueEnd) }))
 const PATTERNS = [...TOKEN_PATTERNS, ...assignments()]
 const FOLDED_ASSIGNMENTS = assignments(foldedValueEnd)
 /** For a text without an open secret: what only its shown form can have. */
@@ -319,10 +355,25 @@ export const PATTERN_BOUNDS = Object.freeze({
   'key-name': 0,
 })
 
+/** The class of a text that was not searched to its end. */
+const TIME_BUDGET = 'time-budget'
+
 const DEFAULTS = {
   timeBudgetMs: 200,
   now: () => Date.now(),
 }
+
+/**
+ * Matches in one pass. Each costs about half a microsecond in every pass, and its
+ * placeholder is often longer than the secret, so their number decides how long hostile
+ * text takes. 100,000 in a line of 4 MiB are one in 42 bytes.
+ */
+const MAX_MATCHES = 100_000
+/**
+ * Matches between two looks at the clock. A text with fewer never meets it, because the
+ * searches without a match take as long as the text and the machine make them.
+ */
+const MATCHES_PER_LOOK = 1024
 
 /**
  * Redact known secret shapes from one string.
@@ -353,7 +404,7 @@ function redactWith(patterns, text, mode, options) {
   }
 
   const deadline = Number.isFinite(timeBudgetMs) ? now() + timeBudgetMs : Infinity
-  const lower = asciiLower(text)
+  const lower = (options.lowerOf ?? asciiLower)(text)
   const len = text.length
   const state = { privateKeyAttempts: 0, isName: options.isName === true }
 
@@ -366,8 +417,8 @@ function redactWith(patterns, text, mode, options) {
   let scan = 0
   let timedOut = false
 
-  while (scan < len) {
-    if (now() > deadline) { timedOut = true; break }
+  for (let matches = 0; scan < len; matches++) {
+    if (matches === MAX_MATCHES || (matches % MATCHES_PER_LOOK === 0 && now() > deadline)) { timedOut = true; break }
 
     let best = null
     for (let k = 0; k < patterns.length; k++) {
@@ -387,10 +438,10 @@ function redactWith(patterns, text, mode, options) {
     scan = best.end
   }
 
-  if (timedOut) counts.set('time-budget', (counts.get('time-budget') ?? 0) + 1)
+  if (timedOut) counts.set(TIME_BUDGET, 1)
   if (mask) {
     if (timedOut) {
-      out += text.slice(lastOut, scan) + '[redacted:time-budget]'
+      out += text.slice(lastOut, scan) + `[redacted:${TIME_BUDGET}]`
     } else {
       out += text.slice(lastOut)
     }
@@ -405,24 +456,73 @@ const NOT_PLAIN = /[^\t\n\r -~]/
 /** A text as the fence gives it: look-alikes folded, hidden characters gone. */
 const shownForm = (text) => (NOT_PLAIN.test(text) ? stripHidden(foldCompatibility(text)) : text)
 
-/** The open secrets masked; in the shown form when masking the text as it stands leaves a token in view. */
-function maskOpen(text, shown, plain, options) {
-  const folded = redactWith(TOKEN_PATTERNS, shown, 'mask', options)
-  if (folded.counts.size === 0) return plain
-  const tokens = redactWith(TOKEN_PATTERNS, text, 'mask', options)
-  return shownForm(tokens.text) === folded.text ? plain : redact(shown, 'mask', options)
+/**
+ * How long a shown form may be. One character can become 18, and then every pass reads
+ * many times the text. Three times the text is as much as a text has that is nothing but
+ * ellipses or fractions; a short one may have more.
+ */
+const maxShownLength = (text) => 3 * text.length + 64 * KiB
+
+/** `asciiLower` that remembers, because several passes read the same text. */
+function rememberLower() {
+  const known = new Map()
+  return (text) => {
+    if (!known.has(text)) known.set(text, asciiLower(text))
+    return known.get(text)
+  }
 }
 
-/** `redactShown` in the mode `mask` for a text that has another shown form. */
+/** The shown form, or null when it is too long to be searched. */
+function searchableForm(text) {
+  if (!NOT_PLAIN.test(text)) return text
+  const folded = foldCompatibility(text)
+  return folded.length > maxShownLength(text) ? null : stripHidden(folded)
+}
+
+const isCut = ({ counts }) => counts.has(TIME_BUDGET)
+const isClean = ({ counts }) => counts.size === 0
+const hasAssignment = ({ counts }) => counts.has('assignment')
+
+/**
+ * The open secrets masked; in the shown form when masking the text as it stands leaves a
+ * token in view. `plainShown` is the shown form of `plain.text`.
+ */
+function maskOpen(text, shown, plain, plainShown, options) {
+  const folded = redactWith(TOKEN_PATTERNS, shown, 'mask', options)
+  if (isClean(folded) || isCut(folded)) return isCut(folded) ? folded : plain
+  // Without an assignment the first pass found the tokens and nothing else.
+  const tokens = hasAssignment(plain) ? redactWith(TOKEN_PATTERNS, text, 'mask', options) : plain
+  const isEnough = (tokens === plain ? plainShown : shownForm(tokens.text)) === folded.text
+  return isEnough ? plain : redact(shown, 'mask', options)
+}
+
+/**
+ * `redactShown` in the mode `mask` for a text that has another shown form. The result is
+ * cut as soon as one of its passes was: what the later ones would find is not known.
+ */
 function maskShown(text, shown, options) {
   const plain = redact(text, 'mask', options)
-  if (plain.counts.size === 0) {
+  if (isCut(plain)) return plain
+  if (isClean(plain)) {
     const split = redactWith(SPLIT_PATTERNS, shown, 'mask', options)
-    return split.counts.size === 0 ? plain : split
+    return isClean(split) ? plain : split
   }
-  const open = maskOpen(text, shown, plain, options)
-  const split = redactWith(FOLDED_ASSIGNMENTS, shownForm(open.text), 'mask', options)
-  return split.counts.size === 0 ? open : { text: split.text, counts: sumOf(open.counts, split.counts) }
+  const plainShown = shownForm(plain.text)
+  const open = maskOpen(text, shown, plain, plainShown, options)
+  if (isCut(open)) return open
+  // The other result of `maskOpen` is in the shown form.
+  const split = redactWith(FOLDED_ASSIGNMENTS, open === plain ? plainShown : open.text, 'mask', options)
+  return isClean(split) ? open : { text: split.text, counts: sumOf(open.counts, split.counts) }
+}
+
+/**
+ * The masked text, in one pass more when a limit was reached. That pass is over the shown
+ * form with every pattern, so what stands before its own cut holds no secret of either form.
+ */
+function maskWithin(text, shown, options) {
+  if (shown === null) return { text: `[redacted:${TIME_BUDGET}]`, counts: new Map([[TIME_BUDGET, 1]]) }
+  const masked = maskShown(text, shown, options)
+  return isCut(masked) ? redact(shown, 'mask', options) : masked
 }
 
 const sumOf = (a, b) => new Map([...a, ...b].map(([cls]) => [cls, (a.get(cls) ?? 0) + (b.get(cls) ?? 0)]))
@@ -436,6 +536,11 @@ const sumOf = (a, b) => new Map([...a, ...b].map(([cls]) => [cls, (a.get(cls) ??
  * when masking it would leave a secret in its shown form is the masked shown form
  * the result. An assignment that only the shown form has is checked more strictly,
  * because ordinary text can look like one (`foldedValueEnd`).
+ *
+ * The cost of all passes together is limited by counts and not by one clock: the number
+ * of matches and the length of the shown form. A clock would also stop ordinary long text
+ * on a slow machine. Each pass keeps its own time budget as a last limit, and the first
+ * one that reaches a limit ends the work (`maskWithin`).
  * @param {string} text
  * @param {'mask' | 'warn'} mode
  * @param {{keyName?: string, isName?: boolean, timeBudgetMs?: number, now?: () => number}} [options] - of `redact`.
@@ -443,8 +548,9 @@ const sumOf = (a, b) => new Map([...a, ...b].map(([cls]) => [cls, (a.get(cls) ??
  */
 export function redactShown(text, mode, { keyName, ...options } = {}) {
   const own = { ...options, keyName: typeof keyName === 'string' ? shownForm(keyName) : undefined }
-  const shown = typeof text === 'string' ? shownForm(text) : text
-  if (shown === text || isSecretKey(own.keyName)) return redact(text, mode, own)
-  const masked = maskShown(text, shown, own)
+  if (typeof text !== 'string' || isSecretKey(own.keyName)) return redact(text, mode, own)
+  const shown = searchableForm(text)
+  if (shown === text) return redact(text, mode, own)
+  const masked = maskWithin(text, shown, { ...own, lowerOf: rememberLower() })
   return mode === 'warn' ? { text, counts: masked.counts } : masked
 }
