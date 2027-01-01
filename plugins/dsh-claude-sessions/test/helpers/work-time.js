@@ -13,10 +13,10 @@ const LIMIT_MS = 5000
 const millisecondsOf = ({ user, system }) => (user + system) / 1000
 
 /** Start to count; the function that it returns fails when the limit was passed since. */
-export function startWork() {
+export function startWork(limitMs = LIMIT_MS) {
   const start = process.cpuUsage()
   return (label = 'the work') => {
     const ms = millisecondsOf(process.cpuUsage(start))
-    assert.ok(ms < LIMIT_MS, `${label} took ${Math.round(ms)} ms of processor time`)
+    assert.ok(ms < limitMs, `${label} took ${Math.round(ms)} ms of processor time`)
   }
 }
