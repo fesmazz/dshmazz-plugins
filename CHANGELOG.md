@@ -9,6 +9,11 @@ releases and repository-level changes.
 ### Security
 - `@fesmazz/dsh-token-balance` 1.4.0 puts its data route behind the login of DSH
   ([changelog](plugins/dsh-token-balance/CHANGELOG.md)).
+- `@fesmazz/dsh-delegation-models` 0.4.0 puts its routes behind the login of DSH
+  ([changelog](plugins/dsh-delegation-models/CHANGELOG.md)).
+
+### Fixed
+- `@fesmazz/dsh-delegation-models` 0.4.0: `delegate_model` works on DSH 0.2.2 and later.
 
 ### Added
 - New plugin `@fesmazz/dsh-claude-sessions`, not released yet: continues a Claude Code

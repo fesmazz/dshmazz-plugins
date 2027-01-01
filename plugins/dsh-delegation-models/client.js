@@ -32,16 +32,18 @@ window.__ModuleLoader__.load({
       'rates.add': '+ Add model',
       'rates.custom': 'Custom JSON',
       'rates.applyJson': 'Apply JSON',
+      'rates.peak': 'Peak hours cost what `peak` in the JSON below says: {hours} UTC. A change of a row above takes its `peak` away.',
       'rates.saved': 'Rates saved.',
       'source.title': 'Auto-configure from a file or paste',
       'source.sub': 'The agent maps rules to the bundled categories; the source is remembered and re-applied when it changes.',
       'source.paste': 'Paste rules',
       'source.file': 'Choose file',
+      'source.path': 'Path of the file on the computer that runs DSH',
+      'source.pathHint': 'With a path, the file is read again when it changes. Without one, only the text below counts.',
       'source.save': 'Save source',
       'source.parse': 'Parse with agent',
       'source.auto': 'Re-apply when the source changes',
       'source.saved': 'Source saved.',
-      'source.parsePending': 'Agent parsing lands in the next build step.',
       'source.parsing': 'Parsing…',
       'source.apply': 'Apply profiles',
       'source.proposals': 'Parsed proposals',
@@ -53,7 +55,7 @@ window.__ModuleLoader__.load({
       'panel.apply': 'Apply to session',
       'panel.reset': 'Reset to global',
       'panel.empty': 'No global profiles yet. Add them under Plugins → Delegation Models.',
-      'panel.note': 'Teammates inherit the Lead model until V1.2; overrides apply to delegate_model and subagents.',
+      'panel.note': 'Overrides apply to the delegations that the agent starts from now on, also after a restart.',
       'usage.title': 'Session usage',
       'usage.balance': 'Balance',
       'usage.cost': 'Cost (est.)',
@@ -61,8 +63,9 @@ window.__ModuleLoader__.load({
       'usage.team': 'Team',
       'usage.subagents': 'Subagents',
       'usage.empty': 'No usage recorded yet.',
+      'usage.unpriced': '{count} calls have no price in the rate card and are not in the cost.',
       'usage.loading': 'Loading usage…',
-      'usage.note': 'From Token & Balance and live session events.',
+      'usage.note': 'From the logs of this session and its subagents. The balance comes from Token & Balance.',
       'monitor.title': 'Session monitor',
       'monitor.mode': 'Team mode',
       'monitor.sessionProfile': 'Session profile',
@@ -77,7 +80,7 @@ window.__ModuleLoader__.load({
       'teammates.patched': 'Teammate routing: the patched spawn_teammate accepts provider/model/effort.',
       'teammates.unpatched': 'Teammate routing: stock spawn_teammate on this build; teammate rows guide delegate_model only.',
       'teammates.native': 'Teammate routing: teammates are subagents with native model selection.',
-      'teammates.native-unselected': 'Teammate routing: subagents exist but model selection is off.',
+      'teammates.native-unselected': 'Teammate routing: the subagent tool takes no model here; delegate_model applies the rows.',
       'teammates.unsupported': 'Teammate routing: no teammate or subagent tool is visible.',
       'common.loading': 'Loading…',
       'common.error': 'Could not read the delegation state.',
@@ -108,16 +111,18 @@ window.__ModuleLoader__.load({
       'rates.add': '+ 添加模型',
       'rates.custom': '自定义 JSON',
       'rates.applyJson': '应用 JSON',
+      'rates.peak': '高峰时段按下方 JSON 中的 `peak` 计价：UTC {hours}。修改上方某行会移除该行的 `peak`。',
       'rates.saved': '费率已保存。',
       'source.title': '从文件或粘贴自动配置',
       'source.sub': 'Agent 将规则映射到内置分类；来源会被记住，来源变化时重新应用。',
       'source.paste': '粘贴规则',
       'source.file': '选择文件',
+      'source.path': '运行 DSH 的计算机上的文件路径',
+      'source.pathHint': '填写路径后，文件变化时会重新读取；不填写则只使用下方文本。',
       'source.save': '保存来源',
       'source.parse': '由 Agent 解析',
       'source.auto': '来源变化时重新应用',
       'source.saved': '来源已保存。',
-      'source.parsePending': 'Agent 解析将在下一步实现。',
       'source.parsing': '解析中…',
       'source.apply': '应用档案',
       'source.proposals': '解析结果',
@@ -129,7 +134,7 @@ window.__ModuleLoader__.load({
       'panel.apply': '应用到会话',
       'panel.reset': '恢复全局',
       'panel.empty': '暂无全局档案。请在 插件 → 委派模型 中添加。',
-      'panel.note': 'V1.2 之前队友继承 Lead 模型；覆盖作用于 delegate_model 与子代理。',
+      'panel.note': '覆盖作用于此后发起的委派，重启后仍然有效。',
       'usage.title': '会话用量',
       'usage.balance': '余额',
       'usage.cost': '成本（估算）',
@@ -137,8 +142,9 @@ window.__ModuleLoader__.load({
       'usage.team': '团队',
       'usage.subagents': '子代理',
       'usage.empty': '暂无用量记录。',
+      'usage.unpriced': '{count} 次调用在费率卡中没有价格，未计入成本。',
       'usage.loading': '加载用量…',
-      'usage.note': '来自 Token & Balance 与实时会话事件。',
+      'usage.note': '来自本会话及其子代理的日志；余额来自 Token & Balance。',
       'monitor.title': '会话监控',
       'monitor.mode': '团队模式',
       'monitor.sessionProfile': '会话档案',
@@ -153,7 +159,7 @@ window.__ModuleLoader__.load({
       'teammates.patched': '队友路由：补丁版 spawn_teammate 接受 provider/model/effort。',
       'teammates.unpatched': '队友路由：当前构建为原版 spawn_teammate；队友行仅作用于 delegate_model。',
       'teammates.native': '队友路由：队友是具备原生模型选择的子代理。',
-      'teammates.native-unselected': '队友路由：子代理可用，但模型选择未启用。',
+      'teammates.native-unselected': '队友路由：此处的 subagent 工具不接受模型；由 delegate_model 应用档案行。',
       'teammates.unsupported': '队友路由：当前构建没有可见的队友或子代理工具。',
       'common.loading': '加载中…',
       'common.error': '无法读取委派状态。',
@@ -177,13 +183,13 @@ window.__ModuleLoader__.load({
       input: { background: 'var(--dsw-alias-bg-layer-2, #132334)', color: 'var(--dsw-alias-label-primary, #e7eef7)', border: '1px solid var(--dsw-alias-border-l2, #25405a)', borderRadius: '7px', padding: '4px 7px', fontSize: '12px', minWidth: 0 },
       route: { minWidth: '210px' },
       button: { border: '1px solid var(--dsw-alias-border-l2, #25405a)', background: 'transparent', color: 'var(--dsw-alias-label-primary, #e7eef7)', borderRadius: '8px', padding: '5px 10px', fontSize: '12px', cursor: 'pointer' },
-      primary: { borderColor: 'transparent', background: 'var(--dsw-alias-brand-primary, #3aa0ff)', color: '#04121f', fontWeight: 600 },
+      primary: { borderColor: 'transparent', background: 'var(--dsw-alias-brand-primary, #3aa0ff)', color: 'var(--dsw-alias-bg-base, #04121f)', fontWeight: 600 },
       danger: { color: 'var(--dsw-alias-label-error, #ff6464)' },
       note: { fontSize: '11.5px', color: 'var(--dsw-alias-label-tertiary, #8ea3b8)' },
       error: { fontSize: '12px', color: 'var(--dsw-alias-label-error, #ff6464)', whiteSpace: 'pre-wrap' },
       ok: { fontSize: '12px', color: 'var(--dsw-alias-label-success, #3fbf7f)' },
       rowFlex: { display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' },
-      textarea: { width: '100%', minHeight: '160px', background: 'var(--dsw-alias-bg-layer-2, #132334)', color: 'var(--dsw-alias-label-primary, #e7eef7)', border: '1px solid var(--dsw-alias-border-l2, #25405a)', borderRadius: '8px', padding: '8px 10px', fontSize: '12px', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' },
+      textarea: { width: '100%', boxSizing: 'border-box', minHeight: '160px', background: 'var(--dsw-alias-bg-layer-2, #132334)', color: 'var(--dsw-alias-label-primary, #e7eef7)', border: '1px solid var(--dsw-alias-border-l2, #25405a)', borderRadius: '8px', padding: '8px 10px', fontSize: '12px', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' },
       code: { fontSize: '11px', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', color: 'var(--dsw-alias-label-tertiary, #8ea3b8)' },
       section: { padding: '10px 12px', borderBottom: '1px solid var(--dsw-alias-border-l1, #1e3349)' },
       grow: { flex: 1 },
@@ -194,7 +200,7 @@ window.__ModuleLoader__.load({
     }
 
     async function request(path, options) {
-      const response = await fetch(`/dsh-delegation-models${path}`, {
+      const response = await fetch(`/api/dsh-delegation-models${path}`, {
         headers: { accept: 'application/json', ...options?.body === undefined ? {} : { 'content-type': 'application/json' } },
         ...options,
       })
@@ -328,10 +334,11 @@ window.__ModuleLoader__.load({
               )),
             ),
         h('div', { style: S.note },
-          `${t('usage.balance')} ${data.balance === null ? '—' : money(data.balance.total, currency)}`,
+          `${t('usage.balance')} ${data.balance === null ? '—' : money(data.balance.total, data.balance.currency ?? currency)}`,
           ` · ${t('usage.cost')} ${money(data.totals?.cost, currency)}`,
           ` · ${t('usage.tokens')} ${trimTokens(data.totals?.usage?.totalTokens ?? 0)}`,
         ),
+        (data.totals?.unpriced ?? 0) === 0 ? null : h('div', { style: S.note }, t('usage.unpriced', { count: data.totals.unpriced })),
         h('div', { style: S.small }, t('usage.team')),
         table(team),
         h('div', { style: S.small }, t('usage.subagents')),
@@ -508,7 +515,7 @@ window.__ModuleLoader__.load({
       function update(index, patch) {
         setCard((current) => ({
           ...current,
-          models: current.models.map((row, rowIndex) => rowIndex === index ? { ...row, ...patch } : row),
+          models: current.models.map((row, rowIndex) => rowIndex === index ? { ...row, ...patch, peak: undefined } : row),
         }))
       }
 
@@ -581,6 +588,7 @@ window.__ModuleLoader__.load({
             ))),
           ),
         ),
+        (card.peakHoursUtc ?? []).length === 0 ? null : h('div', { style: S.note }, t('rates.peak', { hours: card.peakHoursUtc.map((span) => span.map((hour) => `${String(hour).padStart(2, '0')}:00`).join('–')).join(', ') })),
         h('div', { style: S.rowFlex },
           h('button', { style: S.button, onClick: addRow }, t('rates.add')),
           h('button', { style: S.button, onClick: useBundled }, t('rates.bundled')),
@@ -664,7 +672,7 @@ window.__ModuleLoader__.load({
           const keys = Object.keys(proposals ?? {})
           await request('/profiles', {
             method: 'POST',
-            body: JSON.stringify({ profiles: proposals, defaultProfile: data.state.defaultProfile ?? keys[0] }),
+            body: JSON.stringify({ profiles: proposals, defaultProfile: keys.includes(data.state.defaultProfile) ? data.state.defaultProfile : keys[0] }),
           })
           setMessage(t('profiles.saved'))
           setProposals(null)
@@ -679,7 +687,6 @@ window.__ModuleLoader__.load({
           h('div', { style: { fontWeight: 600 } }, t('source.title')),
           h('div', { style: S.note }, t('source.sub')),
         ),
-        filePath === '' ? null : h('div', { style: S.small }, filePath),
         data.state.source?.appliedAt === undefined ? null : h('div', { style: S.small }, `${t('source.applied')}: ${data.state.source.appliedAt}`),
         data.state.source?.lastError === undefined ? null : h('div', { style: S.error }, data.state.source.lastError),
         h('div', { style: S.rowFlex },
@@ -688,6 +695,10 @@ window.__ModuleLoader__.load({
             h('input', { type: 'checkbox', checked: autoApply, onChange: (event) => setAutoApply(event.target.checked) }),
             t('source.auto'),
           ),
+        ),
+        h(Field, { label: t('source.path') },
+          h('input', { style: S.input, value: filePath, onChange: (event) => setFilePath(event.target.value.trim()) }),
+          h('span', { style: S.small }, t('source.pathHint')),
         ),
         h('textarea', { style: S.textarea, value: text, onChange: (event) => setText(event.target.value), placeholder: t('source.paste') }),
         h('div', { style: S.rowFlex },
@@ -709,7 +720,6 @@ window.__ModuleLoader__.load({
             h('button', { style: { ...S.button, ...S.primary }, onClick: applyProposals }, `${t('source.apply')} (${Object.keys(proposals).length})`),
           ),
         ),
-        h('div', { style: S.note }, t('source.sub')),
       )
     }
 
@@ -795,7 +805,7 @@ window.__ModuleLoader__.load({
         setError(null)
         if (sessionId === undefined) return
         try {
-          await request('/overrides', { method: 'POST', body: JSON.stringify({ sessionId: String(sessionId), rows: {} }) })
+          await request('/overrides', { method: 'POST', body: JSON.stringify({ sessionId: String(sessionId), rows: {}, profile: null }) })
           setRows({})
           await reload()
         } catch (resetError) {
@@ -821,6 +831,7 @@ window.__ModuleLoader__.load({
         return h('div', { style: S.panel },
           h('div', { style: { fontWeight: 600, fontSize: '13px' } }, t('panel.title')),
           h('div', { style: S.note }, t('panel.empty')),
+          h(UsageSection, { sessionId, t }),
         )
       }
 

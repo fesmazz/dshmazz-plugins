@@ -18,8 +18,9 @@ Both read and write the same host state; no credential crosses the wire.
 
 - **`delegate_model`** — starts a continuable subagent on a routed model. Accepts a
   named `profile`, an `agent_type` + `task_type` row lookup, or explicit
-  `provider` + `model` + `reasoning_effort`. Returns the `subagentId`; the child is
-  a durable continuable subagent (`send_message` steers or continues it).
+  `provider` + `model` + `reasoning_effort`, and an optional `name`. Returns the name
+  and the `subagentId`; the child is a durable continuable subagent (`send_message`
+  with the name steers or continues it).
 - **`set_delegation_profile`** — records the profile this session should use for
   later delegations; `{ "clear": true }` removes it.
 
@@ -29,19 +30,20 @@ instructions are honored. It appears only for scopes that can see the tool.
 ## State and routes
 
 State is persisted atomically at
-`<profile directory>/delegation-models/state.json` (profiles, rates, source). The
-host registers these same-origin routes:
+`<profile directory>/delegation-models/state.json` (profiles, rates, source, and the
+overrides of the 200 sessions that changed last). The routes below belong to the API
+channel of DSH, which asks for its login and refuses requests from other sites:
 
 | Route | Purpose |
 | --- | --- |
-| `GET /dsh-delegation-models/state` | catalog, state, available models, teammate capability, session overrides (`?sessionId=`) |
-| `POST /dsh-delegation-models/profiles` | replace rows, default row and allowlist |
-| `POST /dsh-delegation-models/rates` | replace a validated rate card |
-| `POST /dsh-delegation-models/source` | save a `paste`/`file` auto-configure source |
-| `POST /dsh-delegation-models/parse` | LLM-parse rules into proposals (no write) |
-| `GET /dsh-delegation-models/usage` | Team/Subagent usage, cost and balance |
-| `GET /dsh-delegation-models/monitor` | live agents with status, usage and enforcement for one session |
-| `POST /dsh-delegation-models/overrides` | set or reset a session's row overrides |
+| `GET /api/dsh-delegation-models/state` | catalog, state, available models, teammate capability, session overrides (`?sessionId=`) |
+| `POST /api/dsh-delegation-models/profiles` | replace rows, default row and, when given, the allowlist |
+| `POST /api/dsh-delegation-models/rates` | replace a validated rate card |
+| `POST /api/dsh-delegation-models/source` | save a `paste`/`file` auto-configure source |
+| `POST /api/dsh-delegation-models/parse` | LLM-parse rules into proposals (no write) |
+| `GET /api/dsh-delegation-models/usage` | Team/Subagent usage, cost and balance |
+| `GET /api/dsh-delegation-models/monitor` | live agents with status, usage and enforcement for one session |
+| `POST /api/dsh-delegation-models/overrides` | set or reset a session's rows and profile (`profile: null`) |
 
 ## Profiles and routing
 
@@ -77,31 +79,37 @@ The original YAML config still works (same row id):
 
 ## Rates
 
-A bundled USD snapshot (`per_1m_tokens`) is the default for cost estimates. The
-Rates tab can reset to the snapshot, edit values, or apply a custom JSON card
-(`{ version: 1, currency, unit, models: [{ provider, model, input, cacheRead,
-cacheWrite, output }] }`). Validation rejects missing fields, negative numbers and
+A bundled USD snapshot (`per_1m_tokens`) of the
+[DeepSeek list prices](https://api-docs.deepseek.com/quick_start/pricing) is the
+default for cost estimates. The Rates tab can reset to the snapshot, edit values, or
+apply a custom JSON card (`{ version: 1, currency, unit, models: [{ provider, model,
+input, cacheRead, cacheWrite, output }] }`). A model may have a second price in
+`peak`, with the same four fields; it counts in the `peakHoursUtc` (`[[1, 4], ...]`)
+and on the `peakWeekdaysUtc` (0 is Sunday) of the card. A change of a row in the table
+takes its `peak` away. Validation rejects missing fields, negative numbers and
 duplicate routes. Costs are estimates, never billing.
 
 ## Auto-configure
 
-Paste rules or choose a file; **Parse with agent** sends the text to the configured
+Paste rules, choose a file, or give the path of a file on the computer that runs DSH; **Parse with agent** sends the text to the configured
 default route through the `llm` service, which is asked for strict JSON. The reply
 may be an object or an array, fenced, or wrapped in prose or reasoning tags; if no
 value can be extracted, the plugin makes one repair turn and, failing that, returns
 a diagnostic excerpt. Proposals are validated against the catalog and shown for
 review; applying them replaces the profile rows.
 
-A `file` source with `autoApply` is polled; when it changes the plugin re-parses and
+A source with a path and `autoApply` is polled; when it changes the plugin re-parses and
 re-applies it, recording `appliedAt` and `lastError`. The source path, the last
 apply and the last error are shown in the tab.
 
 ## Session monitor and usage
 
-`GET /monitor?sessionId=` walks the live agents under the session root, classifies
-Team members (Lead and teammates) versus subagents, folds each session's
-`assistant/message` token usage, estimates cost with the active rate card, and
-attaches the balance from the Token & Balance plugin when that route answers. It
+`GET /monitor?sessionId=` lists the session and its subagents of every depth, also
+those that have ended, and classifies Team members (Lead and teammates) versus
+subagents. It folds the model calls in the log of each, prices every call with its own
+model and time, and attaches the balance from the Token & Balance plugin when that is
+installed. What a fork copied from its parent is left out, and calls without a price
+are counted in `totals.unpriced`. It
 also returns the enforcement picture: the team-routing mode, the session profile,
 the row count and the recent successful delegations with the route that was applied.
 
@@ -113,12 +121,13 @@ usage-only shape.
 
 ## Teammates (V1.2)
 
-Teammate routing is gated by feature detection from the live tool schemas:
+Teammate routing is gated by feature detection from the live tools:
 
 | Mode | Meaning |
 | --- | --- |
 | `patched` | 0.2.1 with the `spawn_teammate` route fields (`provider`/`model`/`reasoning_effort`) |
-| `native` | 0.2.2+, where teammates are continuable subagents with native model selection |
+| `native` | 0.2.2+, where teammates are continuable subagents and `subagent` takes a model |
+| `native-unselected` | the same, but `subagent` takes no model; `delegate_model` does |
 | `unpatched` | stock 0.2.1 `spawn_teammate`; teammate rows cannot change it |
 | `unsupported` | neither tool is visible |
 
@@ -129,13 +138,16 @@ builds to use the subagent path; unpatched builds to use `delegate_model`. See
 
 ## Verification
 
-- `node --test` — 55 pure tests (`src/` modules; no live harness).
-- Live checks on the desktop host: state read/write and validation, override
+- `node --test` covers the `src/` modules and the host half with a stand-in for DSH.
+- On DSH 0.2.2-rc.5 and 0.4.0-rc.2 with a stand-in for the model: a delegation with
+  `delegate_model`, a message to its subagent, the monitor of both, the login and
+  origin checks of the routes, and the settings page and the panel in a browser, in
+  light and dark.
+- Earlier live checks on the desktop host (0.3.x): state read/write and validation, override
   round-trip, LLM parse of a three-rule sample (including a prose reply repaired by
   the second turn), watched file re-apply, `GET /monitor` with Team/Subagent rows
   and enforcement, and `GET /usage` with the Token & Balance summary.
 - Harness patch: `git apply --check` passes against `dsh-v0.2.1-rc.5`; it was not
   built because the harness dependency tree is not installed in this workspace.
 
-Client rendering needs a page refresh after install and was not visually verified
-here; host routes were verified directly.
+After an install, refresh the page.

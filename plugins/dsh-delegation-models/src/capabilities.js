@@ -5,15 +5,15 @@
  * - `patched`: the 0.2.1 harness with the route fields added to `spawn_teammate`
  *   (this repository's patch). The tool accepts provider/model/reasoning_effort.
  * - `native`: 0.2.2+, where `spawn_teammate` is gone and teammates are
- *   continuable subagents with native model selection.
+ *   continuable subagents. `native-unselected` when its `subagent` tool takes no
+ *   model, which is a setting of DSH.
  * - `unpatched`: a stock 0.2.1 `spawn_teammate` that only inherits the Lead
  *   route; teammate rows cannot affect it.
  */
 
 /**
- * Detect the teammate-routing mode from one agent's visible tool schemas.
- * @param input - `{ schemas, modelSelection }`, where modelSelection says
- *   whether the harness advertises subagent model selection.
+ * Detect the teammate-routing mode from one agent's visible tools.
+ * @param input - `{ schemas }`, tool definitions or schemas with `name` and `parameters`.
  * @returns `{ mode, tool, parameters }`.
  */
 export function detectTeammateRouting(input) {
@@ -33,11 +33,8 @@ export function detectTeammateRouting(input) {
   }
   const subagent = schemas.find((schema) => schema?.name === 'subagent')
   if (subagent !== undefined) {
-    return {
-      mode: input?.modelSelection === true ? 'native' : 'native-unselected',
-      tool: 'subagent',
-      parameters: Object.keys(subagent.parameters?.properties ?? {}),
-    }
+    const parameters = Object.keys(subagent.parameters?.properties ?? {})
+    return { mode: parameters.includes('provider') && parameters.includes('model') ? 'native' : 'native-unselected', tool: 'subagent', parameters }
   }
   return { mode: 'unsupported', tool: null, parameters: [] }
 }

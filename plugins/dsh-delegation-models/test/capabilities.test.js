@@ -8,7 +8,6 @@ const spawnSchema = (properties) => ({ name: 'spawn_teammate', parameters: { typ
 test('detects the patched spawn_teammate tool', () => {
   const result = detectTeammateRouting({
     schemas: [spawnSchema({ provider: {}, model: {}, reasoning_effort: {}, prompt: {} })],
-    modelSelection: true,
   })
   assert.equal(result.mode, 'patched')
   assert.equal(result.tool, 'spawn_teammate')
@@ -23,13 +22,11 @@ test('detects a stock spawn_teammate as unpatched', () => {
 test('detects the native subagent path when spawn_teammate is gone', () => {
   const native = detectTeammateRouting({
     schemas: [{ name: 'subagent', parameters: { properties: { provider: {}, model: {} } } }],
-    modelSelection: true,
   })
   assert.equal(native.mode, 'native')
   assert.equal(native.tool, 'subagent')
   assert.equal(detectTeammateRouting({
     schemas: [{ name: 'subagent', parameters: { properties: {} } }],
-    modelSelection: false,
   }).mode, 'native-unselected')
 })
 

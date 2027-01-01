@@ -1,14 +1,13 @@
 /**
  * Small JSON state store for profiles, rates and the auto-configure source.
  *
- * The store lives under the active profile directory (`DSH_PROFILE_DIR`) when
- * one is present, and falls back to memory otherwise, so tests and the headless
- * host never require a writable home. Writes are atomic (temp file + rename).
+ * The store lives under the active profile directory and falls back to memory when
+ * none is known, so tests and the headless host never require a writable home. Writes are atomic (temp file + rename).
  */
 
 import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { BUNDLED_RATES } from './rates.js'
+import { BUNDLED_RATES, isOldSnapshot } from './rates.js'
 
 /** Current state document version. */
 export const STATE_VERSION = 1
@@ -22,13 +21,22 @@ export function defaultState() {
     allowedModels: [],
     rates: BUNDLED_RATES,
     source: null,
+    /** Session id to `{profile, rows}`, the one that changed last at the end. */
+    sessions: {},
   }
 }
 
-/** Resolve the default state directory from the harness environment. */
-export function defaultStateDirectory() {
+const isPath = (value) => typeof value === 'string' && value.length > 0
+
+/**
+ * Resolve the default state directory from the harness environment.
+ * @param profileContext - the service of DSH that describes the running profile. A DSH that
+ *   has none tells the directory in its environment or arguments.
+ */
+export function defaultStateDirectory(profileContext) {
+  if (isPath(profileContext?.dir)) return profileContext.dir
   const profile = process.env.DSH_PROFILE_DIR
-  if (profile !== undefined && profile.length > 0) return profile
+  if (isPath(profile)) return profile
   // The desktop host passes its profile directory as an argv entry rather than
   // exporting DSH_PROFILE_DIR; use it when it is a real directory.
   for (const arg of process.argv) {
@@ -51,14 +59,17 @@ export function defaultStateDirectory() {
 export function createStateStore(directory) {
   const path = directory === undefined ? undefined : join(directory, 'delegation-models', 'state.json')
   let memory = defaultState()
+  let isUnreadable = false
 
   function read() {
     if (path === undefined) return memory
     try {
       const parsed = JSON.parse(readFileSync(path, 'utf8'))
-      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return defaultState()
-      return { ...defaultState(), ...parsed }
-    } catch {
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) throw new TypeError('no state document')
+      isUnreadable = false
+      return { ...defaultState(), ...parsed, ...isOldSnapshot(parsed.rates) ? { rates: BUNDLED_RATES } : {} }
+    } catch (error) {
+      isUnreadable = error.code !== 'ENOENT'
       return defaultState()
     }
   }
@@ -70,6 +81,7 @@ export function createStateStore(directory) {
       return next
     }
     mkdirSync(join(path, '..'), { recursive: true })
+    if (isUnreadable) renameSync(path, `${path}.unreadable`)
     const temporary = `${path}.tmp`
     writeFileSync(temporary, `${JSON.stringify(next, null, 2)}\n`, 'utf8')
     renameSync(temporary, path)
