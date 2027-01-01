@@ -8,6 +8,10 @@
  * sender or the target is a restored child or comes from one: every loop through a
  * restored child has such a call in it. The plugin itself sends no message.
  *
+ * DSH gives a teammate whose own list of subagents it cannot read as a diagnostic row
+ * without a label, and no row for what is below it. Calls that may touch such a branch
+ * count too.
+ *
  * The listener finds out who the target is, because DSH answers that only later.
  * The guard counts, because it runs once and only for a call that is allowed. When
  * another plugin kept the listener from running, the guard counts every call.
@@ -17,7 +21,7 @@
 
 import { registerCodes } from './codes.js'
 import { denial } from './denial.js'
-import { isRestoredRow } from './links-restore.js'
+import { isRestoredRow, teammateName } from './links-restore.js'
 import { err, ok } from './result.js'
 
 registerCodes('links-messages', { 'message-limit': 'info' })
@@ -63,21 +67,27 @@ export function createMessageBound({ config, subagents, ancestryOf, rootIdOf }) 
     const rootId = rootIdOf(agent)
     const rows = await subagents.listDescendants(rootId, signal)
     const byId = new Map(rows.map((row) => [row.id, row]))
+    const isHiding = rows.some(({ kind }) => kind === 'diagnostic')
     /** The restored child at the top of the branch of a Session. */
-    const branchOf = (id) => {
-      let row = byId.get(id)
+    const branchOf = (first) => {
+      let row = first
       while (row !== undefined && row.depth > 1) row = byId.get(row.parentId)
       return row !== undefined && isRestoredRow(row) ? row : undefined
     }
-    const target = args?.agent === ROOT_NAME ? undefined : rows.find(({ path }) => path === args?.agent) ?? byId.get(args?.agent)
-    const isKnown = target !== undefined || args?.agent === ROOT_NAME || args?.agent === rootId
-    const [from, to] = [branchOf(agent.session.id), branchOf(target?.id)]
+    const isRoot = args?.agent === ROOT_NAME || args?.agent === rootId
+    const target = isRoot ? undefined : rows.find(({ path }) => path === args?.agent) ?? byId.get(args?.agent)
+    const isKnown = target !== undefined || isRoot
+    // The first name of a path that is not listed is that of the teammate above it.
+    const above = isKnown || !isHiding ? undefined : rows.find(({ path }) => path === String(args?.agent).split('/')[0])
+    const own = byId.get(agent.session.id)
+    const [from, to] = [branchOf(own), branchOf(target ?? above)]
+    const isHidden = isHiding && (!isKnown || (own === undefined && agent.session.id !== rootId))
     const active = rows.filter((row) => isRestoredRow(row) && row.activity === 'running')
     return {
       rootId,
       // DSH refuses a target that is not in the tree.
-      isCounted: isKnown && (from !== undefined || to !== undefined),
-      child: to?.name,
+      isCounted: isHidden || (isKnown && (from !== undefined || to !== undefined)),
+      child: to === undefined ? undefined : teammateName(to),
       isTooMany: to !== undefined && !active.includes(to) && active.length >= limits.active,
     }
   }

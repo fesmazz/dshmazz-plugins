@@ -11,7 +11,8 @@
  * it is restored again), is empty or could not be applied is blocked: a guard
  * refuses each of its calls. The guard also checks every allowed call against the
  * list, because DSH never hides a tool that another plugin gave to one agent, and
- * because a subagent of the child does not inherit its restriction.
+ * because a subagent of the child does not inherit its restriction. A subagent whose
+ * ancestors are not all known may come from such a child, so it is blocked too.
  */
 
 import { registerCodes } from './codes.js'
@@ -35,7 +36,7 @@ const TEXTS = Object.freeze({
 /**
  * @param {object} services
  * @param {{definitions: Function}} services.tools - `ctx.tools`.
- * @param {(agent: object) => {session: object, marker?: object}[]} services.ancestryOf - of deliver.js.
+ * @param {(agent: object) => {session: object, marker?: object, isUncertain?: boolean}[]} services.ancestryOf - of deliver.js.
  * @param {(agent: object) => {self: string}|undefined} [services.namesOf] - of `ctx.subagents`.
  */
 export function createChildLimits({ tools, ancestryOf, namesOf }) {
@@ -78,19 +79,20 @@ export function createChildLimits({ tools, ancestryOf, namesOf }) {
    * What limits an agent: the list of its own Session or of the nearest restored
    * child it comes from. A subagent that was forked from a child has a copy of its
    * marker, so its own Session has no list and the search goes on to the original.
+   * Without a list an ancestor that is missing or unreadable counts as such a child.
    * @returns {Set<string>|'blocked'|undefined} undefined for every other agent.
    */
   function limitOf(agent) {
-    let isChild = false
+    let mayBeChild = false
     for (const step of ancestryOf(agent)) {
       const allowed = limits.get(step.session.id)?.allowed
       if (allowed !== undefined) {
         const isOwn = step.session.id === agent.session.id
         return allowed.size === 0 || (isOwn && !restricted.has(agent)) ? 'blocked' : allowed
       }
-      isChild ||= isRestoredChild(step)
+      mayBeChild ||= step.isUncertain === true || isRestoredChild(step)
     }
-    return isChild ? 'blocked' : undefined
+    return mayBeChild ? 'blocked' : undefined
   }
 
   /** The name DSH gives the agent, or its Session id. */
@@ -110,6 +112,7 @@ export function createChildLimits({ tools, ancestryOf, namesOf }) {
       limits.set(sessionId, { allowed: new Set(names), isApplied })
       if (limits.size > MAX_LIMITS) limits.delete(limits.keys().next().value)
     },
+    has: (sessionId) => limits.has(sessionId),
     forget(sessionId) { limits.delete(sessionId) },
     restrict,
     /** How the last try to limit an agent of this child ended; undefined when there was none. */

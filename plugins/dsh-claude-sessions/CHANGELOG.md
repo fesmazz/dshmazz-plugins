@@ -15,6 +15,7 @@ First version, 0.1.0. How to use it: [docs/claude-sessions.md](../../docs/claude
 - **Project instructions.** A continued Session gets the instructions that DSH does not load itself: imported files, rule files and your own `CLAUDE.md`. The skills that the preview named can be used.
 - **Project rules.** The `deny` and `ask` rules of the Claude settings restrict a continued Session and its subagents. They never allow anything.
 - **Linked sessions.** Sessions that the original one started can be confirmed at the import and restored as idle teammates, with no more tools than the Session that restores them.
+- **Linked sessions, corrected after review.** A subagent whose ancestors are not all known can use no tool. After a restart a linked session that you allowed alone can be restored again, also without its transcript. Pages of a transcript skip no message, messages to teammates that DSH cannot list are counted, and refusals name the step that helps.
 - **Gates, off by default.** A limit for added lines, a required line on cost in the brief of a subagent, and a list of models that may not do reviews.
 - **Ledger.** One private file in the DSH data folder remembers which Sessions continue which transcripts. It holds ids, counts and times, and no text of a session.
 

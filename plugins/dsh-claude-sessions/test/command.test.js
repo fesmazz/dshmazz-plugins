@@ -1,9 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { MAX_INPUT_BYTES, parseInput } from '../src/commands.js'
-import { closeTurn, openTurn } from './fakes/dsh.js'
+import { copyOf } from '../src/copy.js'
+import { closeTurn, createAgent, createSession, openTurn } from './fakes/dsh.js'
 import { makeCommand, typed } from './helpers/command.js'
 import { applyPlugin } from './helpers/apply.js'
 import { localOf, makeRestore } from './helpers/restore.js'
@@ -251,6 +252,9 @@ test('links reset sets the message counters to zero, for the main Session only',
   assert.deepEqual([await send(), await send()], [undefined, 'message-limit'])
   assert.match((await type('links reset')).text, /counted 1 messages/)
   assert.match((await type('links reset')).text, /counted 0 messages/)
+  const typo = await type(`links reset ${name}x`)
+  assert.equal(typo.kind, 'error')
+  assert.match(typo.text, /nothing was reset\. Check the teammate name/)
   assert.equal(await send(), undefined)
   const child = ctx.agents.list().find((agent) => agent !== root)
   if (child !== undefined) assert.match((await type('links reset', child)).text, /caller-not-allowed/)
@@ -274,4 +278,32 @@ test('through apply: a gate that is off has nothing to reset', async (t) => {
   const { ctx, openImported } = applyPlugin(t)
   const { result } = await ctx.commands.execute(await openImported(), '/claude-sessions hooks reset stopGate')
   assert.match(result.text, /^Failed \(hook-gate-off\)/)
+})
+
+test('a restore in which no linked session became a teammate is an error', async (t) => {
+  const { type, files } = await makeContinued(t)
+  rmSync(files[1])
+  const some = await type('restore')
+  assert.deepEqual([some.kind, /Linked sessions: 1 of 2/.test(some.text)], ['success', true])
+  const none = await type(`restore ${localOf(1)}`)
+  assert.deepEqual([none.kind, /Linked sessions: 0 of 1/.test(none.text)], ['error', true])
+  const empty = await makeContinued(t, { children: [] })
+  assert.equal((await empty.type('restore')).kind, 'success', 'there was nothing to do')
+})
+
+test('refresh says when the marker or the project cannot be read', async (t) => {
+  const { type, root, tree } = await makeContinued(t)
+  const events = JSON.parse(JSON.stringify(root.session.events).replace('\\"v\\":1', '\\"v\\":2'))
+  const damaged = createAgent({ session: createSession('damaged', { ...root.session.header, id: 'damaged' }, events) })
+  const refused = await type('refresh', damaged)
+  assert.deepEqual([refused.kind, /^Failed \(marker-degraded\)/.test(refused.text)], ['error', true])
+  rmSync(tree.project, { recursive: true })
+  const failed = await type('refresh')
+  assert.deepEqual([failed.kind, failed.text.split('\n')[0]], ['error', 'Failed (io-error): The project instructions could not be read. The rules that were known before still apply.'])
+})
+
+test('the recovery line of a refused id does not promise that it can be restored', () => {
+  const { text, recovery } = copyOf('not-on-list')
+  assert.match(text, /not in the list that was confirmed/)
+  assert.match(recovery, /^Check its local id/)
 })

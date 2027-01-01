@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { createReadBudget } from '../src/links-read.js'
+import { MAX_HITS, createReadBudget } from '../src/links-read.js'
 import { family } from './helpers/service.js'
 import { localOf, makeRestore, treeOf } from './helpers/restore.js'
 
@@ -143,4 +143,35 @@ test('the counts of many Sessions stay bounded', () => {
   assert.deepEqual([budget.take('a', 10).ok, budget.take('a', 1).code, budget.take('b', 11).code], [true, 'too-large', 'too-large'])
   for (let i = 0; i < 1024; i++) budget.take(`r${i}`, 1)
   assert.equal(budget.take('a', 10).ok, true, 'the oldest was dropped')
+})
+
+test('a search gives the charge of one transcript back before it opens the next', async (t) => {
+  const setup = await makeRestore(t, { config: { 'limits.maxNodes': 4000 } })
+  // Room for one table of lines and not for two.
+  const agent = await setup.restart({ 'import.budgetBytes': 1024 * 1024 })
+  const { hits } = await read(setup, { query: 'start' }, { agent })
+  assert.deepEqual(new Set(hits.map(({ linkedId }) => linkedId)), new Set([localOf(1), localOf(2)]))
+})
+
+test('a transcript that is replaced just before a search stops at its limit gives nothing', async (t) => {
+  let left = Infinity
+  const transcripts = (at) => {
+    const made = family(at.project, 1)
+    for (let i = 0; i <= MAX_HITS; i++) made.children[0].prompt('needle')
+    return made.all
+  }
+  const setup = await makeRestore(t, { children: [1], transcripts, watchStore: (store) => ({ ...store, readLine: async (...args) => {
+    const line = await store.readLine(...args)
+    if (--left === 0) writeFileSync(setup.files[1], readFileSync(setup.files[1], 'utf8').replace('start', 'STArt'))
+    return line
+  } }) })
+  // The two lines of the fixture and every hit: nothing is read after the change.
+  left = 2 + MAX_HITS + 1
+  assert.equal((await read(setup, { query: 'needle' })).code, 'child-changed')
+  assert.ok(left <= 0)
+})
+
+test('an answer over the limit says what can still fit, for a page and for a search', () => {
+  const { message } = createReadBudget({ 'links.readBytesPerTree': 1 }).take('a', 2)
+  assert.match(message, /smaller `limit`, or a search in one linked session/)
 })

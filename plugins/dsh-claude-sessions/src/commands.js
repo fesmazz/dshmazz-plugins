@@ -168,7 +168,11 @@ export function commandDefinition({ name, service, refresh, resetStopGate, reset
     const result = await service.restore({ ...request, args, isConfirmed, toolName: 'claude_sessions_restore_links' })
     if (isErr(result)) return failure(result)
     const { unconfirmed } = result.value
-    if (unconfirmed === undefined) return success(restoreText(result.value))
+    if (unconfirmed === undefined) {
+      const { children } = result.value
+      const isNone = children.length > 0 && children.every(({ status }) => status.startsWith('failed'))
+      return { kind: isNone ? 'error' : 'success', text: restoreText(result.value) }
+    }
     return success(...(isConfirmed ? [COMMAND_TEXT['command.not-seen']] : []), unconfirmed.text, COMMAND_TEXT['command.confirm-restore'](`/${name} restore ${unconfirmed.localId} --yes`))
   }
 
@@ -193,6 +197,13 @@ export function commandDefinition({ name, service, refresh, resetStopGate, reset
 
   const showReset = (result, key) => (isErr(result) ? failure(result) : success(COMMAND_TEXT[key](result.value)))
 
+  /** A name with no counted message is most often one that is not written right. */
+  function resetNamed(agent, teammate) {
+    const result = resetMessages(agent, teammate)
+    if (teammate !== undefined && !isErr(result) && result.value.messages === 0) return failure(bad('No message to a linked session of this name was counted, so nothing was reset. Check the teammate name.'))
+    return showReset(result, 'reset.messages')
+  }
+
   const RUN = {
     help: () => success(COMMAND_TEXT['command.help'](name)),
     list: (request, { words, options }) => list(request, words, options.rebuild === true),
@@ -202,7 +213,7 @@ export function commandDefinition({ name, service, refresh, resetStopGate, reset
     links: (request, { words }) => show('links', { ...request, args: words.length === 0 ? {} : { session: referenceOf(words[0]) } }, linksText),
     restore: (request, { words, options }) => restore(request, words, options.yes === true),
     refresh: refreshed,
-    'links reset': ({ agent }, { words }) => showReset(resetMessages(agent, words[0]), 'reset.messages'),
+    'links reset': ({ agent }, { words }) => resetNamed(agent, words[0]),
     'hooks reset': ({ agent }, { words }) => (words[0] === 'stopGate' ? showReset(resetStopGate(agent), 'reset.gate') : failure(bad('The only gate with a counter is stopGate.'))),
   }
 

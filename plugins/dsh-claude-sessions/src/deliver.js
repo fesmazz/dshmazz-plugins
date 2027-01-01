@@ -185,6 +185,8 @@ function ownerOf(agent, host) {
 /**
  * The node of an agent and its ancestors, the nearest first.
  * `isLost` when a subagent stands at the end, so its parent is not known.
+ * `hasGap` when a Session between two of them, or the end, may be missing. Below a
+ * root that was never imported nothing of this plugin can be missing.
  */
 function lineageOf(agent) {
   const chain = []
@@ -192,14 +194,15 @@ function lineageOf(agent) {
   while (node !== undefined && chain.length <= MAX_ANCESTORS) {
     chain.push(node)
     // An ordinary fork of a continued Session has its own copy of the marker and leads its own tree.
-    if (node.entry.marker !== undefined && !isSubagent(node)) return { chain, isLost: false }
+    if (node.entry.marker !== undefined && !isSubagent(node)) return { chain, isLost: false, hasGap: false }
     node = parentOf(node)
   }
   const last = chain.at(-1)
-  if (last === undefined || !isSubagent(last)) return { chain, isLost: false }
+  if (last === undefined || !isSubagent(last)) return { chain, isLost: false, hasGap: false }
   last.owner ??= ownerOf(agent, chain[0].host)
-  if (last.owner === undefined) return { chain, isLost: node === undefined }
-  return { chain: chain.includes(last.owner) ? chain : [...chain, last.owner], isLost: false }
+  if (last.owner === undefined) return { chain, isLost: node === undefined, hasGap: true }
+  const hasGap = last.owner.entry.state !== 'unmarked' && last.session.header.parentSession !== last.owner.session.id
+  return { chain: chain.includes(last.owner) ? chain : [...chain, last.owner], isLost: false, hasGap }
 }
 
 // ---- accessors ----
@@ -328,10 +331,16 @@ export function rootIdOf(agent) {
  * The Session of an agent and those it comes from, the nearest first, up to the
  * one that leads the tree or the last one that is known.
  * @param {object} agent - a live DSH agent.
- * @returns {{session: object, marker: object|undefined}[]}
+ * @returns {{session: object, marker: object|undefined, isUncertain: boolean}[]}
+ *   `isUncertain` when a Session is missing in the chain, or when this subagent has a
+ *   marker that cannot be read: a restored child may then be there unseen.
  */
 export function ancestryOf(agent) {
-  return lineageOf(agent).chain.map(({ session, entry }) => ({ session, marker: entry.marker }))
+  const { chain, hasGap } = lineageOf(agent)
+  return chain.map((node) => {
+    const { session, entry: { marker, state } } = node
+    return { session, marker, isUncertain: hasGap || (isSubagent(node) && marker === undefined && state !== 'unmarked') }
+  })
 }
 
 /**

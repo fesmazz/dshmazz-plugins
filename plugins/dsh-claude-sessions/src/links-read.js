@@ -36,7 +36,7 @@ export const MAX_MESSAGE_BYTES = 16 * 1024
 const MAX_COUNTERS = 1024
 
 const aborted = () => err('aborted', 'The request was cancelled.')
-const changed = () => err('child-changed', 'The transcript is not the one that was confirmed, or it changed while it was read.')
+const changed = () => err('child-changed', 'The transcript is not the one that was confirmed, or it changed while it was read. Read it again. If that fails too, import the original session again with `reimport`, confirm the linked session there and read it in the new Session.')
 
 // ---- budget ----
 
@@ -67,7 +67,7 @@ export function createReadBudget(config) {
     /** Take the bytes of an answer from what the tree may still read. */
     take(rootId, size) {
       const used = bytes.get(rootId) ?? 0
-      if (used + size > config['links.readBytesPerTree']) return err('too-large', 'This answer would pass links.readBytesPerTree, the text that a Session may read of its linked sessions. Nothing of it is shown. Ask for fewer lines.')
+      if (used + size > config['links.readBytesPerTree']) return err('too-large', 'This answer would pass links.readBytesPerTree, the text that a Session may read of its linked sessions. Nothing of it is shown. A page with a smaller `limit`, or a search in one linked session, may still fit.')
       remember(bytes, rootId, used + size)
       return ok(true)
     },
@@ -97,8 +97,22 @@ function roleOf(node, line) {
 }
 
 /**
- * The messages of a confirmed transcript in the order of the file. The table of
- * its lines stays charged until the work is done.
+ * A name for each message. One uuid can stand in a transcript more than once; then
+ * the later ones get a number, so that a page never goes on from the wrong one.
+ * Lines are only added at the end, so a name stays the same.
+ */
+function withNames(nodes) {
+  const counts = new Map()
+  return nodes.map((node) => {
+    const count = (counts.get(node.uuid) ?? 0) + 1
+    counts.set(node.uuid, count)
+    return { node, name: count === 1 ? node.uuid : `${node.uuid}#${count}` }
+  })
+}
+
+/**
+ * The messages of a confirmed transcript in the order of the file, as `{node, name}`.
+ * The table of its lines stays charged until the work is done.
  */
 async function openLines(services, entry, admission) {
   const { store, config } = services
@@ -110,19 +124,19 @@ async function openLines(services, entry, admission) {
   const tree = await store.scan(file.value.ref, { signal })
   if (signal.aborted) return aborted()
   if (isErr(tree)) return tree
-  const nodes = tree.value.nodes.filter((node) => isConversational(node) && !hasFlag(node, FLAGS.META))
+  const lines = withNames(tree.value.nodes.filter((node) => isConversational(node) && !hasFlag(node, FLAGS.META)))
   const unreadable = tree.value.nodes.filter((node) => hasFlag(node, FLAGS.OVERSIZE)).length
 
   /** One message, masked, or null for a line without text of its own. */
-  async function read(node) {
+  async function read({ node, name }) {
     const line = await store.readLine(file.value.ref, node)
     if (signal.aborted) return aborted()
     if (isErr(line)) return changed()
     if (line.value.isApiErrorMessage === true) return ok(null)
     const { text } = redact(textOf(line.value), config['redact.mode'])
-    return ok(text.trim() === '' ? null : { line: node.uuid, role: roleOf(node, line.value), at: isoTime(node.tsMs), text })
+    return ok(text.trim() === '' ? null : { line: name, role: roleOf(node, line.value), at: isoTime(node.tsMs), text })
   }
-  return ok({ nodes, unreadable, read, release: charge.value, isSame: () => isSameFile(services, entry, file.value, signal) })
+  return ok({ lines, unreadable, read, release: charge.value, isSame: () => isSameFile(services, entry, file.value, signal) })
 }
 
 // ---- a page ----
@@ -144,21 +158,21 @@ function quotedMessage({ text, ...message }) {
 export async function readPage(services, { entry, before, limit }, admission) {
   const opened = await openLines(services, entry, admission)
   if (isErr(opened)) return opened
-  const { nodes, unreadable, read, isSame } = opened.value
-  const end = before === undefined ? nodes.length : nodes.findIndex(({ uuid }) => uuid === before)
+  const { lines, unreadable, read, isSame } = opened.value
+  const end = before === undefined ? lines.length : lines.findIndex(({ name }) => name === before)
   if (end < 0) return err('line-not-found', 'The line in `before` is not a message of this transcript. Use the value that the last page gave.')
   const start = Math.max(0, end - limit)
-  const page = nodes.slice(start, end)
-  const charge = admission.reserve(readCharge(page.reduce((sum, { length }) => sum + length, 0)))
+  const page = lines.slice(start, end)
+  const charge = admission.reserve(readCharge(page.reduce((sum, { node }) => sum + node.length, 0)))
   if (isErr(charge)) return charge
   const messages = []
-  for (const node of page) {
-    const message = await read(node)
+  for (const line of page) {
+    const message = await read(line)
     if (isErr(message)) return message
     if (message.value !== null) messages.push(quotedMessage(message.value))
   }
   if (!await isSame()) return changed()
-  return ok({ messages, nextBefore: start === 0 ? null : page[0].uuid, unreadable })
+  return ok({ messages, nextBefore: start === 0 ? null : page[0].name, unreadable })
 }
 
 // ---- a search ----
@@ -195,8 +209,8 @@ export async function searchLinked(services, { entries, query, deadline }, admis
     const opened = await openLines(services, entry, timed)
     if (isErr(opened)) return { ...settle(opened), child: linkedId }
     unreadable += opened.value.unreadable
-    for (const node of opened.value.nodes) {
-      const message = await opened.value.read(node)
+    for (const line of opened.value.lines) {
+      const message = await opened.value.read(line)
       if (isErr(message)) return { ...settle(message), child: linkedId }
       const found = message.value === null ? null : wanted.exec(message.value.text)
       if (found === null) continue

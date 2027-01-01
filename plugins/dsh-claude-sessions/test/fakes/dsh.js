@@ -729,7 +729,11 @@ const subagentError = (code, message) => Object.assign(named('SubagentError', me
  * - the header of a child has the `cwd` of its PARENT. Its own directory is a
  *   `working-directory/change` event after the seed, with a notice in the inbox;
  * - a child that has nothing left to do is closed; `delivery: 'parent'` then sends
- *   the parent a notice, `caller` only settles `result`.
+ *   the parent a notice, `caller` only settles `result`;
+ * - each root has its own limit of active children (`rootPool`);
+ * - a child whose own list cannot be read is a `diagnostic` row with an id, a path and
+ *   a reason, and nothing below it is listed. Of mode `unsupported` only the row
+ *   itself is unknown. A test names such children in `diagnostics`.
  *
  * `turn` stands for the model: a test sets it to act as the child during a turn.
  * `modelCalls` holds the messages of each turn that reached the model.
@@ -743,6 +747,7 @@ export function createSubagents({ maxActive = 8, maxDepth = 1 } = {}) {
   const agents = new Map() // live children: session id -> { agent, root }
   const records = new Map() // every child that was accepted: session id -> record
   const reserved = new Set()
+  const diagnostics = new Map() // session id -> 'corrupt' | 'unavailable' | 'unsupported'
   let ctx
   let count = 0
 
@@ -807,7 +812,8 @@ export function createSubagents({ maxActive = 8, maxDepth = 1 } = {}) {
     const { seed } = await prepareContinuable({ sessionId: childId, cwd, parent, signal })
     signal.throwIfAborted()
     if (records.has(childId) || agents.has(childId)) throw subagentError('DUPLICATE_CHILD', `subagent "${childId}" already exists`)
-    if (agents.size >= maxActive) throw subagentError('ACTIVATION_LIMIT_REACHED', 'subagent limit reached')
+    const root = rootOf(parent)
+    if ([...agents.values()].filter((live) => live.root === root).length >= maxActive) throw subagentError('ACTIVATION_LIMIT_REACHED', 'subagent limit reached')
     const { header: parentHeader } = parent.session
     const prepared = ctx.sessions.prepare(childId, {
       seed: seed ?? [],
@@ -849,6 +855,7 @@ export function createSubagents({ maxActive = 8, maxDepth = 1 } = {}) {
     notices,
     agents,
     records,
+    diagnostics,
     turn: undefined,
     /** `createFakeCtx` hands in the context whose listeners and Sessions are used. */
     bind(context) { ctx = context },
@@ -893,7 +900,9 @@ export function createSubagents({ maxActive = 8, maxDepth = 1 } = {}) {
       signal?.throwIfAborted()
       const rows = (parentId, depth, prefix) => childrenOf(parentId).flatMap(({ id, name, label }) => {
         const path = `${prefix}${name}`
-        const below = rows(id, depth + 1, `${path}/`)
+        const reason = diagnostics.get(id)
+        const below = reason === undefined || reason === 'unsupported' ? rows(id, depth + 1, `${path}/`) : []
+        if (reason !== undefined) return [{ kind: 'diagnostic', id, parentId, depth, path, reason }, ...below]
         return [{ kind: 'child', mode: 'continuable', id, name, label, parentId, depth, path, activity: agents.has(id) ? 'running' : 'inactive', hasChildren: below.length > 0 }, ...below]
       })
       return rows(rootId, 1, '')

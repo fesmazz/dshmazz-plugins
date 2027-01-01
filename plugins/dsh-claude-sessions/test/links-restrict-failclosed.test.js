@@ -161,3 +161,78 @@ test('the listener never throws and never answers', async () => {
   limits.set('s', ['read'])
   for (const payload of [{}, { agent: undefined }, { agent: {} }, { agent: { session: { id: 's' } } }]) assert.equal(await limits.onCreated(payload), undefined)
 })
+
+// ---- a chain of ancestors that is not complete ----
+
+const plainProvider = { name: 'spawn', capabilities: {}, prepareContinuable: async () => ({}) }
+
+/** Start an ordinary subagent of `parent` and wait until it is closed. */
+async function spawned({ ctx }, parent, name) {
+  const { turn } = ctx.subagents
+  ctx.subagents.turn = undefined
+  await (await ctx.subagents.startActivation({ provider: 'spawn', name, label: 'l', prompt: [], parent, delivery: 'caller', signal: new AbortController().signal })).result
+  ctx.subagents.turn = turn
+}
+
+/** A restored child with a subagent of its own, and an ordinary subagent of the root. All are closed. */
+async function makeGrandchild(t) {
+  const setup = await makeRestore(t, { children: [1], subagents: { maxDepth: 2 }, config: { 'delivery.loadTimeoutMs': 100 } })
+  const { children: [{ session }] } = await setup.restore()
+  setup.subagents.registerProvider(plainProvider)
+  await setup.message(nameOf(setup, 1), (agent) => spawned(setup, agent, 'grandchild'))
+  await spawned(setup, setup.root, 'helper')
+  return { ...setup, childId: session, grandchild: `${nameOf(setup, 1)}/grandchild` }
+}
+
+const codesOf = async (...args) => (await callsOf(...args)).map(({ ran, code }) => code ?? ran)
+
+test('a subagent of a child is blocked when the stored child cannot be read', async (t) => {
+  const setup = await makeGrandchild(t)
+  const { ctx, root, childId, grandchild } = setup
+  assert.deepEqual(await codesOf(setup, grandchild, ['read', 'run_code']), [true, true], 'the limit of the child is known')
+  const { open } = ctx.sessionPersistence
+  // The time cap of a load does not keep the process running.
+  const alive = setInterval(() => {}, 1000)
+  t.after(() => clearInterval(alive))
+  const broken = { throws: async () => { throw new Error('x') }, hangs: () => new Promise(() => {}) }
+  for (const agentOf of [async () => root, () => setup.restart()]) {
+    const agent = await agentOf()
+    for (const [how, fail] of Object.entries(broken)) {
+      ctx.sessionPersistence.open = (id, ...rest) => (id === childId ? fail() : open(id, ...rest))
+      assert.deepEqual(await codesOf(setup, grandchild, ['read', 'run_code'], agent), ['restrict', 'restrict'], how)
+      assert.deepEqual(await codesOf(setup, 'helper', ['read', 'bash'], agent), [true, true], `${how}: a direct subagent of the root is left to DSH`)
+    }
+    ctx.sessionPersistence.open = open
+  }
+  assert.deepEqual(await codesOf(setup, grandchild, ['read'], ctx.agents.get(root.session.id)), ['restrict'], 'readable, but without a limit since the restart')
+})
+
+test('a direct subagent of the root stays free also when only the subagent service knows the root', async (t) => {
+  const setup = await makeGrandchild(t)
+  const { ctx, root, grandchild } = setup
+  ctx.sessionPersistence.open = async () => { throw new Error('x') }
+  ctx.sessions.get = () => undefined
+  assert.deepEqual(await codesOf(setup, 'helper', ['read'], root), [true])
+  assert.deepEqual(await codesOf(setup, grandchild, ['read'], root), ['restrict'])
+})
+
+test('a gap below a root that was never imported blocks nobody', async (t) => {
+  const setup = await makeGrandchild(t)
+  const { ctx } = setup
+  const plain = setup.agentFor('plain')
+  ctx.sessions.enter(plain.session)
+  ctx.agents.add(plain)
+  await spawned(setup, plain, 'one')
+  await setup.message('one', (agent) => spawned(setup, agent, 'two'), plain)
+  ctx.sessionPersistence.open = async () => { throw new Error('x') }
+  assert.deepEqual(await codesOf(setup, 'one/two', ['bash'], plain), [true])
+})
+
+test('a child whose own marker is damaged is blocked', async (t) => {
+  const setup = await makeGrandchild(t)
+  const record = setup.subagents.records.get(setup.childId)
+  record.events = JSON.parse(JSON.stringify(record.events).replace('\\"v\\":1', '\\"v\\":2'))
+  const root = await setup.restart()
+  assert.deepEqual(await codesOf(setup, nameOf(setup, 1), ['read'], root), ['restrict'])
+  assert.deepEqual(await codesOf(setup, setup.grandchild, ['read'], root), ['restrict'])
+})

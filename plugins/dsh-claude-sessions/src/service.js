@@ -21,7 +21,7 @@ import { availableTools, isTurnOpen, routeOf, routeOfAgent, serviceOf } from './
 import { earlierImport, importSession } from './import.js'
 import * as ledgerFiles from './ledger-fs.js'
 import { createReadBudget, quotedBytes, readPage, searchLinked } from './links-read.js'
-import { restoreLinked } from './links-restore.js'
+import { restoreLinked, restoredUnlisted, tooMany } from './links-restore.js'
 import { createListings, createPreviews } from './references.js'
 import { err, isErr, ok } from './result.js'
 import { createSeam } from './store-fs.js'
@@ -47,6 +47,14 @@ const MAX_TOOLS = 100
 
 const unsupported = () => err('unsupported-dsh', 'This DSH version lacks a service or uses another Session format. Update the plugin.')
 const notOnList = (message) => err('not-on-list', message)
+const REIMPORT = 'Import the original session again with `reimport`'
+/** Why a preview for a restore cannot choose a linked session. A restore takes no directory and no transcript. */
+function notRestorable({ child, reason }) {
+  const message = reason === 'ambiguous-link' ? `More than one transcript can be this linked session, and a restore cannot choose one. ${REIMPORT}, and choose its transcript in \`map\`.`
+    : reason.startsWith('cwd-') ? `The linked session has no directory that can be used here, and a restore cannot choose one. ${REIMPORT}, and give its directory in \`cwds\`.`
+      : 'The transcript of this linked session is not known, so it cannot be restored.'
+  return { ...err(reason, message), child }
+}
 const noSession = () => err('caller-not-allowed', 'This call has no agent Session, so it can use no listing.')
 
 /** DSH refuses a question outside a turn. The command is mostly typed there, so its preview stays valid. */
@@ -125,11 +133,12 @@ const namesOf = (children) => children.map(({ localId, name }) => ({ localId, na
  *   links report found out, for the text of the instruction provider.
  *   The other parts (`seam`, `store`, `ledger`, `now`, `random`, `newId`,
  *   `deadline`, `home`, `env`, `loadPack`) have defaults.
- * @returns {{list: Function, preview: Function, import: Function, links: Function, restore: Function, read: Function, findPreview: Function, rebuild: Function}}
+ * @returns {{list: Function, preview: Function, import: Function, links: Function, restore: Function, read: Function, findPreview: Function, rebuild: Function, recall: Function}}
  *   each takes one request `{agent, channel, args, signal}` and returns a `Result`.
  *   `channel` is `tool` (default) or `command`; `args` are the unchecked arguments.
  *   `import` and `restore` also take `toolName` and `callId`, for the question to the user.
  *   `findPreview` and `rebuild` are for the command only: no tool may offer them.
+ *   `recall` takes an agent and returns nothing.
  */
 export function createService(ctx, config, { isSupported = true, unload, gates = GATES_OFF, teammates, board, ...deps } = {}) {
   const parts = isSupported ? partsOf(config, deps) : undefined
@@ -421,7 +430,10 @@ export function createService(ctx, config, { isSupported = true, unload, gates =
       const locked = admission.lock(marker.transcript)
       if (isErr(locked)) return locked
       const tree = await previewTree(own, { ref: root.value, options, available: availableTools(ctx, agent) }, admission)
-      if (isErr(tree)) return tree.reason === 'not-listed' ? notOnList('This id is not a linked session of the imported transcript.') : tree
+      if (isErr(tree)) {
+        if (tree.reason === 'not-listed') return notOnList('This id is not a linked session of the imported transcript.')
+        return tree.code === 'bad-arguments' && typeof tree.reason === 'string' ? notRestorable(tree) : tree
+      }
       const { token, children, confirmed } = tree.value
       if (token === null) return err('cwd-not-allowed', 'The directory of this Session is not allowed any more, so nothing can be previewed for it.')
       return ok({ ref: root.value, options, token, row: children.find(({ isSelected }) => isSelected), ...confirmed })
@@ -434,12 +446,14 @@ export function createService(ctx, config, { isSupported = true, unload, gates =
    * command first gives the text of the question and does nothing. It goes on when
    * it is called with `isConfirmed` while nothing has changed since.
    */
-  async function restoreUnlisted({ agent, session, channel, signal, toolName, callId, isConfirmed = false }, { marker, linked }, localId) {
+  async function restoreUnlisted({ agent, session, channel, signal, toolName, callId, isConfirmed = false }, { marker, known, count }, localId) {
+    // Before the question: an answer could change nothing here.
+    if (count >= config['links.maxChildren']) return tooMany()
     const shown = await previewUnlisted({ agent, session, signal }, marker, localId)
     if (isErr(shown)) return shown
     const { ref, options, token, row, children } = shown.value
     const entry = shown.value.linked[localId]
-    if (Object.values(linked).some(({ name }) => name === entry.name)) return err('child-failed', 'A confirmed linked session has the same teammate name.')
+    if (Object.values(known).some(({ name }) => name === entry.name)) return err('child-failed', 'Another linked session of this Session has the same teammate name.')
     if (asked.has(entry.uuid)) return err('busy', 'The user is being asked about this transcript now.')
     const route = routeOfAgent(agent)
     const text = restoreApprovalText(row, route, options.rules === 'on')
@@ -455,7 +469,7 @@ export function createService(ctx, config, { isSupported = true, unload, gates =
     asked.add(entry.uuid)
     try {
       const answer = await askApproval(ctx, { agent, toolName, callId, text, signal })
-      if (isErr(answer)) return answer
+      if (isErr(answer)) return err(answer.code, 'The restore was not approved, so nothing was restored. Do not ask again unless the user wants it.')
       return await gate.run({ signal }, async (admission) => {
         const locked = admission.lock(marker.transcript)
         if (isErr(locked)) return locked
@@ -487,14 +501,34 @@ export function createService(ctx, config, { isSupported = true, unload, gates =
     if (marker === undefined || marker.role !== 'root') return err('not-continued', 'This Session continues no Claude Code session, so it has no linked session to restore.')
     if (teammates === undefined || typeof serviceOf(ctx, 'subagents')?.startActivation !== 'function') return unsupported()
     const linked = confirmedList(session)
-    const ids = args.linkedIds ?? Object.keys(linked)
-    const unlisted = ids.filter((id) => !Object.hasOwn(linked, id))
+    // One that the user agreed to alone is on no list. It needs no second question, only its limit again.
+    const before = await restoredUnlisted({ teammates, persistence: persistence() }, { agent, marker, linked }, signal)
+    if (isErr(before)) return before
+    const { entries, count } = before.value
+    const known = { ...linked, ...Object.fromEntries(entries) }
+    const ids = args.linkedIds ?? [...Object.keys(linked), ...entries.filter(([, { isBlocked }]) => isBlocked).map(([id]) => id)]
+    const unlisted = ids.filter((id) => !Object.hasOwn(known, id))
     if (unlisted.length > 0) {
-      return ids.length === 1 ? restoreUnlisted(request, { marker, linked }, ids[0])
+      return ids.length === 1 ? restoreUnlisted(request, { marker, known, count }, ids[0])
         : notOnList('A linked session of this call was not confirmed at the import. Restore it in a call of its own, so that the user can be asked about it.')
     }
-    return gate.run({ signal }, (admission) => restoreEntries({ agent, marker, entries: ids.map((id) => [id, linked[id]]) }, admission))
+    return gate.run({ signal }, (admission) => restoreEntries({ agent, marker, entries: ids.map((id) => [id, known[id]]) }, admission))
   })
+
+  /**
+   * Show the restored linked sessions that are on no list in the provider text, also
+   * after a restart. For the `agent/created` listener; it never throws.
+   */
+  async function recall(agent) {
+    try {
+      const marker = isContinued(agent)
+      if (marker?.role !== 'root' || !isOwnSession(agent.session) || teammates === undefined) return
+      const found = await restoredUnlisted({ teammates, persistence: persistence() }, { agent, marker, linked: confirmedList(agent.session) }, unload)
+      if (!isErr(found) && found.value.entries.length > 0) board?.setFound(agent.session.id, found.value.entries)
+    } catch {
+      // The text then lacks a line; the child stays blocked and its denial says why.
+    }
+  }
 
   const budget = createReadBudget(config)
 
@@ -531,5 +565,5 @@ export function createService(ctx, config, { isSupported = true, unload, gates =
     return isErr(taken) ? taken : ok({ ...(query === undefined ? { linkedId, name: entry.name } : { query }), ...found.value, warnings: [] })
   })
 
-  return Object.freeze({ list, preview, import: importOne, links, restore, read, findPreview, rebuild })
+  return Object.freeze({ list, preview, import: importOne, links, restore, recall, read, findPreview, rebuild })
 }

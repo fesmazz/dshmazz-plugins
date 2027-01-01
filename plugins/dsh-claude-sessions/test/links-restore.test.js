@@ -1,13 +1,19 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, rmSync } from 'node:fs'
+import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { setTimeout } from 'node:timers/promises'
 import { readMarker, noticeTextOf } from '../src/continuation.js'
+import { copyOf } from '../src/copy.js'
+import { ancestryOf, continuation, governedBy } from '../src/deliver.js'
 import { createTeammates } from '../src/links-restore.js'
 import { validateSeed } from '../src/seed.js'
 import { createAgent, createAgents, createSession, createSessions, createSubagents, openTurn } from './fakes/dsh.js'
+import { child, reminderFor } from './fixtures/make-links.js'
 import { applyPlugin } from './helpers/apply.js'
-import { writeTranscript } from './helpers/service.js'
+import { family, writeTranscript } from './helpers/service.js'
+import { importedSession } from './helpers/delivery.js'
+import { runTool } from './helpers/policy.js'
 import { localOf, makeRestore, nameOf, statusOf, treeOf, uuidOf } from './helpers/restore.js'
 
 // AC-43, linked-sessions 5.4: a restore starts one idle teammate for each confirmed
@@ -254,10 +260,12 @@ test('the provider gives a seed to nobody else', async (t) => {
   await assert.rejects(setup.subagents.startActivation({ ...request, name: 'y' }), /only a confirmed linked session/)
 })
 
-test('the plugin as DSH loads it imports, restores and limits', async (t) => {
+/** The real `apply` with an imported Session that has one confirmed linked session. */
+async function makeApplied(t, before = () => {}) {
   const { ctx, tree, live } = applyPlugin(t, { prepare: (_, context) => {
     Object.assign(context, { subagents: createSubagents(), agents: createAgents(), sessions: { ...createSessions() } })
     context.subagents.bind(context)
+    before(context)
   } })
   for (const one of treeOf(1)(tree)) writeTranscript(tree.store, one)
   const agentOf = async (session) => {
@@ -276,6 +284,11 @@ test('the plugin as DSH loads it imports, restores and limits', async (t) => {
   const { sessionId } = await call(asking, 'import', { ...options, previewToken })
   const { header, events } = ctx.sessionPersistence.store.get(sessionId)
   const root = await agentOf(createSession(sessionId, header, [...events]))
+  return { ctx, tree, live, root, call }
+}
+
+test('the plugin as DSH loads it imports, restores and limits', async (t) => {
+  const { ctx, live, root, call } = await makeApplied(t)
   const { children: [{ name, status, session }] } = await call(root, 'restore_links', {})
   assert.deepEqual([status, ctx.subagents.modelCalls, live.byId.size], ['restored', [], 0])
   let restrictions
@@ -283,4 +296,203 @@ test('the plugin as DSH loads it imports, restores and limits', async (t) => {
   await ctx.subagents.sendMessage(root, session, [{ type: 'text', text: 'hi' }], { signal: new AbortController().signal })
   await ctx.subagents.lastRun
   assert.ok(restrictions[0].allow.includes('bash') && name.startsWith('linked-'))
+})
+
+test('apply puts its step listener first, shows the teammates and lets the user reset the counters', async (t) => {
+  const { ctx, root, call } = await makeApplied(t, (context) => {
+    // A plugin that was loaded before and never asks the next listener.
+    context.on('agent/pre-step', async ({ messages }) => ({ kind: 'enter', messages }))
+  })
+  assert.match(shownTo({ ctx }, root), /= teammate linked-\S+ \(pending\)/)
+  const { children: [{ name, session }], warnings } = await call(root, 'restore_links', {})
+  assert.deepEqual([ctx.subagents.modelCalls, warnings.filter(({ code }) => code === 'child-not-idle')], [[], []])
+  assert.ok(shownTo({ ctx }, root).includes(`= teammate ${name} (restored)`))
+  assert.equal((await runTool(ctx, root, 'send_message', { agent: session, message: 'x' })).ran, true)
+  const { result } = await ctx.commands.execute(root, '/claude-sessions links reset')
+  assert.match(result.text, /counted 1 messages/)
+})
+
+test('apply tells the agent of a stored Session which children it restored before', async (t) => {
+  const { ctx, tree, root } = await makeApplied(t)
+  const { header, events } = importedSession(2, tree.project, { id: 'restored', role: 'child', root: uuidOf(0), header: { origin: 'subagent', parentSession: root.session.id } })
+  ctx.sessionPersistence.store.set('restored', { header, events })
+  ctx.subagents.records.set('restored', { id: 'restored', name: 'old-one', label: `Restored linked session ${localOf(2)}`, parentId: root.session.id, header, inherited: events.length, events })
+  await ctx.serial('agent/created', { agent: root, source: 'resume' })
+  await setTimeout(5)
+  assert.ok(shownTo({ ctx }, root).includes(`${localOf(2)} = teammate old-one (pending)`))
+})
+
+// ---- a linked session that is on no list ----
+
+const shownTo = ({ ctx }, agent) => ctx.systemPrompt.renderContexts({ agent })
+
+/** Restore session 2, which was not confirmed, and start DSH again. */
+async function makeUnlisted(t, options) {
+  const setup = await makeRestore(t, { children: [1], ...options })
+  setup.ctx.approval.enqueue('allowed-once')
+  const { children: [{ name, session }] } = await setup.restore({ linkedIds: [localOf(2)] })
+  const ran = async (root) => {
+    let answer
+    await setup.message(name, async (agent) => { answer = (await setup.run(agent, 'read')).ran }, root)
+    return answer
+  }
+  return { ...setup, name, session, ran, asked: () => setup.ctx.approval.requests.length }
+}
+
+test('after a restart a child that was on no list is restored again without a question and without its transcript', async (t) => {
+  for (const request of [{ linkedIds: [localOf(2)] }, {}]) {
+    const setup = await makeUnlisted(t)
+    const before = setup.asked()
+    const root = await setup.restart()
+    rmSync(setup.files[2])
+    assert.equal(await setup.ran(root), false, 'blocked until the restore is run again')
+    assert.match(shownTo(setup, root), new RegExp(`${localOf(2)} = teammate ${setup.name} \\(pending\\)`))
+    assert.match(shownTo(setup, root), /cannot work until `claude_sessions_restore_links` has restored it/)
+    const done = await setup.restore(request, { agent: root })
+    assert.deepEqual(done.children.find(({ localId }) => localId === localOf(2)), { localId: localOf(2), name: setup.name, status: 'already-restored', session: setup.session })
+    assert.equal(await setup.ran(root), true)
+    assert.match(shownTo(setup, root), new RegExp(`${localOf(2)} = teammate ${setup.name} \\(restored\\)`))
+    assert.equal(setup.asked(), before)
+  }
+})
+
+test('a label alone makes no subagent a restored child', async (t) => {
+  const setup = await makeRestore(t, { children: [1] })
+  setup.subagents.registerProvider({ name: 'spawn', capabilities: {}, prepareContinuable: async () => ({}) })
+  await (await setup.subagents.startActivation({ provider: 'spawn', name: 'other', label: `Restored linked session ${localOf(2)}`, prompt: [], parent: setup.root, delivery: 'caller', signal: new AbortController().signal })).result
+  const asked = setup.ctx.approval.requests.length
+  assert.equal((await setup.restore({ linkedIds: [localOf(2)] })).code, 'approval-denied')
+  assert.equal(setup.ctx.approval.requests.length, asked + 1)
+})
+
+test('a child of another root is no child of this Session, whatever its label says', async (t) => {
+  const setup = await makeUnlisted(t)
+  const record = setup.subagents.records.get(setup.session)
+  record.events = JSON.parse(JSON.stringify(record.events), (key, value) => (key === 'text' && value.includes('claude-sessions-marker: ') ? value.replace(uuidOf(0), uuidOf(7)) : value))
+  const agent = await setup.restart()
+  assert.deepEqual(statusOf(await setup.restore({}, { agent })), [[localOf(1), 'restored']])
+  const before = setup.asked()
+  assert.equal((await setup.restore({ linkedIds: [localOf(2)] }, { agent })).code, 'approval-denied')
+  assert.equal(setup.asked(), before + 1)
+})
+
+test('the room for one more child is checked before the user is asked', async (t) => {
+  const setup = await makeRestore(t, { count: 3, children: [1, 2], config: { 'links.maxChildren': 2 } })
+  await setup.restore()
+  const asked = setup.ctx.approval.requests.length
+  assert.equal((await setup.restore({ linkedIds: [localOf(3)] })).code, 'too-large')
+  assert.equal(setup.ctx.approval.requests.length, asked)
+  // A lower limit does not keep those blocked that are there.
+  const agent = await setup.restart({ 'links.maxChildren': 1 })
+  assert.deepEqual(statusOf(await setup.restore({}, { agent })).map(([, status]) => status), ['already-restored', 'already-restored'])
+})
+
+test('a refused question says that nothing was restored', async (t) => {
+  const setup = await makeRestore(t, { children: [1] })
+  setup.ctx.approval.enqueue('rejected')
+  const { code, message } = await setup.restore({ linkedIds: [localOf(2)] })
+  assert.equal(code, 'approval-denied')
+  assert.match(message, /^The restore was not approved, so nothing was restored\./)
+})
+
+test('while the user is asked about a linked session no second question about it opens', async (t) => {
+  const setup = await makeRestore(t, { children: [1] })
+  const asked = setup.ctx.approval.requests.length
+  let second
+  setup.ctx.approval.enqueue(async () => {
+    second = await setup.restore({ linkedIds: [localOf(2)] })
+    return 'rejected'
+  })
+  await setup.restore({ linkedIds: [localOf(2)] })
+  assert.deepEqual([second.code, setup.ctx.approval.requests.length], ['busy', asked + 1])
+  setup.ctx.approval.enqueue('allowed-once')
+  assert.equal((await setup.restore({ linkedIds: [localOf(2)] })).ok, true, 'it can be asked about again')
+})
+
+test('the question names the route of the last request and that the rules are off', async (t) => {
+  const setup = await makeRestore(t, { children: [1], args: { rules: 'off' } })
+  setup.root.session.requestHeader = () => ({ config: { provider: 'provider-now', model: 'model-now' } })
+  setup.ctx.approval.enqueue('allowed-once')
+  const { children: [{ name }] } = await setup.restore({ linkedIds: [localOf(2)] })
+  const { reason } = setup.ctx.approval.requests.at(-1)
+  assert.match(reason, /^The text will be sent to provider-now\/model-now\./)
+  assert.match(reason, /^ATTENTION: no project rule will be enforced/m)
+  assert.equal(seedOf(setup, name).marker.rules, 'off')
+})
+
+test('a linked session that cannot be chosen says why, and not that an argument is wrong', async (t) => {
+  const setup = await makeRestore(t, { children: [1], transcripts: (at) => {
+    const made = family(at.project, 3, { childCwd: (n) => (n === 3 ? '/nowhere/known' : at.project) })
+    made.root.reminder(reminderFor(localOf(2), uuidOf(9))).call('SendMessage', { to: localOf(8), message: 'x' })
+    return [...made.all, child(uuidOf(9), localOf(2), { cwd: at.project, startMs: 1 })]
+  } })
+  const cases = { 2: ['ambiguous-link', /Import the original session again with `reimport`, and choose its transcript in `map`/], 3: ['cwd-unmapped', /give its directory in `cwds`/], 8: ['registry-only', /is not known, so it cannot be restored/] }
+  for (const [n, [code, message]] of Object.entries(cases)) {
+    const refused = await setup.restore({ linkedIds: [localOf(n)] })
+    assert.deepEqual([refused.code, refused.child], [code, localOf(n)])
+    assert.match(refused.message, message)
+  }
+})
+
+test('the advice for a changed transcript leads to a restored child', async (t) => {
+  const setup = await makeRestore(t, { children: [1] })
+  writeFileSync(setup.files[1], readFileSync(setup.files[1], 'utf8').replace('start', 'STArt'))
+  const { children: [{ status, message }] } = await setup.restore()
+  assert.equal(status, 'failed:child-changed')
+  assert.match(message, /confirm it with `reimport`, then restore it in the new Session/)
+  assert.match(copyOf('child-changed').recovery, /`reimport`.*in the new Session/)
+  assert.equal((await setup.import({ children: [localOf(1)] })).alreadyImported, true, 'without it nothing new is confirmed')
+  const again = await setup.import({ children: [localOf(1)], reimport: true })
+  assert.notEqual(again.sessionId, setup.imported.sessionId)
+  const agent = await setup.open(again.sessionId)
+  assert.deepEqual(statusOf(await setup.restore({}, { agent })), [[localOf(1), 'restored']])
+})
+
+test('a teammate with the marker of another transcript or another root is not the child', async (t) => {
+  for (const change of [(marker) => marker.replace(uuidOf(1), uuidOf(7)), (marker) => marker.replace(uuidOf(0), uuidOf(7))]) {
+    const setup = await makeRestore(t, { children: [1] })
+    const { children: [{ session }] } = await setup.restore()
+    const record = setup.subagents.records.get(session)
+    record.events = JSON.parse(JSON.stringify(record.events), (key, value) => (key === 'text' && value.includes('claude-sessions-marker: ') ? change(value) : value))
+    const agent = await setup.restart()
+    assert.deepEqual(statusOf(await setup.restore({}, { agent })), [[localOf(1), 'failed:child-failed']])
+  }
+})
+
+test('a child that DSH lists as a diagnostic row is found by its path', async (t) => {
+  const setup = await makeRestore(t, { children: [1] })
+  const { children: [{ session }] } = await setup.restore()
+  setup.subagents.diagnostics.set(session, 'corrupt')
+  assert.deepEqual(statusOf(await setup.restore()), [[localOf(1), 'already-restored']])
+})
+
+// ---- the directory of a child ----
+
+test('a directory that the child chose in its first turn is not the confirmed one', async (t) => {
+  const setup = await makeRestore(t, { children: [1] })
+  const { children: [{ session }] } = await setup.restore()
+  const record = setup.subagents.records.get(session)
+  record.events.push({ type: 'working-directory/change', seq: record.events.length, time: 0, data: { cwd: setup.tree.nested } })
+  const root = await setup.restart()
+  await setup.message(nameOf(setup, 1), async (agent) => { assert.equal(continuation(agent).cwdLocal, setup.tree.project) }, root)
+})
+
+test('a subagent of a stored child gets the rules of the confirmed directory of that child', async (t) => {
+  const args = { cwds: {} }
+  const setup = await makeRestore(t, { children: [1], args, subagents: { maxDepth: 2 }, transcripts: (at) => {
+    args.cwds[localOf(1)] = at.nested
+    return treeOf(1)(at)
+  } })
+  await setup.restore()
+  setup.subagents.registerProvider({ name: 'spawn', capabilities: {}, prepareContinuable: async () => ({}) })
+  await setup.message(nameOf(setup, 1), async (parent) => {
+    setup.subagents.turn = undefined
+    await (await setup.subagents.startActivation({ provider: 'spawn', name: 'helper', label: 'l', prompt: [], parent, delivery: 'caller', signal: new AbortController().signal })).result
+  })
+  const root = await setup.restart()
+  await setup.message(`${nameOf(setup, 1)}/helper`, async (agent) => {
+    assert.deepEqual(ancestryOf(agent).map(({ session: { id } }) => id).length, 3)
+    assert.ok(setup.tree.nested !== setup.tree.project)
+    assert.deepEqual(governedBy(agent).sources.map(({ cwdLocal }) => cwdLocal), [setup.tree.project, setup.tree.nested])
+  }, root)
 })
