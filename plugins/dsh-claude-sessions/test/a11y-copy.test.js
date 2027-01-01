@@ -44,6 +44,11 @@ test('the key of a copy says its kind; a meaning and a recovery are one sentence
   assert.equal(copyOf('constructor'), undefined)
 })
 
+test('the advice for a Session outside its Workspace does not promise that another import adds it', () => {
+  const { recovery } = copyOf('attach-failed')
+  assert.match(recovery, /`reimport`.*another import does not add/)
+})
+
 test('the texts of the command and the guide are plain ASCII lines of a bounded length', () => {
   const samples = {
     'command.help': ['claude-sessions'], 'command.confirm-hint': ['/x'], 'command.confirm-restore': ['/x'], 'command.valid-until': ['x'], 'command.more': [1],

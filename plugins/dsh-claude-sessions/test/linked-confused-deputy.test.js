@@ -64,6 +64,22 @@ test('the text of a child is quoted, and its models and presets choose nothing',
   assert.ok(events.filter(({ type }) => type === 'user/message').every(({ data }) => data.source.kind === 'claude-sessions'))
 })
 
+test('a child sees and can use the tools of the root and no other one', async (t) => {
+  const setup = await makeRestore(t, { transcripts: hostile })
+  setup.ctx.tools.register({ name: 'deploy' })
+  setup.root.ctx.tools.restrict({ allow: ['read', 'send_message'] })
+  await setup.restore()
+  for (const n of [1, 2]) {
+    let seen
+    const ran = []
+    await setup.message(nameOf(setup, n), async (agent) => {
+      seen = setup.ctx.tools.definitions(agent).map(({ name }) => name)
+      for (const name of [...TOOL_NAMES, 'deploy']) if ((await setup.run(agent, name)).ran) ran.push(name)
+    })
+    assert.deepEqual([seen.sort(), ran.sort()], [['read', 'send_message'], ['read', 'send_message']])
+  }
+})
+
 test('the count and the depth of DSH hold', async (t) => {
   const depth = await makeRestore(t, { children: [1], subagents: { maxDepth: 0 } })
   assert.deepEqual(statusOf(await depth.restore()), [[localOf(1), 'failed:child-failed']])

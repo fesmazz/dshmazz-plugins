@@ -26,9 +26,14 @@
  * ever lost. The observable window-overlap property is covered by
  * `redact-limits.test.js`.
  *
+ * `redactShown` is what every caller uses for text that a person or a model will
+ * see: it also finds the secrets that only show up in the form of the fence.
+ *
  * Honest limits (5a): unknown shapes, secrets split across blocks and secrets
  * inside images pass through.
  */
+
+import { foldCompatibility, stripHidden } from './fence.js'
 
 const KiB = 1024
 
@@ -341,4 +346,36 @@ export function redact(text, mode, options = {}) {
     return { text: out, counts }
   }
   return { text, counts }
+}
+
+/** Only these characters are the same in every form of a text. */
+const NOT_PLAIN = /[^\t\n\r -~]/
+
+/** A text as the fence gives it: look-alikes folded, hidden characters gone. */
+const shownForm = (text) => (NOT_PLAIN.test(text) ? stripHidden(foldCompatibility(text)) : text)
+
+const totalOf = (counts) => [...counts.values()].reduce((sum, count) => sum + count, 0)
+
+/**
+ * `redact` for text that is fenced or shown. A hidden character or a look-alike can
+ * split a secret, and then the pass over the text as it stands does not see what
+ * the fence, or a reader, puts together again. So the shown form is searched too.
+ *
+ * A text keeps its own form, also one with secrets that stand in it openly. Only
+ * when masking it would leave a secret in its shown form is the masked shown form
+ * the result.
+ * @param {string} text
+ * @param {'mask' | 'warn'} mode
+ * @param {{keyName?: string, timeBudgetMs?: number, now?: () => number}} [options] - of `redact`.
+ * @returns {{text: string, counts: Map<string, number>}}
+ */
+export function redactShown(text, mode, { keyName, ...options } = {}) {
+  const own = { ...options, keyName: typeof keyName === 'string' ? shownForm(keyName) : undefined }
+  const plain = redact(text, mode, own)
+  const shown = typeof text === 'string' ? shownForm(text) : text
+  if (shown === text) return plain
+  const folded = redact(shown, mode, own)
+  if (mode === 'warn') return { text, counts: totalOf(folded.counts) > totalOf(plain.counts) ? folded.counts : plain.counts }
+  // Equal texts mean that the first pass found everything that the second one did.
+  return folded.counts.size === 0 || shownForm(plain.text) === folded.text ? plain : folded
 }

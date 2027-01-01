@@ -29,6 +29,7 @@ function seedOf({ subagents }, name) {
 
 test('every confirmed linked session becomes an idle teammate', async (t) => {
   const setup = await makeRestore(t, { count: 3, children: [1, 2, 3] })
+  setup.root.ctx.tools.restrict({ allow: ['read', 'bash', 'send_message'] })
   const done = await setup.restore()
   assert.deepEqual(statusOf(done), all(setup, 'restored'))
   const { activations, modelCalls, notices, messages } = setup.subagents
@@ -45,6 +46,14 @@ test('every confirmed linked session becomes an idle teammate', async (t) => {
   }
   assert.match(done.text, /3 of 3 are teammates/)
   assert.match(done.text, /Those with the status restored are idle/)
+  for (const { name } of done.children) {
+    const used = []
+    await setup.message(name, async (agent) => {
+      for (const tool of ['bash', 'read', 'send_message', 'subagent', 'write']) if ((await setup.run(agent, tool)).ran) used.push(tool)
+      assert.deepEqual(setup.ctx.tools.definitions(agent).map((tool) => tool.name).sort(), ['bash', 'read', 'send_message'])
+    })
+    assert.deepEqual(used, ['bash', 'read', 'send_message'], 'the tools of the root and no other one')
+  }
 })
 
 test('the children start one after the other', async (t) => {

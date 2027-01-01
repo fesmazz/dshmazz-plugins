@@ -18,7 +18,7 @@ import { fence } from './fence.js'
 import { classifyUser } from './format.js'
 import { readCharge, scanCharge } from './gate.js'
 import { confirmedFile, isSameFile } from './links-restore.js'
-import { redact } from './redact.js'
+import { redactShown } from './redact.js'
 import { err, isErr, ok } from './result.js'
 import { truncateUtf8, utf8ByteLength } from './text.js'
 import { displayName } from './toolmap.js'
@@ -36,6 +36,8 @@ export const MAX_MESSAGE_BYTES = 16 * 1024
 const MAX_COUNTERS = 1024
 
 const aborted = () => err('aborted', 'The request was cancelled.')
+/** The advice of the gate is for an import. Here no choice of linked sessions helps. */
+const noRoom = (refused, message) => (refused.code === 'too-large' ? err('too-large', message) : refused)
 const changed = () => err('child-changed', 'The transcript is not the one that was confirmed, or it changed while it was read. Read it again. If that fails too, import the original session again with `reimport`, confirm the linked session there and read it in the new Session.')
 
 // ---- budget ----
@@ -53,16 +55,22 @@ export function createReadBudget(config) {
   const bytes = new Map()
   return Object.freeze({
     /**
-     * Count one call. A Session whose turn is not known has one count for all.
+     * Count one call, before its work: calls that run at the same time then share
+     * the limit. A Session whose turn is not known has one count for all.
      * @param {string} sessionId
      * @param {number} [turn]
+     * @returns {object} Result of a function that takes the call back, for one that
+     *   the gate did not let in.
      */
     countCall(sessionId, turn) {
       const last = turns.get(sessionId)
       const calls = last !== undefined && last.turn === turn ? last.calls : 0
       if (calls >= config['links.readsPerTurn']) return err('busy', `Linked sessions were read ${calls} times in this turn, which is the limit of links.readsPerTurn. Go on with what you have, or read more in the next turn.`)
       remember(turns, sessionId, { turn, calls: calls + 1 })
-      return ok(true)
+      return ok(() => {
+        const now = turns.get(sessionId)
+        if (now !== undefined && now.turn === turn) now.calls--
+      })
     },
     /** Take the bytes of an answer from what the tree may still read. */
     take(rootId, size) {
@@ -98,7 +106,8 @@ function roleOf(node, line) {
 
 /**
  * A name for each message. One uuid can stand in a transcript more than once; then
- * the later ones get a number, so that a page never goes on from the wrong one.
+ * the later ones get a number, so that a page never goes on from the wrong one. No
+ * recorded uuid looks like such a name, because the reader takes none with a `#`.
  * Lines are only added at the end, so a name stays the same.
  */
 function withNames(nodes) {
@@ -120,7 +129,7 @@ async function openLines(services, entry, admission) {
   const file = await confirmedFile(services, entry, signal)
   if (isErr(file)) return file
   const charge = admission.reserve(scanCharge(config))
-  if (isErr(charge)) return charge
+  if (isErr(charge)) return noRoom(charge, 'Opening a transcript needs more memory than import.budgetBytes allows. Raise import.budgetBytes, or lower limits.maxNodes.')
   const tree = await store.scan(file.value.ref, { signal })
   if (signal.aborted) return aborted()
   if (isErr(tree)) return tree
@@ -133,7 +142,7 @@ async function openLines(services, entry, admission) {
     if (signal.aborted) return aborted()
     if (isErr(line)) return changed()
     if (line.value.isApiErrorMessage === true) return ok(null)
-    const { text } = redact(textOf(line.value), config['redact.mode'])
+    const { text } = redactShown(textOf(line.value), config['redact.mode'])
     return ok(text.trim() === '' ? null : { line: name, role: roleOf(node, line.value), at: isoTime(node.tsMs), text })
   }
   return ok({ lines, unreadable, read, release: charge.value, isSame: () => isSameFile(services, entry, file.value, signal) })
@@ -164,7 +173,11 @@ export async function readPage(services, { entry, before, limit }, admission) {
   const start = Math.max(0, end - limit)
   const page = lines.slice(start, end)
   const charge = admission.reserve(readCharge(page.reduce((sum, { node }) => sum + node.length, 0)))
-  if (isErr(charge)) return charge
+  if (isErr(charge)) {
+    return noRoom(charge, page.length > 1
+      ? 'The messages of this page, with their images, need more memory than import.budgetBytes allows. Read fewer of them with a smaller `limit`.'
+      : 'This message, with its images, needs more memory than import.budgetBytes allows. Raise import.budgetBytes, or find what you need in it with a `query`.')
+  }
   const messages = []
   for (const line of page) {
     const message = await read(line)

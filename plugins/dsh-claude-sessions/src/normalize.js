@@ -32,7 +32,7 @@ import { registerCodes } from './codes.js'
 import { cleanTitle } from './display.js'
 import { classifyUser, countType, findSidecarName } from './format.js'
 import { validateModel } from './model.js'
-import { redact } from './redact.js'
+import { redactShown } from './redact.js'
 import { checkImage } from './image-check.js'
 import { convertResultContent, sidecarCapBlock, truncationBlock } from './result-parts.js'
 import { truncateUtf8, utf8ByteLength } from './text.js'
@@ -171,13 +171,31 @@ function tailUtf8(text, maxBytes) {
 /**
  * Redact one string and fold the counts into the warnings map as
  * `secret-masked:<class>` (`mask`) or `secret-found:<class>` (`warn`). The
- * matched text is never returned (5a, INV-7).
+ * matched text is never returned (5a, INV-7). Every text of a model passes here, so a
+ * fence around it later can put no secret together.
  */
 function redactString(text, mode, keyName, warnings) {
-  const { text: out, counts } = redact(text, mode, { keyName })
+  const { text: out, counts } = redactShown(text, mode, { keyName })
   const prefix = mode === 'warn' ? 'secret-found:' : 'secret-masked:'
   for (const [cls, count] of counts) addWarning(warnings, prefix + cls, count)
   return out
+}
+
+/**
+ * The names of the keys of one object after masking. A masked name that is taken
+ * gets a number, so no value is lost; a key without a secret always keeps its name.
+ */
+function keyNames(object, mask) {
+  const last = new Map()
+  return (key) => {
+    const masked = mask(key)
+    if (masked === key) return key
+    let n = (last.get(masked) ?? 0) + 1
+    const named = () => (n === 1 ? masked : `${masked}#${n}`)
+    while (Object.hasOwn(object, named())) n++
+    last.set(masked, n)
+    return named()
+  }
 }
 
 /**
@@ -189,7 +207,7 @@ function redactString(text, mode, keyName, warnings) {
  * is caught too). Depth is capped at 64 and the walk at 10,000 nodes; beyond
  * that the input becomes `{}` and `input-too-large` is counted. When
  * `redactMode` is given, every string value is redacted with its object key as
- * the `key-name` context (5a).
+ * the `key-name` context, and a secret in a key itself is masked too (5a).
  */
 export function sanitizeInput(input, warnings, redactMode) {
   let nodes = 0
@@ -228,10 +246,11 @@ export function sanitizeInput(input, warnings, redactMode) {
     }
     if (typeof value === 'object') {
       const out = {}
+      const nameOf = keyNames(value, (key) => (redactMode === undefined ? key : redactString(key, redactMode, undefined, warnings)))
       for (const k of Object.keys(value)) {
         if (FORBIDDEN_KEYS.has(k)) continue
         const v = walk(value[k], depth + 1, k)
-        if (v !== undefined) out[k] = v
+        if (v !== undefined) out[nameOf(k)] = v
       }
       return out
     }
@@ -526,10 +545,11 @@ function entryBytes(e) {
   return total
 }
 
-function totalEntryBytes(entries) {
-  let total = 0
-  for (const e of entries) total += entryBytes(e)
-  return total
+/** Keep the entries that pass, in place and in one pass over a list of any length. */
+function keepEntries(entries, isKept) {
+  let length = 0
+  for (const e of entries) if (isKept(e)) entries[length++] = e
+  entries.length = length
 }
 
 /** Cut one text to the first 75% + last 25% of `cap` with an omission note
@@ -556,15 +576,20 @@ function capTextBlock(text, cap, truncation, reason) {
  * Cut one text block of a tool result. The first cut records the uncut size and
  * appends the truncation note, so in a result with `truncated` set the last
  * block is always that note; the note itself is never cut.
+ * @returns {number} by how many bytes the entry changed.
  */
 function capResultBlock(entry, block, cap, truncation, reason) {
   const isNote = entry.truncated !== null && block === entry.blocks.at(-1)
-  if (isNote || utf8ByteLength(block.text) <= cap) return
-  const originalBytes = entryBytes(entry)
+  const before = isNote ? 0 : utf8ByteLength(block.text)
+  if (isNote || before <= cap) return 0
+  const originalBytes = entry.truncated === null ? entryBytes(entry) : null
   block.text = capTextBlock(block.text, cap, truncation, reason)
-  if (entry.truncated !== null) return
+  const change = utf8ByteLength(block.text) - before
+  if (originalBytes === null) return change
+  const note = truncationBlock(originalBytes, entry.sidecarSkipped === true)
   entry.truncated = { originalBytes }
-  entry.blocks.push(truncationBlock(originalBytes, entry.sidecarSkipped === true))
+  entry.blocks.push(note)
+  return change + utf8ByteLength(note.text)
 }
 
 /** Shorten every string over `maxStrBytes` in a tool input (5 rule 1). */
@@ -612,23 +637,64 @@ function turnStarts(entries) {
 }
 
 /**
+ * Keep the newest `maxNotices` notices. A `user-unclassified` one is no notice of
+ * Claude Code and is never dropped here.
+ */
+function dropNotices(entries, maxNotices, warnings) {
+  const dropped = new Set()
+  let count = 0
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const e = entries[i]
+    if (e.kind !== 'notice' || e.noticeKind === 'user-unclassified' || ++count <= maxNotices) continue
+    addWarning(warnings, `notice-dropped:${e.noticeKind}`)
+    dropped.add(e)
+  }
+  if (dropped.size > 0) keepEntries(entries, (e) => !dropped.has(e))
+}
+
+/**
+ * Cut tool results to 2 KiB, the oldest first, until the total is within the budget
+ * (5 rule 2). `sizes` holds the bytes of each entry and is kept up to date: to count
+ * the whole list again after each cut is quadratic and stops the Host for seconds.
+ * @returns {number} the new total.
+ */
+function shrinkResults(entries, sizes, total, budgetBytes, truncation) {
+  for (let i = 0; i < entries.length && total > budgetBytes; i++) {
+    const e = entries[i]
+    if (e.kind !== 'tool_result') continue
+    for (const b of e.blocks) {
+      if (b.type !== 'text') continue
+      const change = capResultBlock(e, b, RESULT_RELIEF_BYTES, truncation, 'result-cap')
+      sizes[i] += change
+      total += change
+      if (total <= budgetBytes) break
+    }
+  }
+  return total
+}
+
+/**
  * Drop whole turns from the oldest end while over budget or over the entry cap
  * (5 rule 3): preserved turns first, then post (both are the oldest-first
  * order of the list), never the summary and never the last turn. Fills
- * `entriesDropped` and the `turn-drop` / `max-entries` reasons.
+ * `entriesDropped` and the `turn-drop` / `max-entries` reasons. The turns are only
+ * counted in the loop and are taken out at once.
  */
-function dropTurns(entries, limits, truncation) {
-  for (;;) {
-    const overBudget = totalEntryBytes(entries) > limits.budgetBytes
-    const overEntries = entries.length > limits.maxEntries
+function dropTurns(entries, sizes, total, limits, truncation) {
+  const starts = turnStarts(entries)
+  let count = entries.length
+  let turn = 0
+  for (; turn < starts.length - 1; turn++) {
+    const overBudget = total > limits.budgetBytes
+    const overEntries = count > limits.maxEntries
     if (!overBudget && !overEntries) break
-    const starts = turnStarts(entries)
-    if (starts.length <= 1) break // only the last turn remains; never dropped
-    const dropped = entries.splice(starts[0], starts[1] - starts[0])
-    truncation.entriesDropped += dropped.length
+    for (let i = starts[turn]; i < starts[turn + 1]; i++) total -= sizes[i]
+    count -= starts[turn + 1] - starts[turn]
     if (overBudget) truncation.reasons.add('turn-drop')
     if (overEntries) truncation.reasons.add('max-entries')
   }
+  if (turn === 0) return
+  truncation.entriesDropped += entries.splice(starts[0], starts[turn] - starts[0]).length
 }
 
 /** Byte total of the newest turn (the last `user` entry to the end). */
@@ -667,33 +733,14 @@ function applyBudget(entries, limits, warnings, truncation) {
   for (const e of entries) capEntryBlocks(e, limits, truncation)
 
   // Notice-count cap (3): at most `maxNotices` non-user-unclassified notices.
-  let nonUnclassNotices = 0
-  for (let i = entries.length - 1; i >= 0; i--) {
-    const e = entries[i]
-    if (e.kind === 'notice' && e.noticeKind !== 'user-unclassified') {
-      nonUnclassNotices++
-      if (nonUnclassNotices > limits.maxNotices) {
-        addWarning(warnings, `notice-dropped:${e.noticeKind}`)
-        entries.splice(i, 1)
-      }
-    }
-  }
+  dropNotices(entries, limits.maxNotices, warnings)
 
   // 2. Tool results to 2 KiB, oldest first, until within budget.
-  if (totalEntryBytes(entries) > limits.budgetBytes) {
-    for (const e of entries) {
-      if (totalEntryBytes(entries) <= limits.budgetBytes) break
-      if (e.kind !== 'tool_result') continue
-      for (const b of e.blocks ?? []) {
-        if (b.type !== 'text') continue
-        capResultBlock(e, b, RESULT_RELIEF_BYTES, truncation, 'result-cap')
-        if (totalEntryBytes(entries) <= limits.budgetBytes) break
-      }
-    }
-  }
+  const sizes = entries.map(entryBytes)
+  const total = shrinkResults(entries, sizes, sizes.reduce((sum, size) => sum + size, 0), limits.budgetBytes, truncation)
 
   // 3. Drop oldest whole turns (budget and entry-count relief).
-  dropTurns(entries, limits, truncation)
+  dropTurns(entries, sizes, total, limits, truncation)
 
   // A notice after the summary records the dropped entries.
   if (truncation.entriesDropped > 0) {
@@ -906,9 +953,8 @@ export async function buildModel(store, ref, tree, selection, opts = {}) {
       }
     }
     if (total > 1) {
-      const filtered = entries.filter((e, i) => e.statusReminder !== true || i === keep)
-      entries.length = 0
-      entries.push(...filtered)
+      const latest = entries[keep]
+      keepEntries(entries, (e) => e.statusReminder !== true || e === latest)
       for (let i = 0; i < total - 1; i++) addWarning(warnings, 'notice-dropped:system-reminder')
     }
     for (const e of entries) delete e.statusReminder

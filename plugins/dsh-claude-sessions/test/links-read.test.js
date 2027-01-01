@@ -131,6 +131,17 @@ test('a page goes on at the right line when one uuid stands in the transcript tw
   assert.deepEqual(said(await read(setup, { ...ID, before: hit.line, limit: 1 })), ['message 5.'])
 })
 
+test('a line whose uuid looks like a numbered name is not read, so no two messages have one name', async (t) => {
+  const ids = ['A', 'A#2', 'A', 'A#2', 'A']
+  const setup = await makeRestore(t, { transcripts: withChild((one) => {
+    for (const i of ids.keys()) one.prompt(`message ${i}.`)
+    one.lines.slice(-ids.length).forEach((line, i) => { line.uuid = ids[i] })
+  }) })
+  const page = await read(setup, ID)
+  assert.deepEqual(page.messages.slice(2).map(({ line }) => line), ['A', 'A#2', 'A#3'])
+  assert.deepEqual(said(page).slice(2), ['message 0.', 'message 2.', 'message 4.'])
+})
+
 test('a summary is named, an error of the service is left out, and lines that are too long are counted', async (t) => {
   const setup = await makeRestore(t, { config: { 'limits.lineCapBytes': 4096 }, transcripts: withChild((one) => one
     .add('user', { isCompactSummary: true, message: { role: 'user', content: 'what happened before' } })
