@@ -6,6 +6,10 @@ releases and repository-level changes.
 
 ## Unreleased
 
+### Security
+- `@fesmazz/dsh-token-balance` 1.4.0 puts its data route behind the login of DSH
+  ([changelog](plugins/dsh-token-balance/CHANGELOG.md)).
+
 ### Added
 - New plugin `@fesmazz/dsh-claude-sessions`, not released yet: continues a Claude Code
   session in DSH from its transcript

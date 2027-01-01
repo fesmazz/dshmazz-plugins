@@ -1,7 +1,7 @@
 /**
  * Pure folding of provider-reported token usage from Session events.
  *
- * The Harness records `assistant/message` events whose `data.usage` carries
+ * The Harness records `assistant/message` and `compaction/summary` events whose `data.usage` carries
  * `inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheWriteTokens` and
  * `totalTokens`. `inputTokens` counts cache-miss prompt tokens only;
  * `cacheReadTokens` is the cache-hit prompt side (so the harness-exposed total
@@ -37,12 +37,19 @@ const CACHE_READ = ['cacheReadTokens', 'cachedInputTokens', 'cache_read_tokens']
 const CACHE_WRITE = ['cacheWriteTokens', 'cache_write_tokens']
 const TOTAL = ['totalTokens', 'total_tokens']
 
+/** The events that hold the usage of a model call, and where each names its model. */
+const MODEL_OF = {
+  'assistant/message': (data) => data.message?.source?.model,
+  // The call that writes the summary of a long session.
+  'compaction/summary': (data) => data.model,
+}
+
 function usageOfEvent(event) {
-  if (event === null || typeof event !== 'object' || event.type !== 'assistant/message') return undefined
-  const usage = event.data === null || typeof event.data !== 'object' ? undefined : event.data.usage
+  if (event === null || typeof event !== 'object' || !Object.hasOwn(MODEL_OF, event.type)) return undefined
+  const usage = event.data?.usage
   if (usage === null || typeof usage !== 'object') return undefined
-  const source = event.data.message?.source
-  const model = source !== null && typeof source === 'object' && typeof source.model === 'string' ? source.model : 'unknown'
+  const named = MODEL_OF[event.type](event.data)
+  const model = typeof named === 'string' ? named : 'unknown'
   const inputTokens = count(usage, INPUT) ?? 0
   const outputTokens = count(usage, OUTPUT) ?? 0
   const cacheReadTokens = count(usage, CACHE_READ) ?? 0
@@ -62,7 +69,7 @@ function usageOfEvent(event) {
 /**
  * Sum provider-reported token usage from one event list.
  * @param events - committed Session events.
- * @returns totals across every readable `assistant/message` usage record.
+ * @returns totals across every readable usage record.
  */
 export function sumUsage(events) {
   const total = emptyUsage()
@@ -83,7 +90,7 @@ export function sumUsage(events) {
  * Project events into usage records, optionally restricted to a time window.
  * @param events - committed Session events.
  * @param options - inclusive `from` and exclusive `to` epoch-millisecond bounds.
- * @returns one record per readable `assistant/message` usage entry.
+ * @returns one record per readable usage entry.
  */
 export function usageRecords(events, options = {}) {
   const from = options.from ?? -Infinity
@@ -308,6 +315,22 @@ export function sessionBreakdown(records, metaById, costOf = () => 0) {
   }
 }
 
+
+/**
+ * A session and all subagents below it. A session that was forked by the user is
+ * one of its own.
+ * @param sessionId - id of the session.
+ * @param headers - session headers.
+ * @returns the set of their ids, with `sessionId`.
+ */
+export function familyOf(sessionId, headers) {
+  const family = new Set([sessionId])
+  for (let size = 0; size !== family.size;) {
+    size = family.size
+    for (const { id, origin, parentSession } of headers) if (origin === 'subagent' && family.has(parentSession)) family.add(id)
+  }
+  return family
+}
 
 /**
  * Infer a session's project folder and GUI title from its events.

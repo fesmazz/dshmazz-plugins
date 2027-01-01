@@ -1,9 +1,11 @@
 /**
  * Host half of the Token & Balance plugin.
  *
- * Serves one same-origin JSON route the Client half polls:
+ * Serves one JSON route the Client half polls, behind the login of DSH:
  *
- *   GET /dsh-token-balance
+ *   GET /api/dsh-token-balance
+ *
+ * and the same readings to other plugins as the service `tokenBalance`.
  *
  * `balance` is read from the signed-in DeepSeek account wallet when one is
  * available (`ctx.deepseekAccount.getBalance`), otherwise from the DeepSeek
@@ -15,8 +17,8 @@
  * cost from the editable rate table (`rates.json`). Events come from
  * `ctx.sessionQuery` (live and persisted sessions); when that service is not
  * mounted the plugin falls back to the live sessions' committed events. Only
- * sessions that are live or were created inside the window are read, so an
- * archived session older than the window is not scanned.
+ * sessions that are live, were created inside the window or have a log file that
+ * changed inside it are read, so an older archived session is not scanned.
  *
  * No credential ever crosses the wire: only amounts, token counts and model ids.
  */
@@ -24,14 +26,16 @@
 import fs from 'node:fs'
 
 import { normalizeAccountBalance, normalizeApiKeyBalance } from './src/balance.js'
-import { DEFAULT_RATES, costOfUsage, normalizeRates } from './src/pricing.js'
-import { hourlyBuckets, sessionBreakdown, sessionHints, sumUsageRecords, usageRecords } from './src/usage.js'
+import { DEFAULT_RATES, costOfUsage, isPriced, normalizeRates } from './src/pricing.js'
+import { familyOf, hourlyBuckets, sessionBreakdown, sessionHints, sumUsageRecords, usageRecords } from './src/usage.js'
 
 /** Cordis plugin name. */
 export const name = 'token-balance'
 
-/** The HTTP carrier is the only required service. */
-export const inject = ['webServer']
+/** The authenticated API channel is the only required service. */
+export const inject = ['connection']
+
+const ROUTE = '/api/dsh-token-balance'
 
 const BALANCE_URL = 'https://api.deepseek.com/user/balance'
 const BALANCE_CACHE_MS = 30_000
@@ -105,11 +109,11 @@ function liveSeqOf(session) {
 }
 
 /** Signed-in DeepSeek account wallet balance, when an account grant is present. */
-async function accountBalance(ctx) {
+async function accountBalance(ctx, currency) {
   try {
     const account = service(ctx, 'deepseekAccount')
     if (account === undefined || typeof account.getBalance !== 'function') return undefined
-    return normalizeAccountBalance(await account.getBalance(ACCOUNT_CLIENT))
+    return normalizeAccountBalance(await account.getBalance(ACCOUNT_CLIENT), currency)
   } catch {
     return undefined
   }
@@ -131,7 +135,7 @@ async function apiKeyOf(ctx) {
 }
 
 /** API-key balance from the official DeepSeek balance endpoint. */
-async function apiKeyBalance(ctx) {
+async function apiKeyBalance(ctx, currency) {
   const apiKey = await apiKeyOf(ctx)
   if (apiKey === undefined) return { configured: false }
   try {
@@ -140,15 +144,22 @@ async function apiKeyBalance(ctx) {
       signal: AbortSignal.timeout(BALANCE_TIMEOUT_MS),
     })
     if (!response.ok) return { configured: true, source: 'api-key', error: `HTTP ${String(response.status)}` }
-    return normalizeApiKeyBalance(await response.json())
+    return normalizeApiKeyBalance(await response.json(), currency)
   } catch (error) {
     return { configured: true, source: 'api-key', error: error instanceof Error ? error.message : String(error) }
   }
 }
 
-function writeJson(res, status, body) {
-  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
-  res.end(JSON.stringify(body))
+const json = (status, body) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } })
+
+/** When the log file of a stored session last changed, or undefined when DSH names no file. */
+async function changedAt(location) {
+  if (typeof location?.path !== 'string') return undefined
+  try {
+    return (await fs.promises.stat(location.path)).mtimeMs
+  } catch {
+    return undefined
+  }
 }
 
 /** Split a list into chunks, for bounded-concurrency session reads. */
@@ -170,8 +181,8 @@ export function apply(ctx, config = {}) {
   async function readBalance() {
     const now = Date.now()
     if (cache.balance.ready && now - cache.balance.at < BALANCE_CACHE_MS) return cache.balance.value
-    const account = await accountBalance(ctx)
-    const value = account ?? (await apiKeyBalance(ctx))
+    const account = await accountBalance(ctx, rates.currency)
+    const value = account ?? (await apiKeyBalance(ctx, rates.currency))
     cache.balance = { at: now, value, ready: true }
     return value
   }
@@ -186,7 +197,7 @@ export function apply(ctx, config = {}) {
     // a longer range re-reads that session once to pick up older events.
     const covers = cached !== undefined && cached.from <= windowStart
     if (covers) {
-      if (!candidate.live && cached.complete) return cached.usage
+      if (!candidate.live && cached.complete && cached.revision === candidate.revision) return cached.usage
       if (candidate.live) {
         const seq = liveSeqOf(liveSession(ctx, candidate.id) ?? candidate.session)
         if (cached.complete === false && seq !== undefined && cached.seq === seq) return cached.usage
@@ -194,36 +205,52 @@ export function apply(ctx, config = {}) {
     }
     const seqBefore = liveSeqOf(liveSession(ctx, candidate.id) ?? candidate.session)
     let events
+    let inherited = 0
     if (query !== undefined && typeof query.readSession === 'function') {
       const result = await query.readSession(candidate.id)
       events = Array.isArray(result?.events) ? result.events : []
+      inherited = result?.inheritedEventCount ?? 0
     } else {
       const session = liveSession(ctx, candidate.id) ?? candidate.session
       events = typeof session?.snapshotEvents === 'function' ? session.snapshotEvents() : []
+      inherited = session?.inheritedEventCount ?? 0
     }
-    const usage = usageRecords(events, { from: windowStart })
+    // A fork starts with a copy of the events of its parent, whose tokens were paid there.
+    const usage = usageRecords(events.slice(inherited), { from: windowStart })
     const seqAfter = liveSeqOf(liveSession(ctx, candidate.id) ?? candidate.session)
     // Cache the log length only when it did not move during the read; otherwise
     // the next poll re-reads rather than trusting a snapshot with a missing tail.
     const stableSeq = seqBefore !== undefined && seqBefore === seqAfter ? seqAfter : undefined
     const hints = sessionHints(events, candidate.header?.cwd)
-    cache.sessions.set(candidate.id, { seq: stableSeq, complete: !candidate.live, from: windowStart, usage, project: hints.project, title: hints.title })
+    cache.sessions.set(candidate.id, { seq: stableSeq, complete: !candidate.live, revision: candidate.revision, from: windowStart, usage, project: hints.project, title: hints.title })
     return usage
   }
 
-  /** Candidate sessions: live ones, plus persisted ones created inside the window. */
+  /** The stored sessions by id, as the storage of DSH describes them without a read of their logs. */
+  async function storedSessions() {
+    const persistence = service(ctx, 'sessionPersistence')
+    if (typeof persistence?.list !== 'function') return new Map()
+    try {
+      return new Map((await persistence.list()).map((snapshot) => [snapshot.header.id, snapshot]))
+    } catch {
+      return new Map()
+    }
+  }
+
+  /** Candidate sessions: live ones, plus stored ones that were created or changed inside the window. */
   async function candidates(query, windowStart) {
     if (query !== undefined && typeof query.listSessions === 'function') {
       try {
-        const records = await query.listSessions()
+        const [records, stored] = await Promise.all([query.listSessions(), storedSessions()])
         const list = []
         for (const record of Array.isArray(records) ? records : []) {
           const id = record?.header?.id
           if (typeof id !== 'string') continue
           const createdAt = typeof record.header.createdAt === 'number' ? record.header.createdAt : 0
           const live = record.live === true
-          if (!live && createdAt < windowStart) continue
-          list.push({ id, live, createdAt, header: record.header })
+          const snapshot = stored.get(id)
+          if (!live && createdAt < windowStart && !((await changedAt(snapshot?.location)) >= windowStart)) continue
+          list.push({ id, live, createdAt, header: record.header, revision: snapshot?.revision })
         }
         return list
       } catch {
@@ -247,6 +274,24 @@ export function apply(ctx, config = {}) {
       if (entry.complete && newest < windowStart) cache.sessions.delete(id)
       if (cache.sessions.size <= SESSION_CACHE_LIMIT) return
     }
+  }
+
+  /** The totals of a session with those of its subagents, whose part is told apart. */
+  function sessionReport(sessionId, list, records, costOf) {
+    const family = familyOf(sessionId, list.map(({ id, header }) => ({ ...header, id })))
+    const own = records.filter((record) => record.sessionId === sessionId)
+    const ofSubagents = records.filter((record) => record.sessionId !== sessionId && family.has(record.sessionId))
+    return {
+      ...sumUsageRecords([...own, ...ofSubagents], { costOf }),
+      subagents: { count: family.size - 1, ...sumUsageRecords(ofSubagents, { costOf }) },
+    }
+  }
+
+  /** The models without a price, whose tokens count but add nothing to the cost. */
+  function unpricedOf(records) {
+    const requests = new Map()
+    for (const { model } of records) if (!isPriced(rates, model)) requests.set(model, (requests.get(model) ?? 0) + 1)
+    return [...requests].map(([model, count]) => ({ model, requests: count }))
   }
 
   async function buildReport(now, hours, sessionId) {
@@ -290,13 +335,8 @@ export function apply(ctx, config = {}) {
     }
     const breakdown = sessionBreakdown(records, metaById, costOf)
     const window = hourlyBuckets(records, { now, hours, bucketMs, costOf })
-    const session =
-      sessionId === undefined
-        ? null
-        : sumUsageRecords(
-            records.filter((record) => record.sessionId === sessionId && record.time >= windowStart && record.time < end),
-            { costOf },
-          )
+    const inWindow = records.filter((record) => record.time < end)
+    const session = sessionId === undefined ? null : sessionReport(sessionId, list, inWindow, costOf)
     // Keep a stable legend/stack order for the shipped models; unknown models follow by size.
     const preferred = ['deepseek-v4-pro', 'deepseek-flash']
     window.models.sort((a, b) => {
@@ -317,6 +357,7 @@ export function apply(ctx, config = {}) {
       window,
       session,
       breakdown,
+      unpriced: unpricedOf(inWindow),
       meta: { sessionSource: query === undefined ? 'live' : 'sessionQuery', sessions: list.length },
       updatedAt: now,
     }
@@ -348,38 +389,37 @@ export function apply(ctx, config = {}) {
     return pending
   }
 
-  ctx.effect(
-    () =>
-      ctx.webServer.register({
-        kind: 'exact',
-        path: '/dsh-token-balance',
-        handler: async (req, res) => {
-          const url = new URL(typeof req.url === 'string' ? req.url : '/dsh-token-balance', 'http://localhost')
-          const requestedHours = Number(url.searchParams.get('hours'))
-          const hours = RANGE_HOURS.includes(requestedHours) ? requestedHours : DEFAULT_RANGE_HOURS
-          const rawSessionId = url.searchParams.get('sessionId')
-          const sessionId = rawSessionId !== null && rawSessionId.length > 0 ? rawSessionId : undefined
-          const [balanceResult, reportResult] = await Promise.allSettled([readBalance(), readReport(hours, sessionId)])
-          const errorOf = (result) => (result.reason instanceof Error ? result.reason.message : String(result.reason))
-          if (balanceResult.status === 'rejected' && reportResult.status === 'rejected') {
-            writeJson(res, 500, { error: errorOf(reportResult) })
-            return
-          }
-          const body = {
-            balance: balanceResult.status === 'fulfilled' ? balanceResult.value ?? null : null,
-            updatedAt: Date.now(),
-          }
-          if (reportResult.status === 'fulfilled') {
-            Object.assign(body, reportResult.value)
-          } else {
-            body.window = null
-            body.rates = null
-            body.meta = { sessionSource: 'unavailable', sessions: 0 }
-            body.error = errorOf(reportResult)
-          }
-          writeJson(res, 200, body)
-        },
-      }),
-    'token-balance: route',
-  )
+  /** The body of the route: balance and report fail on their own. */
+  async function readAll(hours, sessionId) {
+    const [balanceResult, reportResult] = await Promise.allSettled([readBalance(), readReport(hours, sessionId)])
+    const errorOf = ({ reason }) => (reason instanceof Error ? reason.message : String(reason))
+    if (balanceResult.status === 'rejected' && reportResult.status === 'rejected') throw reportResult.reason
+    return {
+      balance: balanceResult.value ?? null,
+      updatedAt: Date.now(),
+      ...(reportResult.status === 'fulfilled'
+        ? reportResult.value
+        : { window: null, rates: null, meta: { sessionSource: 'unavailable', sessions: 0 }, error: errorOf(reportResult) }),
+    }
+  }
+
+  // DSH checks the login and the origin of a request before it calls a route of this channel.
+  ctx.connection.fetch.register({
+    path: ROUTE,
+    methods: ['GET'],
+    requestBody: 'buffered',
+    fetch: async (request) => {
+      const { searchParams } = new URL(request.url)
+      const requestedHours = Number(searchParams.get('hours'))
+      const hours = RANGE_HOURS.includes(requestedHours) ? requestedHours : DEFAULT_RANGE_HOURS
+      try {
+        return json(200, await readAll(hours, searchParams.get('sessionId') || undefined))
+      } catch (error) {
+        return json(500, { error: error instanceof Error ? error.message : String(error) })
+      }
+    },
+  })
+
+  // Other plugins of this DSH read the same values in the process, without HTTP.
+  ctx.provide('tokenBalance', Object.freeze({ readBalance }))
 }
