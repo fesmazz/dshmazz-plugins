@@ -11,6 +11,7 @@ the `@fesmazz/` scope.
 | Token & Balance | `@fesmazz/dsh-token-balance` | Shows DeepSeek balance, a 6/12/24/48-hour session-vs-all hover comparison and a right-Sidebar usage panel. [Details](docs/token-balance.md). |
 | Delegation Models | `@fesmazz/dsh-delegation-models` | Routes subagent delegations through named model profiles so a requested model is applied instead of inherited. [Configuration](docs/delegation-models.md). |
 | Claude Sessions | `@fesmazz/dsh-claude-sessions` | Continues a Claude Code session in DSH from its transcript, after a preview and your approval. Not released yet. [User guide](docs/claude-sessions.md). |
+| Artifacts | `@fesmazz/dsh-artifacts` | Will let the agent make HTML pages that are kept with their versions. In development: it adds nothing to DSH yet. [Plan and specifications](docs/artifacts/README.md). |
 
 ## Install
 

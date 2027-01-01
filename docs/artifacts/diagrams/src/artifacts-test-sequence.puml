@@ -1,0 +1,38 @@
+@startuml artifacts-test-sequence
+!include _style.iuml
+title A browser test, from the request to the report (draft until W4)
+
+actor "User" as U
+participant "Agent in a\ntest Session" as A
+participant "C8 Guard" as G
+participant "DSH browser\nprovider" as B
+participant "C8 Launcher" as L
+participant "Test browser" as X
+participant "C7 Filter" as F
+participant "Preview server\nor listed app" as V
+participant "C9 Report" as P
+
+U -> A : test the login page
+A -> G : browser tool call
+G -> G : name, arguments, output folder
+alt allowed
+  G -> B : pass on
+  B -> L : start at the first call
+  L -> L : part on, sandbox works, flags replaced
+  L -> X : start
+  B -> X : act
+  X -> F : every request
+  alt listed address
+    F -> V : request
+    V --> X : answer
+  else anything else
+    F --> X : refused
+  end
+  X --> A : snapshot, console, picture (as data)
+else unsafe name or argument
+  G --> A : refused, with the rule
+end
+A -> P : steps and results
+P -> P : save through C1 as kind "report"
+P --> U : report in the same tab
+@enduml

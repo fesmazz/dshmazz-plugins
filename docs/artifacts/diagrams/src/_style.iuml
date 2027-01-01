@@ -1,0 +1,161 @@
+' Shared style for this plugin's UML2 diagrams: one calm palette, drawn from the tokens file.
+' Colours come only from _tokens.iuml. Design: one calm palette, generous spacing, no shadows, wrapped labels,
+' one accent for emphasis, amber dashed borders for trust boundaries.
+'
+' Lines are straight (house rule): Graphviz lays the diagram out and
+' every connector is drawn with straight segments (polyline). A diagram may switch to
+' right angles with "skinparam linetype ortho" where that reads better (check the render:
+' Graphviz places few edge labels well with ortho). Curved lines are allowed only where they
+' clearly remove clutter, and the source must then say how many and why on a line
+' "' curves: max <n>: <reason>"; the render lint fails any curved connector beyond that.
+' People and threat actors use the plain person icon (actorStyle awesome), never stick figures.
+skinparam linetype polyline
+skinparam actorStyle awesome
+!include _tokens.iuml
+
+skinparam backgroundColor $bg
+skinparam defaultFontName $font
+skinparam defaultFontSize 13
+skinparam defaultFontColor $ink
+skinparam shadowing false
+skinparam roundCorner 10
+skinparam wrapWidth 220
+skinparam maxMessageSize 160
+skinparam nodesep 40
+skinparam ranksep 50
+skinparam padding 3
+skinparam titleFontSize 16
+skinparam titleFontStyle bold
+skinparam titleFontColor $ink
+skinparam titleBorderThickness 0
+skinparam stereotypeFontColor $muted
+skinparam stereotypeFontSize 11
+skinparam hyperlinkColor $accent
+
+skinparam ArrowColor $stroke
+skinparam ArrowThickness 1.3
+skinparam ArrowFontSize 11
+skinparam ArrowFontColor $muted
+
+skinparam PackageBorderColor $stroke
+skinparam PackageBackgroundColor $container
+skinparam PackageFontStyle bold
+skinparam PackageFontColor $ink
+skinparam RectangleBorderColor $stroke
+skinparam RectangleBackgroundColor $container
+skinparam NodeBorderColor $stroke
+skinparam NodeBackgroundColor $container
+skinparam NodeFontStyle bold
+skinparam ComponentBorderColor $accent
+skinparam ComponentBackgroundColor $fill
+skinparam ComponentStereotypeFontColor $muted
+skinparam InterfaceBorderColor $accent
+skinparam InterfaceBackgroundColor $bg
+skinparam ArtifactBorderColor $stroke
+skinparam ArtifactBackgroundColor $fill
+skinparam DatabaseBorderColor $accent
+skinparam DatabaseBackgroundColor $fill
+skinparam QueueBorderColor $accent
+skinparam QueueBackgroundColor $fill
+skinparam ActorBorderColor $muted
+skinparam ActorBackgroundColor $fill2
+skinparam ActorFontColor $ink
+skinparam UsecaseBorderColor $accent
+skinparam UsecaseBackgroundColor $fill
+skinparam CloudBorderColor $stroke
+skinparam CloudBackgroundColor $container
+
+' Trust vocabulary (docs/diagrams.md, "Visual language"):
+'   <<trusted>>         the trusted device or chip: accent border, thicker
+'   <<untrusted>>       an untrusted zone (host, companion): amber dashed border
+'   <<attack surface>>  a path an attacker can use: amber dashed border
+'   <<trust boundary>>  the edge of the trusted part: amber dashed border, thicker
+skinparam NodeBorderColor<<trust boundary>> $boundary
+skinparam NodeBorderStyle<<trust boundary>> dashed
+skinparam NodeBorderThickness<<trust boundary>> 2
+skinparam NodeBorderColor<<untrusted>> $boundary
+skinparam NodeBorderStyle<<untrusted>> dashed
+skinparam NodeBorderThickness<<untrusted>> 1.6
+skinparam PackageBorderColor<<untrusted>> $boundary
+skinparam PackageBorderStyle<<untrusted>> dashed
+skinparam PackageBorderThickness<<untrusted>> 1.6
+skinparam NodeBorderColor<<attack surface>> $boundary
+skinparam NodeBorderStyle<<attack surface>> dashed
+skinparam NodeBorderThickness<<attack surface>> 1.6
+skinparam PackageBorderColor<<attack surface>> $boundary
+skinparam PackageBorderStyle<<attack surface>> dashed
+skinparam PackageBorderThickness<<attack surface>> 1.6
+skinparam NodeBorderColor<<trusted>> $accent
+skinparam NodeBorderThickness<<trusted>> 2.2
+skinparam NodeBorderColor<<boundary>> $boundary
+skinparam NodeBorderStyle<<boundary>> dashed
+skinparam NodeBorderThickness<<boundary>> 2
+skinparam PackageBorderColor<<boundary>> $boundary
+skinparam PackageBorderStyle<<boundary>> dashed
+skinparam PackageBorderThickness<<boundary>> 2
+
+skinparam ClassBorderColor $accent
+skinparam ClassBackgroundColor $fill
+skinparam ClassHeaderBackgroundColor $fill2
+skinparam ClassFontStyle bold
+skinparam ClassAttributeFontColor $ink
+skinparam ClassAttributeFontSize 12
+skinparam ClassStereotypeFontColor $muted
+skinparam ClassAttributeIconSize 0
+skinparam CircledCharacterFontSize 0
+skinparam CircledCharacterRadius 0
+skinparam stereotypeCBackgroundColor $fill2
+hide circle
+hide empty members
+
+skinparam StateBorderColor $accent
+skinparam StateBackgroundColor $fill
+skinparam StateFontStyle bold
+skinparam StateStartColor $accent
+skinparam StateEndColor $accent
+skinparam StateAttributeFontColor $ink
+skinparam StateAttributeFontStyle plain
+skinparam StateAttributeFontSize 12
+
+skinparam ActivityBorderColor $accent
+skinparam ActivityBackgroundColor $fill
+skinparam ActivityStartColor $accent
+skinparam ActivityEndColor $accent
+skinparam ActivityBarColor $accent
+skinparam ActivityDiamondBorderColor $accent
+skinparam ActivityDiamondBackgroundColor $bg
+skinparam ActivityDiamondFontColor $ink
+skinparam PartitionBorderColor $stroke
+skinparam PartitionBackgroundColor $container
+skinparam SwimlaneBorderColor $stroke
+skinparam SwimlaneTitleFontStyle bold
+skinparam SwimlaneTitleFontColor $ink
+
+skinparam SequenceParticipantBorderColor $accent
+skinparam SequenceParticipantBackgroundColor $fill2
+skinparam SequenceParticipantFontStyle bold
+skinparam SequenceActorBorderColor $muted
+skinparam SequenceActorBackgroundColor $fill2
+skinparam SequenceLifeLineBorderColor $stroke
+skinparam SequenceLifeLineBackgroundColor $fill
+skinparam SequenceArrowThickness 1.3
+skinparam SequenceGroupBorderColor $stroke
+skinparam SequenceGroupBackgroundColor $container
+skinparam SequenceGroupHeaderFontStyle bold
+skinparam SequenceBoxBorderColor $stroke
+skinparam SequenceBoxBackgroundColor $container
+skinparam SequenceNumberFontStyle bold
+skinparam SequenceDividerBackgroundColor $container
+skinparam SequenceReferenceBackgroundColor $container
+skinparam ParticipantPadding 10
+skinparam BoxPadding 10
+
+skinparam NoteBackgroundColor $fill3
+skinparam NoteBorderColor $stroke
+skinparam NoteFontColor $ink
+skinparam NoteFontSize 12
+
+skinparam LegendBackgroundColor $container
+skinparam LegendBorderColor $stroke
+skinparam LegendFontColor $ink
+skinparam LegendFontSize 12

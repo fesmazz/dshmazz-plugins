@@ -1,0 +1,41 @@
+@startuml artifacts-components
+!include _style.iuml
+title Artifacts plugin: components and their dependencies
+
+package "Surface" {
+  [C5 Tab and chat card\n(browser)] as C5
+  [C4 Routes] as C4
+  [C2 Tool "artifact"] as C2
+  [C9 Test skill and report\n(W4)] as C9
+}
+package "Services" {
+  [C3 Page builder\nand shelf] as C3
+  [C1 Store\n(only writer of artifacts)] as C1
+  [C6 Preview server\n(W4)] as C6
+  [C8 Launcher and guard\n(W4)] as C8
+  [C7 Network filter\n(W4)] as C7
+  [C10 Desktop lease\n(W5)] as C10
+}
+package "Base" {
+  [C11 Settings, shapes,\ncodes and status] as C11
+}
+database "dsh-artifacts folder" as Disk
+
+C5 ..> C4 : HTTP
+C4 ..> C3
+C4 ..> C1
+C2 ..> C1
+C2 ..> C6 : preview address (W4)
+C9 ..> C1
+C6 ..> C3
+C6 ..> C1
+C8 ..> C6
+C8 ..> C7
+C1 --> Disk
+C1 ..> C11
+C2 ..> C11
+C4 ..> C11
+C7 ..> C11
+C8 ..> C11
+C10 ..> C11
+@enduml
