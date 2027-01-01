@@ -111,7 +111,7 @@ export async function start({ host = '127.0.0.1', port = 0 } = {}) {
   const report = () => ({
     browsers: [...agents], rules: CSP,
     cases: Object.fromEntries(Object.keys(CASES).map(c => [c,
-      Object.fromEntries(MODES.slice(1).map(m => [m, verdict(c, m, hits, ran, started)]))])),
+      Object.fromEntries(MODES.slice(1).map(m => [m, agents.size > 1 ? 'no proof: several browsers, restart' : verdict(c, m, hits, ran, started)]))])),
     file: Object.fromEntries(Object.keys(CASES).map(c => [c, UNSEEN.has(c) ? 'not measured' : hits[`file/${c}`] ? 'OPEN' : 'no proof: no hit seen'])),
     hits,
   })
@@ -185,6 +185,8 @@ async function selfTest() {
     assert.equal(s.report().cases.websocket.guarded, 'OPEN')
     assert.equal(s.report().cases['dns-prefetch'].guarded, 'not measured')
     assert.equal(s.report().cases.fetch.guarded, 'not run')
+    await fetch(`${base}/begin/guarded/image`, { method: 'POST', headers: { 'user-agent': 'another browser' } })
+    assert.equal(s.report().cases.style.guarded, 'no proof: several browsers, restart')
     console.log('self-test: pass (counters and headers only; no browser was used)')
   } finally { s.close() }
 }

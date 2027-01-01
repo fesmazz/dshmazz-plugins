@@ -178,7 +178,7 @@ In DSH 0.2.2-rc.5: READMEs of `packages/deliverables`, `packages/storage`, `pack
 |---|---|---|
 | M0 Design approved | WP-00 and WP-02 merged; OD-1, OD-2, OD-5, OD-7 and OD-9 answered | The documents and a short proof report: which ways out of a page are closed, and which stay open |
 | M1 First page (usable alone) | W2 merged; the frame proof passed in Safari on the phone | Ask for a page in DSH, open it in the Sidebar on computer and phone, ask for a change, go back to version 1 |
-| M2 It repairs itself | W3 merged | A page with a fault shows a counter; one press sends the error; the next version works. A chart draws without internet |
+| M2 It repairs itself | W3 merged | A page with a fault shows a counter; two presses put the error into the message box, and the user sends it; the next version works. A chart draws without internet |
 | M3 It tests an app | W4 merged | "Test the login page of the app on port 5173" gives a report with steps, console errors and pictures |
 | M4 Release candidate | W6 merged; does not wait for W5 | Guide, checklist, a live check on the version in use |
 | M5 Desktop | W5: "go", then merged with its own acceptance (WP-52) | A desktop app is operated on a server without a screen; stop works. Or a recorded "no-go" |

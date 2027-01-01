@@ -37,7 +37,7 @@ outer document (ours)         headers: policy + sandbox + Connection-Allowlist
 | PG-11 | The builder is a pure function of page, title, version, images and libraries. |
 | PG-12 (W3) | `asset:<name>` is replaced by a `data:` address only when it stands between quotes or in `url(…)` and the name is known. An unknown name stays as it is. |
 | PG-13 (W3) | A library is put in as an inline script before the artifact. `</script` inside it is made harmless; the file on the shelf keeps its hash. |
-| PG-14 | When the outer document is the top page (new tab, direct link, downloaded file, preview), it shows the title and the line of TB-16 itself, in English and Portuguese, above the inner frame and outside it. The line is part of the document; a small script of ours hides it only when the document is inside another frame. So without that script the line stays. |
+| PG-14 | When the outer document is the top page (new tab, direct link, downloaded file, preview), it shows the title and the line of TB-16 itself, in English and Portuguese, above the inner frame and outside it. The line is part of the document; a small script of ours hides it only when the document is inside another frame. So without that script the line stays. The line is fixed and the outer document does not scroll. An app that frames the route with the user's login (R7) can hide the line. |
 
 ## 3. Ways out
 

@@ -59,14 +59,14 @@ $DSH_HOME/dsh-artifacts/
 | ST-4 | Folders are 0700 and files 0600. An existing root that belongs to another user, is a link or is open to others makes the part refuse with `store-place-unsafe`. |
 | ST-5 | No link is followed. Each step of a path is checked, files are opened without following links, and the open file must be a regular file. |
 | ST-6 | **`create`** takes the lock, checks the limits, and builds the whole artifact, `meta.json` included, in `.new-<random>`, which is no valid id. It flushes the folder and renames it to `<id>`. **That rename is the commit point.** **`update` and `restore`** go: take the lock, read `meta.json` again, check base version and limits, write the version into a temporary folder, flush it, rename it to `v/<n>`, write a temporary `meta.json`, flush it, rename it. **This last rename is the commit point.** |
-| ST-7 | A version folder that `meta.json` does not list does not exist for readers. A cleanup removes it at the next write or start. |
+| ST-7 | A version folder that `meta.json` does not list does not exist for readers. A cleanup removes it at the next write or start, but only when `meta.json` is valid and of format 1. Inside a damaged artifact or one of a newer format, a cleanup removes nothing. |
 | ST-8 | Create, update, restore, delete and every cleanup hold the one write lock. `lock` is created exclusively and holds a random token. A writer waits up to 5 seconds, then answers `store-busy`. A lock older than 60 seconds is moved aside and removed. A writer that no longer finds its own token stops before the commit. If the lock is busy when the plugin starts, the cleanup does not wait: it runs with the next write. |
 | ST-9 | A stored version never changes. |
 | ST-10 | A write that would pass a limit changes nothing and deletes nothing. |
 | ST-11 | The size of the store is the sum of the `meta.json` sizes and, for a damaged artifact or one of a newer format, of its files. Two DSH processes on one home share the lock, so the sum holds for both. |
 | ST-12 | The list is read from the folders each time. Names that are not ids are skipped. |
 | ST-13 | A `meta.json` that cannot be read or has a wrong shape gives one row with `damaged: true` and the id. It is never repaired or overwritten; the user can delete it. |
-| ST-14 | Delete renames the folder to `.trash-<id>-<random>` and then removes it. A cleanup removes left `.trash-`, `.new-` and other temporary names of this plugin when they are older than one hour. |
+| ST-14 | Delete renames the folder to `.trash-<id>-<random>` and then removes it. A cleanup removes left `.trash-`, `.new-` and other temporary names of this plugin. |
 | ST-15 | Restore makes a new version from an old one, with `by: user` and `restoredFrom`. |
 | ST-16 | A write whose page, images and libraries equal the latest version writes nothing and answers with that version and `unchanged: true`. A changed title alone replaces `meta.json` and adds no version. |
 | ST-17 | Text with a NUL character or a broken surrogate pair is refused. Everything else is stored byte for byte. |
@@ -169,7 +169,7 @@ Searches as in [architecture](../architecture.md) section 7, and the read of `li
 | `store.test.js` | Create, update, restore, delete, list; ST-15, ST-16, ST-18, ST-20 (every function); modes 0700 and 0600 |
 | `store-hostile.test.js` | Ids and versions such as `../x`, `.`, `1e3`, `__proto__`; links at every level; a foreign or open root; damaged `meta.json` |
 | `store-limits.test.js` | Each limit at its value and one above; nothing is written or deleted on refusal |
-| `store-crash.test.js` | A stop after each step of ST-6: for `create` no artifact or a whole one, never a damaged row; for `update` and `restore` the old version stays readable. The next write works and cleans up |
+| `store-crash.test.js` | A stop after each step of ST-6: for `create` no artifact or a whole one, never a damaged row; for `update` and `restore` the old version stays readable. The next write works and cleans up; a cleanup leaves damaged and newer-format artifacts untouched |
 | `store-lock.test.js` | ST-8: two processes write together and no version is lost; restore, delete and cleanup wait for the lock; a start with a busy lock cleans at the next write; a stale lock; a lost token stops before the commit |
 | `tool.test.js` | Every action; every code of section 6 that the tool can give; short answers (TL-10); the object of TL-11 for success, each failure and an unknown action |
 | `tool-scope.test.js` | TL-1, TL-2 (T5): another workspace, a link to the workspace, a changed current directory, a Session without a directory; a damaged artifact and a newer format are `not-found` and not listed. W4: TL-15 for an id of another workspace |
