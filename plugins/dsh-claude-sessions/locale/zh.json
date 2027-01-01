@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Claude 会话",
+    "description": "根据会话记录，在 DeepSeek Harness 中继续 Claude Code 会话。输入 /claude-sessions，或让智能体列出、预览并导入会话。每次导入都需要你的批准，你的 Claude 文件只会被读取。"
+  }
+}

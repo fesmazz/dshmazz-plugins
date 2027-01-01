@@ -7,13 +7,15 @@
   "description": "Pick up a Claude Code session from its transcript and continue it in DeepSeek Harness with DSH's own model and tools.",
   "exports": {
     ".": "./index.js",
-    "./locale/*.json": "./locale/*.json"
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
   },
   "files": [
     "index.js",
     "src/*.js",
     "cordis.patch.yml",
     "locale/*.json",
+    "icon.svg",
     "CHANGELOG.md"
   ],
   "scripts": {
