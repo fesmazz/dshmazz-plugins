@@ -12,7 +12,7 @@ import './helpers/umask.js'
 // the package holds exactly the files that are meant to be in it.
 
 const PLUGIN = fileURLToPath(new URL('..', import.meta.url))
-const ALLOWED_FILES = ['index.js', 'src/*.js', 'cordis.patch.yml', 'locale/*.json', 'CHANGELOG.md']
+const ALLOWED_FILES = ['index.js', 'src/*.js', 'cordis.patch.yml', 'locale/*.json', 'icon.svg', 'CHANGELOG.md']
 const DEPENDENCY_KEYS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies', 'bundleDependencies', 'bundledDependencies']
 /** What the code may import beside its own files. */
 const ALLOWED_BUILTINS = ['node:buffer', 'node:crypto', 'node:fs', 'node:os', 'node:path']
