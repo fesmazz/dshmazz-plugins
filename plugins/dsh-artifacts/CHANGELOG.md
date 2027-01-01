@@ -1,0 +1,15 @@
+# Changelog
+
+All notable changes to `@fesmazz/dsh-artifacts`.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+First version, 0.1.0, in development. The plugin adds nothing to DSH yet. Plan and specifications: [docs/artifacts](../../docs/artifacts/README.md).
+
+### Added
+
+- **Package.** Bundle files, checks of the documents and of the code (only named files may use the file system or open a port, and none may start a program).
+- **Contracts.** Settings with their ranges, error codes, the shape of a stored artifact, and stand-ins of the DSH services of 0.2.2-rc.5 and 0.4.0-rc.2 for tests. The browser and computer parts are off by default.
+- **Store.** Artifacts and their versions as private files in the DSH data folder: create, update on a base version, restore, delete, read and list. A stop in the middle of a write leaves the old version or no artifact. Two DSH processes share one write lock. A full store refuses and deletes nothing.

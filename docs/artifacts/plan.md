@@ -312,7 +312,7 @@ Done when: `guide.test.js` (every option and error code is explained; the remova
 
 A check that could not run is written as "not run" with the reason, never as passed.
 
-**Versions.** All DSH releases named here are release candidates. Build and test on fakes for 0.2.2-rc.5 and 0.4.0-rc.2; live on the version in use. Planned range: `>=0.2.2-rc.5 <0.3.0 || >=0.4.0-rc.2 <0.5.0`; 0.3.x was not read.
+**Versions.** All DSH releases named here are release candidates. Build and test on fakes for 0.2.2-rc.5 and 0.4.0-rc.2; live on the version in use. Planned range: `>=0.2.2-rc.5 <0.3.0-0 || >=0.4.0-rc.2 <0.5.0-0`; 0.3.x was not read.
 Node 24.22.3 or later in the 24 line suits both (0.2.2-rc.5 asks for 24.9 or later). Parts 2 and 3 depend most on the version: experimental providers, pinned to the exact DSH version, without a promise of stable tools.
 After a DSH update the status view says "not checked with this version" and the live cases run again. `dsh-claude-sessions` accepts only versions below 0.3.0, so a move to 0.4.0 touches that plugin too.
 

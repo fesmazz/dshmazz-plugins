@@ -1,17 +1,17 @@
 # Artifacts and app testing: documentation index
 
-Status: the plan is approved for wave W0 only; W1 to W6 wait for approval. Planned plugin: `@fesmazz/dsh-artifacts` (`plugins/dsh-artifacts/`, not built yet).
+Status: the plan is approved for waves W0 and W1; W2 to W6 wait for approval. Plugin: `@fesmazz/dsh-artifacts` (`plugins/dsh-artifacts/`); W1 (package, contracts, store) is built and waits for review, and the plugin adds nothing to DSH yet.
 
 It is meant to let an agent in DeepSeek Harness (DSH) make HTML pages that open inside the harness and keep their versions, test web apps
 with a headless browser, and, if a trial succeeds, operate a separate desktop to test desktop apps.
 
 | Document | Purpose | Status |
 |---|---|---|
-| [plan.md](plan.md) | Plan in waves: what DSH already has, design, security, work packages, owner decisions | Approved for W0 |
+| [plan.md](plan.md) | Plan in waves: what DSH already has, design, security, work packages, owner decisions | Approved for W0 and W1 |
 | [architecture.md](architecture.md) | Components, flows, trust boundaries, design answers, state ownership | Draft for review |
 | [decisions.md](decisions.md) | Owner decisions and design decisions | Draft for review |
 | [threat-model.md](threat-model.md) | Assets, actors, threats, rest risks | Draft for review |
-| [specs/store-and-tool.md](specs/store-and-tool.md) | Store, tool `artifact`, settings | Draft for review |
+| [specs/store-and-tool.md](specs/store-and-tool.md) | Store, tool `artifact`, settings | Draft for review; store and settings built in W1 |
 | [specs/page-and-tab.md](specs/page-and-tab.md) | Page document, routes, tab, page errors | Draft for review; waits for the frame proof |
 | [specs/browser-testing.md](specs/browser-testing.md) | Test browser, filter, guard, report | Short draft until W4 |
 | [specs/computer-testing.md](specs/computer-testing.md) | Separate desktop | Short draft until the trial |

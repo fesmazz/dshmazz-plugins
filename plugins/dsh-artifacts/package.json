@@ -1,0 +1,33 @@
+{
+  "name": "@fesmazz/dsh-artifacts",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "description": "Lets an agent in DeepSeek Harness make HTML pages that are kept with their versions. In development: it adds nothing to DSH yet.",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "src/*.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "CHANGELOG.md"
+  ],
+  "scripts": {
+    "test": "node --test",
+    "check": "node scripts/check.js"
+  },
+  "engines": {
+    "dsh": ">=0.2.2-rc.5 <0.3.0-0 || >=0.4.0-rc.2 <0.5.0-0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}
