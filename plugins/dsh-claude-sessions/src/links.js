@@ -13,6 +13,7 @@
  */
 
 import { registerCodes } from './codes.js'
+import { showSize } from './display.js'
 import { fence } from './fence.js'
 import { LOCAL_ID_PATTERN } from './format.js'
 import { isValidFolderKey, isValidId } from './paths.js'
@@ -492,7 +493,6 @@ function safeLabel(value) {
 
 const MAX_DATE_MS = 8.64e15
 const showTime = (ms) => (isTime(ms) && Math.abs(ms) <= MAX_DATE_MS ? `${new Date(ms).toISOString().slice(0, 16).replace('T', ' ')} UTC` : 'unknown')
-const showSize = (bytes) => (isTime(bytes) && bytes >= 0 ? `${(bytes / (1024 * 1024)).toFixed(1)} MiB` : 'unknown')
 const shortId = (uuid) => uuid.slice(0, 8)
 const showKey = (key) => (key.startsWith('uuid:') ? `transcript ${shortId(key.slice('uuid:'.length))}` : key)
 

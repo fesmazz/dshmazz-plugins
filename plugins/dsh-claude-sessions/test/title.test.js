@@ -190,3 +190,14 @@ test('normalizeUnicode is String.normalize up to 32 marks in a row and linear be
     assert.ok(normalized.endsWith('z') && normalized.length > text.length - 3)
   }
 })
+
+test('a secret is masked before the cut, also when a hidden character splits it and in the mode warn', async () => {
+  const secret = `${'gh'}p_${'a1B2'.repeat(9)}`
+  for (const redactMode of ['mask', 'warn']) {
+    for (const hidden of ['', '\u200b', '\u00ad', '\u001b[0m']) {
+      const value = `${'x'.repeat(60)} ${secret.slice(0, 2)}${hidden}${secret.slice(2)}`
+      const identity = await identityModel([{ type: 'custom-title', customTitle: value }, { type: 'agent-name', agentName: value }], { opts: { redactMode } })
+      for (const text of [identity.title, identity.agentName]) assert.equal(text, `${'x'.repeat(60)} [redacted:github-to`, JSON.stringify(hidden))
+    }
+  }
+})

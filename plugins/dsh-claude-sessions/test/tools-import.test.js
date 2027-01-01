@@ -265,6 +265,17 @@ test('a transcript that was imported is answered without a question, and says wh
   assert.doesNotMatch(plainly.text, /NOT recorded/)
 })
 
+test('a Session that the user took out of its Workspace stays out, and the text says so', async (t) => {
+  const setup = makeService(t)
+  assert.equal((await setup.import()).ok, true)
+  const [workspace] = setup.ctx.workspaceRegistry.list()
+  await workspace.detachSession(SESSION)
+  const again = await setup.import({}, { answers: [] })
+  assert.deepEqual([again.alreadyImported, again.verified, again.workspacePath], [true, true, null])
+  assert.deepEqual([workspace.sessionIds, setup.ctx.approval.requests.length], [[], 1])
+  assert.match(again.text, /Nothing was written\.\nIt was found in no Workspace and was not added to one\.\nTo make another Session, preview again with `reimport`\./)
+})
+
 test('a preview of one channel confirms nothing in the other', async (t) => {
   const setup = makeService(t)
   const { previewToken } = await setup.preview()

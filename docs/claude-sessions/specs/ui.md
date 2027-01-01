@@ -226,7 +226,7 @@ Keys (value drafts in English; each error key has the recovery sentence of sessi
 | Titles | `meta.title` "Claude Sessions", `meta.description` "Continue a Claude Code session from its transcript, read-only." |
 | List | `list.header`, `list.empty`, `list.row` (`#{n} {title} | {cwd} | {lastAt} | {size}{ | imported}`), `list.more` |
 | Preview | `preview.header`, `preview.counts`, `preview.dropped`, `preview.tools-unavailable`, `preview.cwd`, `preview.estimate`, `preview.links`, `preview.unstable`, `preview.next` ("To import, call claude_sessions_import with this token") |
-| Import | `import.done`, `import.already`, `import.attached-only`, `import.record` (the continuation record) |
+| Import | `import.done`, `import.already`, `import.record` (the continuation record) |
 | Errors and info | one key per code of the registry below (`error.<code>` or `info.<code>`), each with a recovery sentence |
 | Command | `command.help`, `command.confirm-hint`, `command.unknown` |
 | Approval | `approval.import`, `approval.restore` |
