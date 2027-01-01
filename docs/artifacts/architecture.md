@@ -45,7 +45,7 @@ Dependencies point one way: surface (C2, C4, C5, C9) to services (C1, C3, C6 to 
 Diagrams (PlantUML sources): [components](diagrams/src/artifacts-components.puml), [trust boundaries](diagrams/src/artifacts-trust-boundaries.puml), [page sequence](diagrams/src/artifacts-page-sequence.puml),
 [test sequence](diagrams/src/artifacts-test-sequence.puml), [package dependencies](diagrams/src/artifacts-package-dependencies.puml).
 
-**The SVGs are pending.** PlantUML and Graphviz are not installed where this was written, so the sources are not rendered and the readability check has not run. `diagrams/tools/render.sh` does both; WP-00 is not done before it passes.
+Rendered pictures, light and dark, are in [`diagrams/svg/`](diagrams/svg/). `diagrams/tools/render.sh` makes them and checks that the text stays readable; it passed on 2027-01-01.
 
 ## 3. Flows
 
