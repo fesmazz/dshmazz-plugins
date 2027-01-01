@@ -451,7 +451,7 @@ export function createService(ctx, config, { isSupported = true, unload, gates =
     if (count >= config['links.maxChildren']) return tooMany()
     const shown = await previewUnlisted({ agent, session, signal }, marker, localId)
     if (isErr(shown)) return shown
-    const { ref, options, token, row, children } = shown.value
+    const { ref, options, token, row, sidecars, children } = shown.value
     const entry = shown.value.linked[localId]
     if (Object.values(known).some(({ name }) => name === entry.name)) return err('child-failed', 'Another linked session of this Session has the same teammate name.')
     if (asked.has(entry.uuid)) return err('busy', 'The user is being asked about this transcript now.')
@@ -473,10 +473,10 @@ export function createService(ctx, config, { isSupported = true, unload, gates =
       return await gate.run({ signal }, async (admission) => {
         const locked = admission.lock(marker.transcript)
         if (isErr(locked)) return locked
-        const now = await recheckTree(services, { ref, options, children }, admission)
+        const now = await recheckTree(services, { ref, options, sidecars, children }, admission)
         if (isErr(now)) return now
         if (now.value.token !== token || !sameOptions(route, routeOfAgent(agent))) return stalePreview()
-        return restoreEntries({ agent, marker, entries: [[localId, entry]] }, admission)
+        return restoreEntries({ agent, marker, entries: [[localId, entry]], isUnchanged: () => areUnchanged(services, now.value.files) }, admission)
       })
     } finally {
       asked.delete(entry.uuid)
@@ -487,8 +487,8 @@ export function createService(ctx, config, { isSupported = true, unload, gates =
   const confirmedList = (session) => readLinked(noticeTextOf(session.snapshotEvents(0, NOTICE_WINDOW)), { maxChildren: config['links.maxChildren'] })
 
   /** Restore entries of a list and keep the outcome for the provider text. */
-  async function restoreEntries({ agent, marker, entries }, admission) {
-    const restored = await restoreLinked({ ...writingServices(), teammates }, { agent, marker, entries }, admission)
+  async function restoreEntries({ agent, marker, entries, isUnchanged }, admission) {
+    const restored = await restoreLinked({ ...writingServices(), teammates, isUnchanged }, { agent, marker, entries }, admission)
     if (!isErr(restored)) board?.setRows(agent.session.id, restored.value.children)
     return restored
   }

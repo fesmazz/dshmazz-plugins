@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout } from 'node:timers/promises'
 import { readMarker, noticeTextOf } from '../src/continuation.js'
@@ -178,6 +178,27 @@ test('a transcript that changes while the user is asked is not restored', async 
   other.ctx.approval.enqueue(() => { other.root.options = { provider: 'provider-z', model: 'model-z' }; return 'allowed-once' })
   assert.equal((await other.restore({ linkedIds: [localOf(2)] })).code, 'stale-preview', 'another model would see the text')
   assert.deepEqual([setup.subagents.activations, other.subagents.activations], [[], []])
+})
+
+test('a file beside the transcript that changes after the question stops the restore', async (t) => {
+  const retitle = ({ files }) => {
+    const folder = files[2].replace(/\.jsonl$/, '')
+    mkdirSync(folder, { recursive: true })
+    writeFileSync(join(folder, 'custom-title.json'), JSON.stringify({ customTitle: 'Other' }))
+  }
+  const asked = await makeRestore(t, { children: [1] })
+  asked.ctx.approval.enqueue(() => { retitle(asked); return 'allowed-once' })
+  assert.equal((await asked.restore({ linkedIds: [localOf(2)] })).code, 'stale-preview')
+  // While the lines are read for the seed, after the last look at the files.
+  let isAllowed = false
+  const read = await makeRestore(t, { children: [1], watchStore: (store) => ({ ...store, readLine: async (...args) => {
+    if (isAllowed) retitle(read)
+    return store.readLine(...args)
+  } }) })
+  read.ctx.approval.enqueue(() => { isAllowed = true; return 'allowed-once' })
+  const done = await read.restore({ linkedIds: [localOf(2)] })
+  assert.equal(done.children[0].status === 'restored', false, JSON.stringify(done))
+  assert.deepEqual([asked.subagents.activations, read.subagents.activations], [[], []])
 })
 
 test('a Session never has more restored children than links.maxChildren', async (t) => {

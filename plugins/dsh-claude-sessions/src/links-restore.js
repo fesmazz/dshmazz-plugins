@@ -207,6 +207,8 @@ async function restoreChild(services, { agent, marker, allow }, { localId, entry
   )
   if (signal.aborted) return aborted()
   if (!await isSameFile(services, entry, file, signal)) return changed()
+  // One that the user was asked about alone must be as it was in the question, with the files beside it.
+  if (services.isUnchanged !== undefined && !await services.isUnchanged()) return changed()
   if (isErr(built)) return built
   const { seed: { events, stats }, warnings } = built.value
 
