@@ -228,3 +228,71 @@ test('tool-results sidecars are untouched while toolResults is false (instrument
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+const LISTED = ['rules', 'agents', 'skills']
+
+/** A seam store with a registered project that holds the listed folders. */
+async function makeListingTree() {
+  const tree = makeSeamStore()
+  const project = join(tree.root, 'work', 'proj')
+  for (const name of [...LISTED, 'commands', 'hooks']) mkdirSync(join(project, '.claude', name), { recursive: true })
+  for (const name of LISTED) mkdirSync(join(project, name))
+  mkdirSync(join(project, 'folder.md'))
+  writeFileSync(join(project, '.claude', 'rules', 'b.md'), 'text')
+  writeFileSync(join(project, '.claude', 'rules', 'token.txt'), 'text')
+  const handle = await tree.seam.registerProject({ projectRoot: project, floor: join(tree.root, 'work') })
+  return { ...tree, project, handle: handle.value }
+}
+
+test('readdir lists rules, agents and skills of both Claude folders, names only', async () => {
+  const { root, seam, handle } = await makeListingTree()
+  try {
+    for (const name of LISTED) {
+      assert.equal((await seam.readdir('userClaude', [name])).ok, true, name)
+      assert.equal((await seam.readdir(handle, ['.claude', name])).ok, true, name)
+    }
+    assert.deepEqual((await seam.readdir('userClaude', ['skills'])).value, ['my-skill'])
+    assert.deepEqual((await seam.readdir(handle, ['.claude', 'rules'])).value.sort(), ['b.md', 'token.txt'])
+    // A name that was listed is still not a name that may be opened.
+    assert.equal((await seam.open(handle, ['.claude', 'rules', 'token.txt'])).code, 'denied')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('readdir refuses every other directory of the Claude folders and the project', async () => {
+  const { root, seam, handle } = await makeListingTree()
+  try {
+    for (const segments of [[], ['debug'], ['plans'], ['plugins'], ['projects'], ['Rules'], ['skills', 'my-skill'], ['rules', 'sub'], ['CLAUDE.md']]) {
+      assert.equal((await seam.readdir('userClaude', segments)).code, 'denied', `userClaude ${segments.join('/')}`)
+    }
+    for (const segments of [[], ['.claude'], ['.claude', 'commands'], ['.claude', 'hooks'], ['.claude', 'skills', 'x'], ['rules'], ['agents'], ['skills'], ['folder.md'], ['.git']]) {
+      assert.equal((await seam.readdir(handle, segments)).code, 'denied', `project ${segments.join('/')}`)
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('a top-level .md of the user Claude folder opens only with the explicit opt-in', async () => {
+  const { root, seam, userClaude, handle } = await makeListingTree()
+  try {
+    writeFileSync(join(userClaude, 'my-token.md'), 'x')
+    writeFileSync(join(userClaude, 'notes.txt'), 'x')
+    const optIn = { topLevelMd: true }
+    assert.equal((await seam.open('userClaude', ['notes.md'], optIn)).ok, true)
+    for (const options of [undefined, {}, { topLevelMd: false }, { topLevelMd: 'yes' }]) {
+      assert.equal((await seam.open('userClaude', ['notes.md'], options)).code, 'denied')
+    }
+    for (const segments of [['my-token.md'], ['notes.txt'], ['plans', 'x.md'], ['plugins', 'x.md'], ['debug', 'x.txt'], ['projects', 'x.jsonl'], ['settings.local.json']]) {
+      assert.equal((await seam.open('userClaude', segments, optIn)).code, 'denied', segments.join('/'))
+    }
+    // The opt-in belongs to `open` alone and to that root alone.
+    assert.equal((await seam.stat('userClaude', ['notes.md'], optIn)).code, 'denied')
+    assert.equal((await seam.realpath('userClaude', ['notes.md'], optIn)).code, 'denied')
+    assert.equal((await seam.open(handle, ['.hidden', 'x.md'], optIn)).code, 'denied')
+    assert.equal((await seam.open('store', ['token-service', 'notes.md'], optIn)).code, 'denied')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

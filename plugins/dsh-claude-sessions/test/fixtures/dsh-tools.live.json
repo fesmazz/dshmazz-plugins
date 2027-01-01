@@ -1,0 +1,33 @@
+{
+  "source": {
+    "origin": "published source of the dsh-tool-* packages, release 0.2.2-rc.5",
+    "liveCapture": false,
+    "note": "Written from the tool definitions in the published source and compared with an earlier live parameter list. It is not a capture: replace it with the output of Tool.listTools on the target release (tool-mapping 3.8) before the live check counts as done.",
+    "notCovered": [
+      "sandbox_permissions: its enum comes from a package that was not read",
+      "subagent.agent_preset: present only when presets are configured",
+      "claude_sessions_links and claude_sessions_links_read: registered by this plugin, not by DSH"
+    ]
+  },
+  "tools": [
+    {"name": "bash", "parameters": {"type": "object", "properties": {"description": {"type": "string"}, "command": {"type": "string"}, "timeoutMs": {"type": "number"}, "workdir": {"type": "string"}, "run_in_background": {"type": "boolean"}, "sandbox_permissions": {"type": "string"}, "justification": {"type": "string"}}, "required": ["description", "command"]}},
+    {"name": "read", "parameters": {"type": "object", "properties": {"file_path": {"type": "string"}, "offset": {"type": "number"}, "limit": {"type": "number"}}, "required": ["file_path"]}},
+    {"name": "write", "parameters": {"type": "object", "properties": {"file_path": {"type": "string"}, "content": {"type": "string"}, "sandbox_permissions": {"type": "string"}, "justification": {"type": "string"}}, "required": ["file_path", "content"]}},
+    {"name": "edit", "parameters": {"type": "object", "properties": {"file_path": {"type": "string"}, "old_string": {"type": "string"}, "new_string": {"type": "string"}, "replace_all": {"type": "boolean"}, "sandbox_permissions": {"type": "string"}, "justification": {"type": "string"}}, "required": ["file_path", "old_string", "new_string"]}},
+    {"name": "grep", "parameters": {"type": "object", "properties": {"pattern": {"type": "string"}, "path": {"type": "string"}, "include": {"type": "string"}}, "required": ["pattern"]}},
+    {"name": "glob", "parameters": {"type": "object", "properties": {"pattern": {"type": "string"}, "path": {"type": "string"}}, "required": ["pattern"]}},
+    {"name": "web_fetch", "parameters": {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]}},
+    {"name": "web_search", "parameters": {"type": "object", "properties": {"queries": {"type": "array", "items": {"type": "string"}}}, "required": ["queries"]}},
+    {"name": "skill", "parameters": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}},
+    {"name": "ask_user_question", "parameters": {"type": "object", "properties": {"questions": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "string"}, "question": {"type": "string"}, "header": {"type": "string"}, "options": {"type": "array", "items": {"type": "object", "properties": {"label": {"type": "string"}, "description": {"type": "string"}}, "required": ["label"], "additionalProperties": true}}, "multi_select": {"type": "boolean"}}, "required": ["id", "question"], "additionalProperties": true}}}, "required": ["questions"]}},
+    {"name": "todo_write", "parameters": {"type": "object", "properties": {"todos": {"type": "array", "items": {"type": "object", "properties": {"content": {"type": "string"}, "status": {"type": "string", "enum": ["pending", "in_progress", "completed"]}}, "required": ["content", "status"], "additionalProperties": false}}}, "required": ["todos"]}},
+    {"name": "subagent", "parameters": {"type": "object", "properties": {"cwd": {"type": "string"}, "description": {"type": "string"}, "name": {"type": "string"}, "prompt": {"type": "string"}, "provider": {"type": "string"}, "model": {"type": "string"}, "reasoning_effort": {"type": "string"}}, "required": ["description", "prompt"]}},
+    {"name": "send_message", "parameters": {"type": "object", "properties": {"agent": {"type": "string"}, "message": {"type": "string"}}, "required": ["agent", "message"]}},
+    {"name": "job_kill", "parameters": {"type": "object", "properties": {"job_id": {"type": "string"}, "reason": {"type": "string"}}, "required": ["job_id"]}},
+    {"name": "job_output", "parameters": {"type": "object", "properties": {"job_id": {"type": "string"}, "wait": {"type": "boolean"}, "timeout_ms": {"type": "number"}}, "required": ["job_id"]}},
+    {"name": "schedule_create", "parameters": {"type": "object", "properties": {"title": {"type": "string"}, "prompt": {"type": "string"}, "rrule": {"type": "string"}, "target": {"type": "string", "enum": ["this_session", "new_once", "new"]}}, "required": ["title", "prompt", "rrule", "target"]}},
+    {"name": "terminal_open", "parameters": {"type": "object", "properties": {"type": {"type": "string"}, "name": {"type": "string"}, "cwd": {"type": "string"}}, "required": ["type"]}},
+    {"name": "terminal_send", "parameters": {"type": "object", "properties": {"sessionId": {"type": "string"}, "text": {"type": "string"}, "submit": {"type": "boolean"}, "run_in_background": {"type": "boolean"}}, "required": ["sessionId", "text"]}},
+    {"name": "terminal_read", "parameters": {"type": "object", "properties": {"sessionId": {"type": "string"}, "offset": {"type": "number"}, "count": {"type": "number"}}, "required": ["sessionId"]}}
+  ]
+}

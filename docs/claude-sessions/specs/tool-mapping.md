@@ -48,7 +48,7 @@ mapResult(mapping: CallMapping, blocks: (Text|Image)[], isError: boolean, config
 
 classify(name: string) -> { disposition, dsh: string|null, family: string, hint: string|null }   // table lookup only
 unavailable(stats: ToolStat[], opts: { available: Set<string>|null, maxLines: int }) -> string       // the model-facing list (section 6)
-toolNotes(stats: ToolStat[]) -> string[]                                                               // "differs" lines for mapped tools
+toolNotes(stats: ToolStat[], opts?: { available: Set<string>|null }) -> string[]                       // "differs" lines for mapped tools that are available
 dshToolFor(claudeTool: string) -> string | null                                                         // DSH tool name for a Claude tool name, or null; pure table lookup
 displayName(name: string, n: int) -> string                                                             // the name if it matches ^[A-Za-z0-9_.:-]{1,64}$, else "unknown tool #n"
 ```
@@ -57,7 +57,7 @@ displayName(name: string, n: int) -> string                                     
 
 - `ToolMapConfig`: `argBytes` (default 4096), `noteResultBytes` (2000), `noteInputBytes` (500), `noticeMaxLines` (40). Fields are owned by [ui.md](ui.md) section 5.
 - `available`: the set of DSH tool names visible to the continued agent, or `null` when unknown. A runtime caller builds it with `ctx.tools.get(name, scope) !== undefined`
-  for each target name (`ctx.tools.get(name, scope)` is in `dsh-tools/src/index.ts:239` and used by the sibling plugin `dsh-delegation-models/index.js:164`). With `null`,
+  for each name in `NAMED_TOOLS` of `toolmap-table.js`, which are the targets and the tools that a hint names (`ctx.tools.get(name, scope)` is in `dsh-tools/src/index.ts:239` and used by the sibling plugin `dsh-delegation-models/index.js:164`). With `null`,
   the built-in table is trusted. The seed (import time) uses `null` or the importing agent's set; the live provider recomputes at each assembly (session-import 6).
 - `ToolStat.mapped` (Arch 6.1) is filled from `classify(name).disposition`; `calls` is counted by the normalizer.
 
@@ -90,7 +90,7 @@ Calls per VF inventory. "Alias keys" are tried in order; the first key whose val
 | `WebFetch` (1.1k) | map | `web_fetch` | `url` | differs (no extraction prompt) | prompt |
 | `WebSearch` (0.5k) | map | `web_search` | `queries` ← `[query]` or queries (array of strings) | differs | allowed_domains, blocked_domains |
 | `Skill` (59) | map | `skill` | `name` ← skill, name | differs | args |
-| `AskUserQuestion` (95) | map | `ask_user_question` | `questions[]`: `id` ← id, else `q<n>`; `question`; `header`; `options[]` (`label`, `description`; a bare string option becomes `{label}`); `multi_select` ← multiSelect, multi_select | same | preview |
+| `AskUserQuestion` (95) | map | `ask_user_question` | `questions[]`: `id` ← id, else `q<n>` (a repeated id too, so that ids are unique; `coerced` then has `id`); `question`; `header`; `options[]` (`label`, `description`; a bare string option becomes `{label}`); `multi_select` ← multiSelect, multi_select | same | preview |
 | `TodoWrite` (0 seen) | map | `todo_write` | `todos` ← todos; each `{content, status}` | same | activeForm |
 | `mcp__ccd_turn__update_plan` (1.7k) | map when `items` is an array | `todo_write` | `todos` ← items; `content` ← content, text, title; `status` coerced (3.5) | differs (DSH replaces the whole list) | scope, intro, advance, done, start |
 | `Agent`, `Task` (3.5k) | map | `subagent` | `description` ← description, else first 40 chars of the prompt; `prompt`; `cwd`; `name` ← name only if it matches `^[a-z][a-z0-9-]{0,31}$` and is not `lead` | differs (see 3.6) | subagent_type, model, run_in_background, isolation, resume |
@@ -158,6 +158,7 @@ Note texts are English constants; transcript strings go through `fence(kind, tex
 |---|---|---|
 | `unsupported` / `unknown` | `[Imported history, not executed] The earlier assistant called Claude Code tool {name} ({family}). It does not exist in this session. Input (data, shortened): {fence(input)}` | `[Imported history] Result of that call (data, shortened): {fence(result)}` |
 | `note` with hint | same first sentence, then `A DSH alternative: {hint}.` | same as above |
+| message to an id with no restored teammate | same first sentence, then `There is no restored teammate for that id.` | same as above |
 | `wrap_up` | `[Imported history] End-of-turn message from the earlier assistant: {fence(recap)}` plus `Question to the user: {fence(ask)}` when present | omitted (the result is an acknowledgement) |
 | `SubagentHandback` | `[Imported history] The earlier subagent handed back: {fence(text)}` (text = the first string field named report, result, text or message, else the shortened input) | omitted |
 | `mark_chapter` | `[Imported history] Chapter marker: {fence(title)}` | omitted |
@@ -182,7 +183,7 @@ The target tool schemas in `toolmap-table.js` must equal the live ones. Two chec
 4. A failing (a) or (b) means DSH changed a tool: update the table and the notes in the same change, and bump the changelog.
 
 **Runtime check.** At seed time and at each provider assembly, `available` (section 2) lists which target tools are visible. A mapped call whose DSH target is not in `available` is rewritten as a
-`note` (family `tool-disabled`) so that the history never names a tool the model cannot call.
+`note` (family `tool-disabled`) so that the history never names a tool the model cannot call. A hint that names a tool not in `available` is left out, and the note then has the text of an unsupported tool.
 
 Confirmed on 2026-12-19 against the live `Tool.listTools` of this profile: `bash` (`description`, `command` required; `timeoutMs`, `workdir`, `run_in_background`, `sandbox_permissions`, `justification`),
 `read` (`file_path`; `offset`, `limit`), `write`, `edit` (`file_path`, `old_string`, `new_string`; `replace_all`), `grep` (`pattern`; `path`, `include`), `glob`, `todo_write` (`todos[{content,status}]`,
@@ -204,8 +205,9 @@ Rules for `src/result-parts.js` (L2, called by the normalizer C5; the model keep
 | part `tool_reference` (ToolSearch output) | `Text`: `[tool reference: {tool_name}]`, name restricted as in 3.1 |
 | part `document` | `Text`: `[document omitted: {media_type}, {bytes} bytes]`; DSH cannot take document blocks in tool results (D-S 2, files in tool results are `Verify`) |
 | any other part type | `Text`: `[unsupported result part: {type}]` (type restricted to 40 safe characters); warning `result-part-unknown` |
+| more than 200 parts | the first 200, then `Text`: `[{n} more result parts omitted]`; warning `result-parts-omitted` (once per result) |
 | `is_error: true` | `isError: true`, text unchanged |
-| result cut by the normalizer (`truncated`) | last `Text` line: `[truncated: {originalBytes} bytes in the original; the first part is shown]`. If a sidecar was pointed to: `The full output was kept in a file that is not available here.` (no path is ever printed). Sidecar bodies are read only when `reader.readSidecars` is true (default false, OD-6); otherwise the in-line text is used as it is and the warning `sidecar-skipped` is counted by the reader |
+| result cut by the normalizer (`truncated`) | last `Text` line: `[truncated: {originalBytes} bytes in the original; the start and the end of each cut text are shown]`. For a sidecar over its read cap, whose size the reader does not report: `[truncated: more than {originalBytes} bytes in the original; only its beginning was read]`, where `originalBytes` is the cap. If a sidecar was pointed to: `The full output was kept in a file that is not available here.` (no path is ever printed). Sidecar bodies are read only when `reader.readSidecars` is true (default false, OD-6); otherwise the in-line text is used as it is and the warning `sidecar-skipped` is counted by the reader |
 
 Mapped calls keep their recorded result blocks, and the mapped call and its result replay in their own roles (`assistant` tool-call block, `tool` result) as history, **unfenced and documented as history to the model** (session-import 3.4); they are never placed in the user role. Only note calls (no DSH equivalent) fold their text into a fenced notice. This is the stated scope of the threat model's fence criterion: what is fenced is text that has no role of its own. Note calls fold their result into a `note-result` text (3.7).
 
@@ -259,6 +261,7 @@ a tool whose DSH target is not in `available` appears in the first list with rea
 ### 8.2 Key census (corpus check, run locally by the implementer)
 
 `node scripts/tool-key-census.js <store-dir>` streams transcripts and prints, per tool name, only the **sorted input key names with counts** and the result part types with counts: never values, ids or paths.
+A key is shown only when it is built from words like a parameter name (`file_path`, `multiSelect`); anything that looks like an id, a secret, an address or a dotted name prints as `<id>`. All MCP tools are counted together as `mcp__<server>__<tool>`, except the exact names of 3.2 and 3.4.
 It runs on the owner's machine; its output is compared with the alias lists (a key seen in more than 0.5% of calls and absent from the table is a table bug). The script is read-only and shares `store-fs.js` (no write API).
 Clears TM-V1, TM-V2, TM-V5, TM-V6 when the output is attached to the specification review.
 
@@ -283,13 +286,13 @@ No question is open. Settled with the architecture and the other specs:
 
 | # | Criterion | Proven by | Status |
 |---|---|---|---|
-| 1 | Every tool in the VF inventory has a table row with a disposition | `toolmap.test.js` (inventory list fixture) | Pending |
-| 2 | Each mapped call validates against the live DSH schema fixture | `toolmap-schema.test.js` (c) | Pending |
-| 3 | Alias drift (all keys of 3.2) is accepted; `new_string: ""` survives | `toolmap-drift.test.js` | Pending |
-| 4 | No `map` result carries a key that is not in the DSH schema | `toolmap-schema.test.js` | Pending |
-| 5 | Unsupported and unknown tools produce the exact texts of 3.7 and appear in `unavailable()` | `toolmap-notes.test.js` | Pending |
-| 6 | All result part types become `Text` or `Image` with the rules of section 4 | `toolmap-results.test.js` | Pending |
-| 7 | The module is pure and never throws on hostile input | `toolmap-pure.test.js`, `toolmap-hostile.test.js` | Pending |
+| 1 | Every tool in the VF inventory has a table row with a disposition | `toolmap.test.js` (inventory list fixture) | Passing |
+| 2 | Each mapped call validates against the live DSH schema fixture | `toolmap-schema.test.js` (c) | Pending: passes against schemas written from the published source of 0.2.2-rc.5; the live capture of 3.8 is still to do |
+| 3 | Alias drift (all keys of 3.2) is accepted; `new_string: ""` survives | `toolmap-drift.test.js` | Passing |
+| 4 | No `map` result carries a key that is not in the DSH schema | `toolmap-schema.test.js` | Pending: passes against schemas written from the published source of 0.2.2-rc.5; the live capture of 3.8 is still to do |
+| 5 | Unsupported and unknown tools produce the exact texts of 3.7 and appear in `unavailable()` | `toolmap-notes.test.js` | Passing |
+| 6 | All result part types become `Text` or `Image` with the rules of section 4 | `toolmap-results.test.js` | Passing |
+| 7 | The module is pure and never throws on hostile input | `toolmap-pure.test.js`, `toolmap-hostile.test.js` | Passing |
 | 8 | No call from a transcript is ever executed by this module (it is pure); the seed-level proof (AC-10, INV-4) is owned by session-import | `toolmap-pure.test.js` (module), the seed-level replay test of session-import (one owner) | Pending |
 | 9 | `update_plan` becomes `todo_write` with coerced statuses; status vocabulary | `toolmap.test.js` | Verify: TM-V2 (`advance`, `done`, `start` semantics; statuses), needs key census |
 | 10 | Alias lists match the corpus | key census attached to the specification review | Verify: TM-V1 (Bash timeout unit), TM-V5 (Grep, Glob, WebFetch, Skill keys), TM-V6 (`Agent` keys), TM-V4 (`Monitor`, `SubagentHandback`, `PushNotification`, `ScheduleWakeup` keys; texts do not depend on them) |

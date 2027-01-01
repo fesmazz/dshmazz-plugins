@@ -66,7 +66,7 @@ C3 returns `permissions: {deny: Rule[], ask: Rule[], allowIgnored}` in the `Inst
 - Config `policy.enforceProjectRules`, default `true`. Per import the user can turn it off: the import request carries `rules: "on"|"off"` (default from the config), recorded in the marker field `rules` (session-import 4.1), so the choice survives resume and is checkable.
 - The listener and guard act on **a Session that carries a validated marker with `rules: "on"` and on every subagent descendant of it**. `governedBy(exec.agent)` (session-import 6.1) returns the entry of the Session itself or, for an unmarked Session, of the nearest marked ancestor found by walking the header's `parentSession` chain (at most 8 steps, cached). A delegation from a marked Session therefore cannot escape a project rule by starting a fresh `subagent` or `subagent_fork`, whose own Session has no marker (DSH pins a child's approval policy to `never`, which only rejects `ask`, `dsh-subagent/src/child-agent.ts:225-254`). An unmarked Session with no marked ancestor passes through untouched. The rule set and cwd used inside a descendant are the root's (`resolvePaths` uses the root's `cwdLocal`; a descendant working in another directory is matched lexically and by resolved path against the root's project).
 - The rule set is the pack loaded for the Session's **header cwd** (`cwdLocal`): the delivery listener caches `{text, marker, rules, cwdLocal, projectRoot}` per Session at `agent/created` (session-import 6.1); C8 reads that cache and never re-maps a directory. A rule source outside the project root or the user Claude folder is impossible by construction (the seam's roots).
-- Rules are bounded by C3 (at most 1,000 per list, 512 characters each, `rules-limit` warning); the matching cost is linear in the rule count and builds no `RegExp` from rule text (`matchRule` in C3).
+- Rules are bounded by C3 (at most 1,000 per list, 512 characters each, `rules-limit` warning); one work budget covers a decision (when it is spent the rule matches), and no `RegExp` is built from rule text (`matchPermissions` in C3).
 
 ### 5.2 Listener and guard
 
@@ -79,8 +79,8 @@ ctx.tools.guard((exec) => denyReason(exec))                                     
 
 0. The listener body is one `try/catch` (it runs for every tool call of every agent on the Host): any internal error in a governed Session denies with the fixed text `Project rules could not be evaluated; action stopped.` and counts `hook-error`; in an ungoverned Session it passes through with `next()`.
 1. `entry = governedBy(exec.agent)`; if absent or `rules !== "on"` → pass through (`next()`). An entry in the state `degraded` or `unreadable` (session-import 6.1) uses the cached rules if any and keeps the gates on.
-2. `call = {name: exec.name, arguments: resolvePaths(exec.arguments, entry.cwdLocal)}`. `resolvePaths` resolves `file_path` and `path` arguments of `read`, `write`, `edit`, `grep` and `glob` with the seam's `candidate` handle (stat and realpath only, no read of file contents); a path that cannot be resolved stays lexical. `matchRule` stays pure: it receives only resolved paths.
-3. For each `deny` rule in order, `matchRule(rule, call, {cwd, projectRoot, home})`; the first match → `{kind: 'deny', reason}`.
+2. `call = {name: exec.name, arguments: exec.arguments, resolvedPaths: resolvePaths(exec, entry.cwdLocal)}`. The arguments stay as they are; `call.resolvedPaths` holds, for each path of `pathArguments` (C3; `file_path` and `path`, and the paths in the input of `apply_patch`), the lexical absolute path **and** the real path from the seam's `candidate` handle (stat and realpath only, no read of file contents), `null` for one that cannot be resolved; either path may match (instructions-and-settings 5). `matchRule` stays pure.
+3. For each `deny` rule in order (steps 3 and 4 are one call of `matchPermissions`, so that they share one work budget), `matchRule(rule, call, {cwd, projectRoot, home})`; the first match → `{kind: 'deny', reason}`.
 4. Otherwise each `ask` rule: the first match → the listener records `callId` in the **ask record** (a bounded map of 256 entries, `callId -> rule number`) and returns `{kind: 'ask', reason, displayReason: {en}}`. DSH maps `allowed-once` to allow and everything else to deny (`dsh-tools/src/pipeline.ts:440-481`); **under approval policy `never`, `ask` is a deny** (D-A 4).
 5. No match → `await next()`.
 
@@ -103,6 +103,7 @@ Messages are **fixed plugin text with the rule number**; no text from the reposi
 3. A rule never applies in another Session, another cwd or a Session without the marker.
 4. Rule text is data: no rule string is evaluated, expanded, logged or shown in a message; the user sees the rule number and can look it up in the preview.
 5. Rules and gates cover a marked Session and its subagent descendants (5.1); a descendant is never a way around a rule.
+6. Rules for shell commands and file paths are best effort: a command can be written so that no rule recognizes it (limits in instructions-and-settings 5). The notice and the preview say so and promise no more.
 
 ## 6. Three blocking gates (Q3, decided: emulated in v1, opt-in)
 
@@ -202,7 +203,7 @@ All with fakes (`ctx.tools.guard` and `ctx.on` captured; fake agent Sessions car
 | # | Criterion | Proven by | Status |
 |---|---|---|---|
 | 1 | No hook script or settings command is executed or reachable; gate configuration comes only from the plugin row, `hooks.execute` accepts only `"never"`, the reset path is human-only, deny texts hold no transcript, pattern or command text (AC-38) | `hooks-no-exec.test.js`, `hooks-gates-defaults.test.js` | Pending |
-| 2 | v1 fallback text is generic and contains no settings content; `{n}` and `{count}` come from the named sources | `hooks-fallback.test.js` | Pending |
+| 2 | v1 fallback text is generic and contains no settings content; `{n}` and `{count}` come from the named sources | `hooks-fallback.test.js` | Passing |
 | 3 | Project `deny` and `ask` rules restrict only the marked Session with the header cwd, never `allow`; bounded cost (AC-24, AC-25) | `policy.test.js` | Pending; Verify: HP-V7, HP-V8 |
 | 4 | The gate and policy listeners return only deny, ask, steer with fixed text, or pass-through, never allow; a guard that throws denies the guarded tools only and logs one code; patterns that fail to compile or match the empty string disable their gate with a counted code (AC-37) | `hooks-deny-only.test.js`, `hooks-errors.test.js` | Pending; Verify: HP-V7 |
 | 5 | Each gate behaves as specified on its default tool lists (`subagent` and `subagent_fork`), including hostile cases (backtracking pattern within a fixed time, a forged justification line accepted only if it matches the configured pattern, an unlisted tool not counted, a restart resets the counter) and is inert when disabled; the stop gate's turn-end steer happens once per turn (AC-39) | `hooks-stop-gate.test.js`, `hooks-cost-justification.test.js`, `hooks-model-policy.test.js` | Pending |

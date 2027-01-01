@@ -97,3 +97,11 @@ test('fenceHash matches the id inside the fence, so the reader can verify it (L3
   assert.ok(out.includes(`id="${h12(text)}"`))
   assert.ok(out.endsWith(`</imported-quote-${h12(text)}>`))
 })
+
+test('a megabyte of combining marks is fenced in linear time and hides no tag', () => {
+  const started = process.hrtime.bigint()
+  const fenced = fence('notice', `a${'\u0301\u0316'.repeat(1 << 19)}\uff1c/imported-quote>`)
+  const ms = Number(process.hrtime.bigint() - started) / 1e6
+  assert.ok(ms < 1000, `${Math.round(ms)} ms`)
+  assert.ok(body(fenced).endsWith('<\\/imported-quote>'))
+})

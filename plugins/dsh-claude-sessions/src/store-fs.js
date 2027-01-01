@@ -19,7 +19,7 @@
 import fs from 'node:fs'
 import { dirname, isAbsolute, join, relative } from 'node:path'
 import {
-  isCredentialName, isValidFolderKey, isValidId, isValidName, isUserClaudeAllowed,
+  isCredentialName, isValidFolderKey, isValidId, isValidName, isUserClaudeAllowed, isUserClaudeListable,
 } from './paths.js'
 import { err, isErr, ok } from './result.js'
 import { registerCodes } from './codes.js'
@@ -124,6 +124,18 @@ function isProjectAllowed(segments) {
   return isImportFile(last)
 }
 
+/** The project directories whose entry names may be listed (instructions-and-settings 3 and 6). */
+function isProjectListable(segments) {
+  return Array.isArray(segments) && segments.length === 2 && segments[0] === '.claude'
+    && ['rules', 'agents', 'skills'].includes(segments[1])
+}
+
+/** True when a listed directory may really be at `segments`: its own place or a plain folder of the project. */
+function isProjectListingTarget(segments) {
+  return isProjectListable(segments)
+    || segments.every((segment) => !isCredentialName(segment) && !segment.startsWith('.'))
+}
+
 /**
  * Build the read seam. `store` and `userClaude` are absolute root directories;
  * `toolResults` mirrors `reader.readSidecars` (default false). `fs` is the
@@ -192,22 +204,38 @@ export function createSeam({ store, userClaude, toolResults = false, fs: backend
     return ok(segments)
   }
 
-  /** Allowlist for a root and segment array; returns ok/denied. */
-  function checkAllowlist(root, segments) {
-    if (root === 'store') return isStoreAllowed(segments, toolResults) ? ok(true) : err('denied', 'not allowed')
-    if (root === 'userClaude') return isUserClaudeAllowed(segments) ? ok(true) : err('denied', 'not allowed')
-    if (isProjectHandle(root)) return isProjectAllowed(segments) ? ok(true) : err('denied', 'not allowed')
+  /**
+   * Allowlist for a root and segment array; returns ok/denied. `listing` asks
+   * for the directory shapes of `readdir`; `topLevelMd` is the opt-in of `open`.
+   */
+  function checkAllowlist(root, segments, { listing = false, topLevelMd = false }) {
+    const answer = (allowed) => (allowed ? ok(true) : err('denied', 'not allowed'))
+    if (root === 'store') return answer(isStoreAllowed(segments, toolResults))
+    if (root === 'userClaude') return answer(listing ? isUserClaudeListable(segments) : isUserClaudeAllowed(segments, { topLevelMd }))
+    if (isProjectHandle(root)) return answer(listing ? isProjectListable(segments) : isProjectAllowed(segments))
     return err('bad-ref', 'bad reference')
+  }
+
+  /**
+   * Listings and the top-level opt-in are checked on the real path too, so a
+   * link inside the root cannot turn them on another directory or file.
+   */
+  function isRealPlaceAllowed(root, base, resolved, access) {
+    if (root === 'store' || !(access.listing || access.topLevelMd)) return true
+    if (!isInside(base, resolved)) return !access.listing
+    const segments = relative(base, resolved).split('/').filter(Boolean)
+    if (root === 'userClaude') return checkAllowlist(root, segments, access).ok
+    return !access.listing || isProjectListingTarget(segments)
   }
 
   /**
    * Resolve a root and segment array to its real path, enforcing the allowlist
    * and containment. Returns `{ resolved, bound }` on success.
    */
-  async function resolvePath(root, segments) {
+  async function resolvePath(root, segments, access = {}) {
     const checked = checkSegments(segments)
     if (isErr(checked)) return checked
-    const allowed = checkAllowlist(root, checked.value)
+    const allowed = checkAllowlist(root, checked.value, access)
     if (isErr(allowed)) return allowed
 
     let base
@@ -234,11 +262,17 @@ export function createSeam({ store, userClaude, toolResults = false, fs: backend
       return mapFsError(error)
     }
     if (!isInside(bound, resolved)) return err('denied', 'not allowed')
+    if (!isRealPlaceAllowed(root, base, resolved, access)) return err('denied', 'not allowed')
     return ok({ resolved, bound })
   }
 
-  async function open(root, segments) {
-    const target = await resolvePath(root, segments)
+  /**
+   * Open one file. `topLevelMd` is the explicit opt-in for a top-level
+   * `<name>.md` of the user Claude folder; only the import path of the
+   * instruction loader sets it (transcript-reader.md 1, roots table).
+   */
+  async function open(root, segments, { topLevelMd = false } = {}) {
+    const target = await resolvePath(root, segments, { topLevelMd: topLevelMd === true })
     if (isErr(target)) return target
     const { resolved, bound } = target.value
 
@@ -341,8 +375,9 @@ export function createSeam({ store, userClaude, toolResults = false, fs: backend
     }
   }
 
+  /** Entry names of a store folder or of one of the fixed `rules`, `agents` and `skills` folders. */
   async function readdir(root, segments) {
-    const target = await resolvePath(root, segments)
+    const target = await resolvePath(root, segments, { listing: true })
     if (isErr(target)) return target
     try {
       return ok(await promises.readdir(target.value.resolved))

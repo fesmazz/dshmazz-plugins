@@ -61,11 +61,11 @@ The reader owns the two functions the builder injects, by these exact names (`tr
 
 Algorithm (pure over the injected function, testable with fakes):
 
-1. Seed the node set from `rootModel.links`. Edges `started` come from `start_session` / `hand_off_to_session` calls (`spawn_task` is a note in tool-mapping and creates no edge) and `messaged` from `SendMessage`/`send_message` calls, counted from `ToolUse` entries by the normalizer (names and `input.to`, never message bodies).
-2. For each unresolved or unvisited id: form (a) gives candidate uuids; form (b) is found in `relatedIndex().byLocalId`, and `probeHeads` is used for single refs. Cost bound: `maxNodes` nodes and the reader's probe limits; a `truncated` index is reported (`probe-limit`) and the affected ids stay `unresolved`.
+1. Seed the node set from `rootModel.links`. Edges `started` come from `start_session` / `hand_off_to_session` calls (`spawn_task` is a note in tool-mapping and creates no edge) and `messaged` from `SendMessage`/`send_message` calls, counted from `ToolUse` entries by the normalizer (names and `input.to`, never message bodies). A reminder adds a node and no edge, because it is not a call; a `start_session` call that names no `local_<id>` adds neither, because its input does not say which session it created.
+2. For each unresolved or unvisited id: form (a) gives candidate uuids; form (b) is found in `relatedIndex().byLocalId`, and `probeHeads` is used for single refs. Cost bound: `maxNodes` nodes and the reader's probe limits; a `truncated` index is reported (`probe-limit`) and the affected ids stay `unresolved`: every id whose answer comes from the index alone, even when it names a transcript, because a newer one may be among the heads that were not read. An id whose active transcript is also asserted by a parent (form a) keeps that answer, and known competing answers stay `ambiguous`.
 3. Merge: `localToUuids[local_x]` is the set of claimed uuids. One uuid: `resolved`. Several: a `resumed` chain, active = latest; `ambiguous: true` only when a **parent** (form a) asserts a uuid that is not the active one, or when the claims have overlapping activity. Ambiguity is never guessed away: both candidates are listed, the child is **not restorable** until the user chooses with `map` (section 5.2).
 4. A resolved uuid whose transcript is missing from the store, or present in no listed folder → `status: "unresolved"`, reason `transcript-not-synced` or `not-in-store`. An id with no uuid evidence → `unresolved`, reason `registry-only`.
-5. Recurse into resolved children up to `maxDepth` (3) and `maxNodes` (50); a visited set cuts cycles; reaching a limit sets `limits.truncated`.
+5. Recurse into resolved children up to `maxDepth` (3) and `maxNodes` (50); a visited set cuts cycles; reaching a limit sets `limits.truncated`. **v1 limit:** `probeHeads` returns only a child's own side notes, not its reminders or calls, so with the real reader the graph ends at depth 1: the sessions that a linked session started or messaged are not found. The report says so in its loss list (section 8). The recursion stays in the builder for a reader that returns these links.
 6. Output ordering is deterministic (sort by first activity, then key).
 
 ## 4. Report and history rendering
@@ -150,6 +150,7 @@ The registry and the `side-session-notes` folders live on the Mac under the app'
 | Children created after the last 5-minute sync or older than the 30-day window | `transcript-not-synced` |
 | Live status | the transcript is a snapshot (and may be growing, `stable:false`) |
 | `parentSessionId` unless it appeared in a result | `parent-reported` edges may be missing |
+| Links inside a linked session (a v1 limit of the head probe, not of the registry; section 3 step 5) | only the sessions that the root transcript names are listed |
 
 A registry resolver stays possible later (one more function in `resolvers[]`, no contract change; location `Verify` LS-V4, Arch V11), but it is not part of this scope.
 
@@ -208,10 +209,10 @@ Fixtures are synthetic: `test/fixtures/make-links.js` generates parent and child
 
 | # | Criterion | Proven by | Status |
 |---|---|---|---|
-| 1 | Both id forms are extracted and merged; coverage equals the synthetic fixture | `links-extract.test.js`, `links-graph.test.js` | Pending |
-| 2 | Ambiguity on resume is a chain, never a silent pick; unresolved links are reported with a reason; the reverse index is used by its exact names | `links-graph.test.js` | Pending |
+| 1 | Both id forms are extracted and merged; coverage equals the synthetic fixture | `links-extract.test.js`, `links-graph.test.js` | Passing |
+| 2 | Ambiguity on resume is a chain, never a silent pick; unresolved links are reported with a reason; the reverse index is used by its exact names | `links-graph.test.js` | Passing |
 | 3 | The tree preview names every transcript, the total and the route; one confirmation covers a named list under a total size cap; child count, depth, bytes and probes are bounded; one global reservation covers the tree until the last start (AC-41) | `links-tree-budget.test.js` | Pending |
-| 4 | Forged link text in tool results or prompts has no effect in the builder (AC-40; the extraction side is the reader's) | `links-hostile.test.js` | Pending |
+| 4 | Forged link text in tool results or prompts has no effect in the builder (AC-40; the extraction side is the reader's) | `links-hostile.test.js` | Passing |
 | 5 | Teammate names are valid DSH names and stable | `links-names.test.js` | Pending |
 | 6 | Restore touches only the confirmed list, is sequential and idempotent (AC-43) | `links-restore.test.js` | Pending |
 | 7 | A restored child can receive `send_message` and survives a restart | live check | Verify: LS-V3, LS-V6 |
@@ -224,7 +225,7 @@ Fixtures are synthetic: `test/fixtures/make-links.js` generates parent and child
 | 14 | Restore uses exactly the confirmed transcript, cwd and fingerprint; a planted newer transcript never replaces a confirmed child (AC-49) | `links-confirmed-binding.test.js` | Pending; Verify: LS-V8 |
 | 15 | `claude_sessions_links_read` reads only confirmed children, masked, within the per-turn, per-tree and time budgets (AC-52) | `links-read-budget.test.js` | Pending |
 | 16 | A child's tool restriction is applied at its `agent/created` and fails closed: a child that cannot be restricted is blocked (AC-59) | `links-restrict-failclosed.test.js` | Pending; Verify: LS-V5 |
-| 17 | Link names, notes and mapped history calls are rendered as specified | `links-notes.test.js` | Pending |
+| 17 | Link names, notes and mapped history calls are rendered as specified | `links-notes.test.js` | Passing |
 | 18 | `claude_sessions_links_read` pages, searches and caps | `links-read.test.js` | Pending |
 
 ## 14. Agreements with other specifications
