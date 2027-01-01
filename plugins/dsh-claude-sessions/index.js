@@ -73,7 +73,11 @@ export function apply(ctx, rawConfig) {
   // A restored linked session: its tools are limited before its first turn, which is empty.
   const limits = createChildLimits({ tools: serviceOf(ctx, 'tools'), ancestryOf, namesOf: subagents.namesOf })
   const teammates = createTeammates({ subagents, agents, limits })
-  ctx.on('agent/created', limits.onCreated)
+  ctx.on('agent/created', async (payload) => {
+    await limits.onCreated(payload)
+    // Not awaited: it only adds lines to a later prompt, and DSH would hold the agent for it.
+    void service.recall(payload.agent)
+  })
   ctx.tools.guard(limits.guard)
   ctx.on('agent/pre-step', teammates.onPreStep, { prepend: true })
   const messages = createMessageBound({ config, subagents, ancestryOf, rootIdOf })

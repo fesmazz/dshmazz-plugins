@@ -15,6 +15,7 @@
 
 import { registerCodes } from './codes.js'
 import { cleanWarnings } from './display.js'
+import { LOCAL_ID_PATTERN } from './format.js'
 import { readCharge } from './gate.js'
 import { buildSeed, storedMarker } from './import.js'
 import { mapCwd } from './instructions.js'
@@ -32,17 +33,26 @@ registerCodes('links-restore', {
 
 const PROVIDER = 'claude-import'
 const LABEL = 'Restored linked session'
+const labelOf = (localId) => `${LABEL} ${localId}`
 /** What a child is told in the case that DSH does not ask our listener. */
 const STANDBY_TEXT = 'Continue standing by; wait for instructions.'
 
 const aborted = () => err('aborted', 'The request was cancelled.')
-const changed = () => err('child-changed', 'The transcript is not the one that was confirmed. Preview the original session again and confirm it.')
+const changed = () => err('child-changed', 'The transcript is not the one that was confirmed. Preview the original session again and confirm it with `reimport`, then restore it in the new Session.')
 const failed = (message) => err('child-failed', message)
+const noTeammates = () => err('unsupported-dsh', 'DSH could not list the teammates of this Session. Nothing was restored.')
+export const tooMany = () => err('too-large', 'This Session would have more restored linked sessions than links.maxChildren.')
 
 // ---- teammates ----
 
-/** True for the row of `listDescendants` of a child that this plugin restored. */
-export const isRestoredRow = ({ depth, label }) => depth === 1 && typeof label === 'string' && label.startsWith(LABEL)
+/**
+ * True for the row of `listDescendants` of a child that this plugin restored. A
+ * diagnostic row has no label, so it may be one and counts as one.
+ */
+export const isRestoredRow = ({ kind, depth, label }) => depth === 1 && (kind === 'diagnostic' || (typeof label === 'string' && label.startsWith(LABEL)))
+
+/** The name of a direct teammate. A diagnostic row has it only as its path. */
+export const teammateName = ({ name, path }) => name ?? path
 
 const isStandby = ({ source, content }) => source?.kind === 'user' && content?.[0]?.text === STANDBY_TEXT
 /** Notices of DSH, such as that of the directory, are no work for the child. */
@@ -87,7 +97,7 @@ export function createTeammates({ subagents, agents, limits }) {
   /** The direct children of a Session, by name. Throws when DSH cannot list them. */
   async function childrenOf(session, signal) {
     const rows = await subagents.listDescendants(session.id, signal)
-    return new Map(rows.filter(({ depth, name }) => depth === 1 && typeof name === 'string').map((row) => [row.name, row]))
+    return new Map(rows.filter((row) => row.depth === 1 && typeof teammateName(row) === 'string').map((row) => [teammateName(row), row]))
   }
 
   /**
@@ -103,7 +113,7 @@ export function createTeammates({ subagents, agents, limits }) {
     try {
       activation = await subagents.startActivation({
         provider: PROVIDER, childId, name, cwd, parent, signal,
-        label: `${LABEL} ${localId}`,
+        label: labelOf(localId),
         prompt: [{ type: 'text', text: STANDBY_TEXT }],
         // `parent` would wake the root with a notice that the child has ended.
         delivery: 'caller',
@@ -226,6 +236,40 @@ async function answerExisting({ persistence, teammates }, { marker, allow }, ent
   return ok({ session: id, isLimited })
 }
 
+/**
+ * The linked sessions that were restored without being on the confirmed list, in the
+ * form of its entries. They are found by the label of the teammate and proven by its
+ * marker, so this works after a restart of DSH and without the transcript.
+ * @param {object} services - `teammates`, `persistence`.
+ * @param {{agent: object, marker: object, linked: object}} request - `linked` is the confirmed list.
+ * @returns {Promise<object>} Result of `{entries, count}`; `isBlocked` of an entry
+ *   says that its tool limit has to be set again, `count` is the number of all
+ *   restored children.
+ */
+export async function restoredUnlisted({ teammates, persistence }, { agent, marker, linked }, signal) {
+  let rows
+  try {
+    rows = [...(await teammates.childrenOf(agent.session, signal)).values()].filter(isRestoredRow)
+  } catch {
+    return signal?.aborted ? aborted() : noTeammates()
+  }
+  const entries = []
+  for (const row of rows) {
+    const localId = localIdOf(row)
+    if (localId === undefined || Object.hasOwn(linked, localId)) continue
+    const own = await storedMarker(persistence, row.id, signal)
+    if (signal?.aborted) return aborted()
+    if (own?.role === 'child' && own.root === marker.transcript) entries.push([localId, { name: row.name, uuid: own.transcript, isBlocked: !teammates.limits.has(row.id) }])
+  }
+  return ok({ entries, count: rows.length })
+}
+
+/** The local id in the label of a restored child. */
+function localIdOf({ label = '' }) {
+  const localId = label.slice(LABEL.length + 1)
+  return LOCAL_ID_PATTERN.test(localId) && label === labelOf(localId) ? localId : undefined
+}
+
 // ---- the call ----
 
 const rowOf = (localId, { name }, status, fields = {}) => ({ localId, name, status, ...fields })
@@ -258,11 +302,11 @@ export async function restoreLinked(services, { agent, marker, entries }, admiss
   try {
     existing = await teammates.childrenOf(agent.session, signal)
   } catch {
-    return signal.aborted ? aborted() : err('unsupported-dsh', 'DSH could not list the teammates of this Session. Nothing was restored.')
+    return signal.aborted ? aborted() : noTeammates()
   }
   const fresh = entries.filter(([, { name }]) => !existing.has(name))
   const restoredBefore = [...existing.values()].filter(isRestoredRow).length
-  if (restoredBefore + fresh.length > config['links.maxChildren']) return err('too-large', 'This Session would have more restored linked sessions than links.maxChildren.')
+  if (fresh.length > 0 && restoredBefore + fresh.length > config['links.maxChildren']) return tooMany()
 
   const request = { agent, marker, allow: visibleTools(teammates, agent) }
   const rows = new Map()

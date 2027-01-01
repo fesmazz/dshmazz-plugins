@@ -174,3 +174,41 @@ test('the plugin itself sends no message', () => {
     assert.doesNotMatch(source, /sendMessage|\.(steer|followup|inject|send)\(/, file)
   }
 })
+
+// ---- teammates that DSH cannot list in full ----
+
+test('messages to a child with a diagnostic row count like those to any child', async (t) => {
+  for (const reason of ['corrupt', 'unavailable', 'unsupported']) {
+    const setup = await makeRestore(t, { config: LIMITS })
+    const { children } = await setup.restore()
+    const { session, name } = children.find((child) => child.name === nameOf(setup, 1))
+    setup.subagents.diagnostics.set(session, reason)
+    assert.equal(await sent(setup, setup.root, name, 2), 2)
+    assert.equal(await sent(setup, setup.root, session, 5), 1, 'name and id have one count')
+    assert.equal((await send(setup, setup.root, name)).text, CHILD_TEXT, reason)
+    assert.equal(await sent(setup, setup.root, nameOf(setup, 2), 5), 2, 'the tree has counted them')
+  }
+})
+
+test('a sender or a target below a teammate that cannot be listed counts', async (t) => {
+  const setup = await makeRestore(t, { children: [1], config: LIMITS, subagents: { maxDepth: 2 } })
+  const { children: [{ session, name }] } = await setup.restore()
+  const { subagents, root } = setup
+  subagents.registerProvider({ name: 'spawn', capabilities: {}, prepareContinuable: async () => ({}) })
+  await setup.message(name, async (agent) => {
+    subagents.turn = undefined
+    await (await subagents.startActivation({ provider: 'spawn', name: 'helper', label: 'l', prompt: [], parent: agent, delivery: 'caller', signal: new AbortController().signal })).result
+  })
+  const helper = await agentOf(setup, `${name}/helper`)
+  subagents.agents.set(helper.session.id, { agent: helper, root })
+  subagents.diagnostics.set(session, 'corrupt')
+  assert.equal(await sent(setup, root, `${name}/helper`, 5), 3, 'a target has the count of the child above it')
+  assert.equal(await sent(setup, helper, 'lead', 5), 2, 'and the sender that of the tree')
+  assert.equal((await send(setup, helper, 'lead')).text, TREE_TEXT)
+})
+
+test('a call that cannot be counted is refused', () => {
+  const bound = createMessageBound({ config: { ...LIMITS, 'links.maxChildren': 1 }, subagents: {}, ancestryOf: () => { throw new Error('x') }, rootIdOf: () => 'r' })
+  const { reason, info } = bound.guard({ name: 'send_message', agent: { session: { id: 'r' } }, arguments: {} })
+  assert.deepEqual([info.code, reason], ['message-limit', 'Linked-session message limit reached (it could not be counted). Ask the user before sending more.'])
+})

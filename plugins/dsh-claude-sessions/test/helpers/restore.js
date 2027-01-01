@@ -60,6 +60,8 @@ export async function makeRestore(t, { count = 2, children = [1, 2], args = {}, 
   const late = (part) => new Proxy({}, { get: (_, key) => parts[part][key] })
   const setup = makeService(t, { transcripts, config, files, ctx, ...(watchStore && { watchStore }), deps: { teammates: late('teammates'), board: late('board'), ...deps } })
   const { tree } = setup
+  let { service } = setup
+  ctx.on('agent/created', async ({ agent }) => { void service.recall(agent) })
   parts = wire(ctx, { config: tree.config, seam: tree.seam, home: tree.home, rowConfig: config })
 
   const imported = await setup.import({ children: children.map(localOf), ...args })
@@ -82,6 +84,8 @@ export async function makeRestore(t, { count = 2, children = [1, 2], args = {}, 
   return {
     ...setup, ctx, root, imported, open, subagents: ctx.subagents,
     get parts() { return parts },
+    /** The service of the running process; `setup.service` is that of the first one. */
+    get current() { return service },
     /** The notice of the root as it is stored. */
     stored,
     restore: (request = {}, exec = {}) => setup.call('restore_links', request, { agent: root, ...exec }),
@@ -95,7 +99,8 @@ export async function makeRestore(t, { count = 2, children = [1, 2], args = {}, 
       ctx.systemPrompt.contexts.length = 0
       const newConfig = { ...tree.config, ...change }
       parts = wire(ctx, { config: newConfig, seam: tree.seam, home: tree.home, rowConfig: { ...config, ...change } })
-      const service = createService(ctx, newConfig, { seam: tree.seam, home: tree.home, env: { DSH_HOME: join(tree.root, 'dsh') }, teammates: parts.teammates, board: parts.board, store: watch(createStore({ seam: tree.seam, config: newConfig })) })
+      service = createService(ctx, newConfig, { seam: tree.seam, home: tree.home, env: { DSH_HOME: join(tree.root, 'dsh') }, teammates: parts.teammates, board: parts.board, store: watch(createStore({ seam: tree.seam, config: newConfig })) })
+      ctx.on('agent/created', async ({ agent }) => { void service.recall(agent) })
       for (const definition of toolDefinitions(service)) setup.tools.set(definition.name, definition)
       return open()
     },

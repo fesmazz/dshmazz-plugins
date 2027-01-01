@@ -110,3 +110,37 @@ test('what cannot be read gets a code', async (t) => {
     assert.equal((await setup.call('links_read', ID, { agent })).code, 'not-continued', 'a child reads none of its sisters')
   })
 })
+
+test('a page goes on at the right line when one uuid stands in the transcript twice', async (t) => {
+  const setup = await makeRestore(t, { transcripts: withChild((one) => {
+    for (let i = 0; i < 8; i++) one.prompt(`message ${i}.`)
+    const lines = one.lines.slice(-8)
+    lines[6].uuid = lines[1].uuid
+  }), config: { 'links.readsPerTurn': 100 } })
+  const seen = []
+  let before
+  do {
+    const page = await read(setup, { ...ID, limit: 2, ...(before && { before }) })
+    assert.equal(page.ok, true, page.text)
+    seen.unshift(...page.messages)
+    before = page.nextBefore
+  } while (before !== null)
+  assert.deepEqual(said({ messages: seen }), ['start', 'go on', ...Array.from({ length: 8 }, (_, i) => `message ${i}.`)])
+  assert.equal(new Set(seen.map(({ line }) => line)).size, seen.length, 'each message has a name of its own')
+  const { hits: [hit] } = await read(setup, { query: 'message 6.' })
+  assert.deepEqual(said(await read(setup, { ...ID, before: hit.line, limit: 1 })), ['message 5.'])
+})
+
+test('a summary is named, an error of the service is left out, and lines that are too long are counted', async (t) => {
+  const setup = await makeRestore(t, { config: { 'limits.lineCapBytes': 4096 }, transcripts: withChild((one) => one
+    .add('user', { isCompactSummary: true, message: { role: 'user', content: 'what happened before' } })
+    .add('assistant', { isApiErrorMessage: true, message: { role: 'assistant', id: 'm1', content: [{ type: 'text', text: 'service error' }] } })
+    .prompt('z'.repeat(5000)).prompt('the end')) })
+  const page = await read(setup, ID)
+  assert.deepEqual(page.messages.slice(2).map(({ role }) => role), ['summary', 'user'])
+  assert.doesNotMatch(page.text, /service error|zzz/)
+  assert.equal(page.unreadable, 1)
+  assert.match(page.text, /1 lines of the transcript are too long/)
+  const found = await read(setup, { query: 'the end' })
+  assert.deepEqual([found.hits.length, found.unreadable], [1, 1])
+})
