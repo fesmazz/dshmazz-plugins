@@ -8,7 +8,7 @@
 
 import { failure } from './codes.js'
 import { isSessionId, versionBytes, visible } from './model.js'
-import { buildPage, ENGINES, NOT_CHECKED_TEXT, PAGE_HEADERS, pageAccess } from './page.js'
+import { buildPage, ENGINES, NO_PAGE_TEXT, NOT_CHECKED_TEXT, PAGE_HEADERS, pageAccess } from './page.js'
 
 /** RT-1: every route. The ones that change something are the POST ones (RT-2). */
 export const ROUTES = Object.freeze([
@@ -132,8 +132,8 @@ function handlers({ store, status, sessionOf, maxBytes, engines = ENGINES }) {
 
   return {
     async status(request) {
-      const { parts, warnings } = status.view(await store.place())
-      return json({ parts, ...accessOf(request), warnings })
+      const { parts, isSwitchedOn, warnings } = status.view(await store.place())
+      return json({ parts, isSwitchedOn, ...accessOf(request), warnings })
     },
 
     revision: () => json({ revision: need(store.revision()).revision }),
@@ -164,7 +164,11 @@ function handlers({ store, status, sessionOf, maxBytes, engines = ENGINES }) {
 
     async page(request, query) {
       if (!accessOf(request).pageAllowed) return new Response(NOT_CHECKED_TEXT, { headers: TEXT_HEADERS })
-      return new Response(buildPage(await readVersion(query)), { headers: PAGE_HEADERS })
+      try {
+        return new Response(buildPage(await readVersion(query)), { headers: PAGE_HEADERS })
+      } catch (error) {
+        return new Response(NO_PAGE_TEXT, { status: error instanceof Refused ? error.status : 500, headers: TEXT_HEADERS })
+      }
     },
 
     async source(request, query) {

@@ -13,10 +13,13 @@ export const CSP = [
   "form-action 'none'", "base-uri 'none'",
 ].join('; ')
 
-/** PG-2 to PG-4: the headers of every answer that holds the document. */
+/**
+ * PG-2 to PG-4: the headers of every answer that holds the document. `frame-ancestors`
+ * stands only here, because a `meta` element ignores it.
+ */
 export const PAGE_HEADERS = Object.freeze({
   'content-type': 'text/html; charset=utf-8',
-  'content-security-policy': `${CSP}; sandbox allow-scripts`,
+  'content-security-policy': `${CSP}; frame-ancestors 'self'; sandbox allow-scripts`,
   'connection-allowlist': '()',
   'x-content-type-options': 'nosniff',
   'referrer-policy': 'no-referrer',
@@ -58,6 +61,11 @@ export function buildPage({ title, html }) {
 /** EN-3: what the route answers in place of the page. */
 export const NOT_CHECKED_TEXT = `This browser has not passed the safety check of the plugin, so the page is not shown. Use the tab to see its source or to download it.
 Este navegador não passou na verificação de segurança do plugin, então a página não é mostrada. Use a aba para ver o código ou baixar o arquivo.
+`
+
+/** What the route answers when it has no page to give. It may stand in the frame of the tab, so it is no JSON. */
+export const NO_PAGE_TEXT = `This page cannot be shown: its files are damaged, or this page or version is no longer there. Choose another version in the tab, or go back to the list.
+Não é possível mostrar esta página: os arquivos estão danificados, ou esta página ou versão não existe mais. Escolha outra versão na aba, ou volte à lista.
 `
 
 // ---- engines ----

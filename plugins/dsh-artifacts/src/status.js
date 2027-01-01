@@ -30,6 +30,8 @@ export function createStatus({ config, warnings }) {
       const isUnsafe = artifacts === 'on' && place?.ok === false
       return {
         parts: { artifacts: isUnsafe ? 'store-place-unsafe' : artifacts, browser: 'off', computer: 'off' },
+        /** The setting of the artifact part: `off` can also mean that DSH refused it. */
+        isSwitchedOn: config['artifacts.enabled'],
         warnings: isUnsafe ? [...notes, place.message] : [...notes],
       }
     },

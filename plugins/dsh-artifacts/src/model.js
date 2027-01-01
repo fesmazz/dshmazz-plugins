@@ -46,10 +46,18 @@ export function isArtifactId(value) {
   return typeof value === 'string' && ID_RE.test(value)
 }
 
-/** A title: one line of 1 to 120 characters, none of them hidden. */
+/**
+ * A title as `meta.json` may hold it: one line of 1 to 120 characters. Titles that an
+ * earlier version took stay readable, so a stricter rule belongs to `isNewTitle`.
+ */
 export function isTitle(value) {
   return typeof value === 'string' && value.isWellFormed() && value.length > 0 && value.length <= MAX_TITLE * 2
     && [...value].length <= MAX_TITLE && !HIDDEN_RE.test(value)
+}
+
+/** A title that comes in: no format character at all, because nobody sees them in a list. */
+export function isNewTitle(value) {
+  return isTitle(value) && !/\p{Cf}/u.test(value)
 }
 
 /** ST-17. What UTF-8 cannot keep, and a NUL character, are refused. */

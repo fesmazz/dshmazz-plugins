@@ -6,7 +6,10 @@
  * - no dependency: every other import is relative and stays in the package. `client.js`
  *   may also require what the browser module table of DSH offers;
  * - `shelf.js` takes from `node:fs` only functions that read, each by its name;
- * - network globals only in `client.js`, which asks the routes of this plugin;
+ * - of the network globals only `fetch` in `client.js`, in one place, with the address from
+ *   `addressOf`, which leads to the routes of this plugin;
+ * - no image made for its address and no change of the page's own address;
+ * - every frame has the sandbox `allow-scripts` and no other permission (T1);
  * - no raw HTML and no script address in `client.js`, which has the origin of DSH, and no
  *   `allow-same-origin` anywhere (threat model, T1 and T22);
  * - no route on the web server of DSH, which asks for no login (page-and-tab.md, section 5);
@@ -59,6 +62,18 @@ const NET_GLOBALS = 'fetch|WebSocket|WebSocketStream|EventSource|XMLHttpRequest|
 const NET_GLOBAL_RE = new RegExp(String.raw`(?<![.\w$'"-])(?:${NET_GLOBALS})\b(?!\s*:)|\b(?:globalThis|global|window|self|navigator)\s*(?:\?\.|\.)\s*(?:${NET_GLOBALS})\b|\b(?:globalThis|global)\s*(?:\?\.\s*)?\[`, 'g')
 
 const RAW_HTML_RE = /\b(?:dangerouslySetInnerHTML|innerHTML|outerHTML|insertAdjacentHTML|createContextualFragment|setHTMLUnsafe|parseHTMLUnsafe|DOMParser|srcdoc|srcDoc)\b|\bdocument\s*\.\s*write(?:ln)?\b|javascript:/g
+/** What asks an address, or goes to one, without a network global. */
+const ADDRESS_RE = /\bnew\s+Image\b|\blocation\s*(?:\.\s*href\s*)?=(?!=)|\blocation\s*\.\s*(?:assign|replace)\s*\(|\bwindow\s*\.\s*open\b/g
+/** The one way of `client.js` to the routes, and where its address comes from. */
+const OWN_FETCH_RE = /^fetch\(addressOf\(/
+const OWN_ADDRESS_RE = /\bfunction addressOf\([^)]*\) \{\s*const url = new URL\(`api\/dsh-artifacts\/\$\{route\}`, document\.baseURI\)\n/g
+
+/** A frame as a tag, and as the element that `client.js` makes, each with its attributes. */
+const FRAME_TAG_RE = /<iframe\b([^>]*)/gi
+const FRAME_ELEMENT_RE = /(['"`])iframe\1(?:\s*,\s*\{([^{}]*)\})?/gi
+/** True when `sandbox` stands there once, as `whole`, and nothing is spread over it. */
+const isBoxed = (attributes, whole) => attributes?.match(/sandbox/gi)?.length === 1 && whole.test(attributes) && !attributes.includes('...')
+
 const SAME_ORIGIN_RE = /allow-same-origin/g
 const OPEN_ROUTE_RE = /\bwebServer\b/g
 
@@ -106,7 +121,19 @@ export function scanCode(text, file) {
   reportAll(HIDDEN_LOAD_RE, 'loads code in a way that cannot be checked')
   if (!NET_OWNERS.has(file)) reportAll(LISTEN_RE, 'opens a port')
   if (file !== 'client.js') reportAll(NET_GLOBAL_RE, 'uses the network')
-  else reportAll(RAW_HTML_RE, 'puts raw HTML or a script address into the page of DSH')
+  else {
+    reportAll(RAW_HTML_RE, 'puts raw HTML or a script address into the page of DSH')
+    const asks = [...text.matchAll(NET_GLOBAL_RE)].filter(({ index }) => !isInComment(text, index))
+    for (const [place, { index }] of asks.entries()) if (place > 0 || !OWN_FETCH_RE.test(text.slice(index))) report(index, 'uses the network in another way than the one fetch of addressOf')
+    if (asks.length > 0 && [...text.matchAll(OWN_ADDRESS_RE)].length !== 1) report(asks[0].index, 'asks an address that is not built for the routes of this plugin')
+    for (const { index, 2: attributes } of text.matchAll(FRAME_ELEMENT_RE)) {
+      if (!isInComment(text, index) && !isBoxed(attributes, /(?:^|[\s,])sandbox: 'allow-scripts'\s*(?:,|$)/)) report(index, 'makes a frame without exactly the sandbox allow-scripts')
+    }
+  }
+  for (const { index, 1: attributes } of text.matchAll(FRAME_TAG_RE)) {
+    if (!isInComment(text, index) && !isBoxed(attributes, /\ssandbox="allow-scripts"(?:\s|$)/)) report(index, 'makes a frame without exactly the sandbox allow-scripts')
+  }
+  reportAll(ADDRESS_RE, 'asks or opens an address by itself')
   reportAll(SAME_ORIGIN_RE, 'would give a page the origin of DSH')
   reportAll(OPEN_ROUTE_RE, 'uses the web server of DSH, which asks for no login')
   return problems

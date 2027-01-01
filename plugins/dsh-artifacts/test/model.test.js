@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { CODES, failure } from '../src/codes.js'
 import {
-  artifactBytes, formatMeta, isArtifactId, isImageName, isLibraryList, isPageError, isReport, isSameContent, isSessionId, isStorableText, isTitle, isWorkspace,
+  artifactBytes, formatMeta, isArtifactId, isImageName, isLibraryList, isNewTitle, isPageError, isReport, isSameContent, isSessionId, isStorableText, isTitle, isWorkspace,
   parseMeta, versionBytes, visible,
 } from '../src/model.js'
 import { isOk, ok } from '../src/result.js'
@@ -56,6 +56,12 @@ test('ids are 16 characters of one small alphabet', () => {
 test('a title has 1 to 120 characters in one line and none that is hidden', () => {
   for (const value of ['a', 'x'.repeat(120), '😀'.repeat(120), 'Relatório de ações', '<b>&"']) assert.ok(isTitle(value), value)
   for (const value of ['', 'x'.repeat(121), '😀'.repeat(121), 'a\nb', 'a\rb', 'a\tb', 'a\0', 'a\x7f', 'a\x85b', 'a\u2028b', 'a\u202eb', 'a\u2066b', 'a\u200fb', '\ud800', 5, null, undefined, ['a']]) assert.equal(isTitle(value), false, JSON.stringify(value))
+})
+
+test('SA-3: a title that comes in has no format character, but a stored one is still read', () => {
+  for (const value of ['a', 'x'.repeat(120), '😀'.repeat(120), 'Relatório', '<b>&"']) assert.ok(isNewTitle(value), value)
+  for (const value of ['a\u200bb', '\u200b', 'a\u00adb', '\ufeffa', 'a\u{e0041}', 'a\u2060b', '👩\u200d💻', 'a\u202eb', 'a\nb', '', 5]) assert.equal(isNewTitle(value), false, JSON.stringify(value))
+  for (const title of ['a\u200bb', '👩\u200d💻']) assert.equal(parseMeta(formatMeta(meta({ title })), ID).meta.title, title)
 })
 
 test('text with a NUL character or half a surrogate pair is not stored', () => {

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { NOTICE } from '../src/tool.js'
 import { createAgent, DSH_VERSIONS } from './fakes/dsh.js'
 import { startPlugin } from './helpers/plugin.js'
 import { makeHome, placeArtifact, rootOf, treeOf } from './helpers/store.js'
@@ -23,7 +24,7 @@ for (const version of DSH_VERSIONS) {
     }
     assert.deepEqual(treeOf(rootOf(home)), before)
     const list = await use({ action: 'list' }, other)
-    assert.deepEqual(list.value, { ok: true, rows: [], offset: 0, total: 0 })
+    assert.deepEqual(list.value, { ok: true, notice: NOTICE, rows: [], offset: 0, total: 0 })
     assert.equal((await use({ action: 'list' })).value.total, 1)
   })
 

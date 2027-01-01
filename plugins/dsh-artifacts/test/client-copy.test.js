@@ -50,10 +50,12 @@ async function textsOf(language) {
   const add = (host) => host.add(ID, { title: 'X', versions: 2 })
   const open = (tab) => tab.open({ id: ID })
   for (const part of ['off', 'name-taken', 'store-place-unsafe']) await show(part, { part })
+  await show('refused', { part: 'off' }, (host) => Object.assign(host.status, { isSwitchedOn: true, warnings: ['a note'] }))
   await show('nothing yet', {})
   await show('only elsewhere', {}, (host) => host.add(OTHER_ID, { here: false }))
   await show('no answer', {}, (host) => { host.isDown = true })
-  for (const engine of ['chromium', 'gecko', 'webkit', 'unknown']) await show(`engine ${engine}`, { engine }, add, open)
+  for (const engine of ['chromium', 'gecko', 'webkit', 'unknown']) await show(`engine ${engine}`, { engine }, add)
+  await show('engine, one page', {}, add, open)
   await show('deleted meanwhile', {}, () => {}, open)
   for (const code of ['damaged', 'newer-format']) await show(code, {}, (host) => { host.failures.meta = { code, status: 409 } }, open)
   await show('store full', {}, (host) => { host.totalBytes = host.maxBytes })
@@ -84,6 +86,9 @@ test('every state has a text in both languages, and no key shows through', async
 test('EN-4: both languages say that pages are hidden until the test has passed here, and what is possible meanwhile', async () => {
   const [en, pt] = [await textsOf('en'), await textsOf('pt')]
   assert.match(en['engine webkit'], /hidden here until the safety test has passed for this browser \(Safari.*Meanwhile, you can read the code/s)
+  assert.match(en['engine, one page'], /hidden in this browser until the safety test has passed/)
+  assert.match(pt['engine, one page'], /oculta neste navegador até que o teste de segurança passe/)
+  for (const text of [en['engine, one page'], pt['engine, one page']]) assert.doesNotMatch(text, /Meanwhile|Enquanto isso/, 'the long note is in the list only')
   assert.match(pt['engine webkit'], /continuam ocultas aqui até que o teste de segurança passe neste navegador \(Safari.*Enquanto isso, você pode ler o código/s)
 })
 

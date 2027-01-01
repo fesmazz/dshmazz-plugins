@@ -41,7 +41,8 @@ for (const version of DSH_VERSIONS) {
     const dsh = createDsh(version)
     applyIn(home, dsh.ctx, { 'artifacts.enabled': false, 'browser.enabled': true, wrong: 1 })
     assert.deepEqual(dsh.recorded(), { ...NOTHING, routes: [STATUS] })
-    const { parts, warnings } = await statusOf(dsh)
+    const { parts, isSwitchedOn, warnings } = await statusOf(dsh)
+    assert.equal(isSwitchedOn, false)
     assert.deepEqual(parts, { artifacts: 'off', browser: 'off', computer: 'off' })
     assert.deepEqual(warnings.length, 2)
     assert.match(warnings.join(), /Unknown setting wrong.*browser\.enabled has no effect/)
@@ -90,8 +91,8 @@ for (const version of DSH_VERSIONS) {
     taken.ctx.connection.fetch.register({ path: '/api/dsh-artifacts/page', methods: ['GET'], requestBody: 'buffered', fetch: async () => new Response('other') })
     applyIn(makeHome(t), taken.ctx)
     assert.deepEqual(taken.recorded(), { ...NOTHING, routes: ['/api/dsh-artifacts/page', STATUS] })
-    const { parts, warnings } = await statusOf(taken)
-    assert.deepEqual([parts.artifacts, warnings.length], ['off', 1])
+    const { parts, isSwitchedOn, warnings } = await statusOf(taken)
+    assert.deepEqual([parts.artifacts, isSwitchedOn, warnings.length], ['off', true, 1])
 
     const refused = createDsh(version)
     refused.ctx.tools.register = () => { throw new TypeError('unsupported JSON schema') }

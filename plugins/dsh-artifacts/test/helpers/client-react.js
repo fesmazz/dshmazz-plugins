@@ -73,8 +73,9 @@ export function findAll(node, fits) {
 
 /**
  * Draw `element` and keep it up to date.
- * @returns {{tree: Function, update: Function, unmount: Function, focused: Function}}
- *   `tree` gives the drawn nodes; `focused` the element that took the focus last.
+ * @returns {{tree: Function, update: Function, unmount: Function, focused: Function, focus: Function}}
+ *   `tree` gives the drawn nodes; `focus(node)` is what a press does; `focused` gives the
+ *   element with the focus, and nothing when that one is no longer drawn, as in a browser.
  */
 export function render(element) {
   let fibers = new Map()
@@ -83,6 +84,7 @@ export function render(element) {
   let isDue = false
   let isMounted = true
   let focused
+  let refs = new Map()
   const order = []
 
   function draw(node, place, seen) {
@@ -114,8 +116,8 @@ export function render(element) {
       return draw(result, `${here}C`, seen)
     }
     const { children, ...attributes } = props
-    const drawn = { type, key: node.key, props: attributes, children: draw(children, `${here}${type}`, seen) }
-    if (node.ref) node.ref.current = { focus() { focused = drawn } }
+    const drawn = { type, key: node.key, place: `${here}${type}`, props: attributes, children: draw(children, `${here}${type}`, seen) }
+    if (node.ref) seen.refs.set(node.ref, { focus() { focused = drawn.place } })
     return [drawn]
   }
 
@@ -133,11 +135,15 @@ export function render(element) {
       if (round > 50) throw new Error('the component draws itself again and again')
       isDue = false
       order.length = 0
-      const seen = new Map()
+      const seen = Object.assign(new Map(), { refs: new Map() })
       tree = draw(element, '', seen)
       const gone = [...fibers].filter(([place]) => !seen.has(place)).map(([, fiber]) => fiber)
       fibers = seen
       gone.forEach(end)
+      for (const ref of refs.keys()) ref.current = null
+      refs = seen.refs
+      for (const [ref, element] of refs) ref.current = element
+      if (findAll(tree, ({ place }) => place === focused).length === 0) focused = undefined
       const due = order.flatMap((fiber) => fiber.hooks.filter((slot) => slot.isEffect && slot.isDue))
       for (const slot of due) {
         slot.clean?.()
@@ -161,7 +167,8 @@ export function render(element) {
   root.schedule()
   return {
     tree: () => tree,
-    focused: () => focused,
+    focused: () => findAll(tree, ({ place }) => place === focused)[0],
+    focus: ({ place }) => { focused = place },
     update(next) {
       element = next
       root.schedule()

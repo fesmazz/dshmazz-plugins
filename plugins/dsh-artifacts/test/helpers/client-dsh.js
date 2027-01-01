@@ -58,7 +58,7 @@ function createClock() {
 export function createHost({ part = 'on', pageAllowed = false, engine = 'webkit', openWays = [] } = {}) {
   const version = (n, more) => ({ n, bytes: 2048, createdAt: '2027-01-01T10:00:00.000Z', by: 'agent', ...more })
   const host = {
-    status: { parts: { artifacts: part, browser: 'off', computer: 'off' }, engine, pageAllowed, openWays, warnings: [] },
+    status: { parts: { artifacts: part, browser: 'off', computer: 'off' }, isSwitchedOn: part !== 'off', engine, pageAllowed, openWays, warnings: [] },
     revision: 7,
     maxBytes: 500 * 1024 * 1024,
     totalBytes: 4096,
@@ -266,10 +266,12 @@ function viewOf(root) {
       const found = [...find('button'), ...find('a')].filter((node) => (text instanceof RegExp ? text.test(textOf(node)) : textOf(node) === text || isTitle(node)))
       if (found.length !== 1) throw new Error(`${found.length} buttons fit "${text}": ${find('button').map(textOf).join(' | ')}`)
       if (found[0].props.disabled) throw new Error(`"${text}" is disabled`)
+      root.focus(found[0])
       found[0].props.onClick?.({})
       await settle()
     },
     async choose(value) {
+      root.focus(find('select')[0])
       find('select')[0].props.onChange({ target: { value: String(value) } })
       await settle()
     },

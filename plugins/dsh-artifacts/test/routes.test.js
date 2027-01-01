@@ -5,9 +5,10 @@ import { test } from 'node:test'
 import { createStatus } from '../src/status.js'
 import { readConfig } from '../src/config.js'
 import { registerRoutes, ROUTES } from '../src/routes.js'
-import { buildPage, NOT_CHECKED_TEXT } from '../src/page.js'
+import { buildPage, NO_PAGE_TEXT, NOT_CHECKED_TEXT } from '../src/page.js'
 import { createAgent, createDsh, DSH_VERSIONS } from './fakes/dsh.js'
 import { startPlugin } from './helpers/plugin.js'
+import { PROOF } from './helpers/proof.js'
 import { LIMITS, makeHome, metaBytes, openStore, pageInput, placeArtifact, placeLock, rootOf, treeOf } from './helpers/store.js'
 
 const CHROME = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36'
@@ -21,7 +22,7 @@ for (const version of DSH_VERSIONS) {
     const { get, use } = startPlugin(t, version)
     assert.deepEqual(await jsonOf(await get('status', { 'user-agent': CHROME })), {
       status: 200,
-      body: { parts: { artifacts: 'on', browser: 'off', computer: 'off' }, engine: 'chromium', pageAllowed: false, openWays: [], warnings: [] },
+      body: { parts: { artifacts: 'on', browser: 'off', computer: 'off' }, isSwitchedOn: true, engine: 'chromium', pageAllowed: false, openWays: [], warnings: [] },
     })
     assert.equal((await jsonOf(await get('status'))).body.engine, 'unknown')
     const numberOf = async () => (await jsonOf(await get('revision'))).body
@@ -92,8 +93,7 @@ for (const version of DSH_VERSIONS) {
   })
 
   test(`${version}: EN-3: page gives the document only to an engine with a passed proof`, async (t) => {
-    const { CASES } = await import('../../../docs/artifacts/evidence/frame-proof/probe.mjs')
-    const engines = [{ engine: 'chromium', version: 141, date: '2027-01-01', results: { ...Object.fromEntries(Object.keys(CASES).map((way) => [way, 'closed'])), webrtc: 'OPEN' } }]
+    const engines = [{ ...PROOF, results: { ...PROOF.results, webrtc: 'OPEN' } }]
     const store = openStore(makeHome(t))
     const { ctx, request } = createDsh(version)
     registerRoutes(ctx, { store, status: createStatus(readConfig({})), sessionOf: () => { throw new Error('/secret') }, maxBytes: 1, engines })
@@ -106,6 +106,25 @@ for (const version of DSH_VERSIONS) {
     assert.deepEqual([status.pageAllowed, status.openWays], [true, ['webrtc']])
     // A Session service that fails costs only `here`.
     assert.equal(JSON.parse(await text({}, '/api/dsh-artifacts/list?session=s')).items[0].here, null)
+  })
+
+  test(`${version}: EN-3, RT-7: a page that cannot be given is a fixed text in both languages with the status of the failure`, async (t) => {
+    const home = makeHome(t)
+    const store = openStore(home)
+    const { ctx, request } = createDsh(version)
+    registerRoutes(ctx, { store, status: createStatus(readConfig({})), sessionOf: () => undefined, maxBytes: 1, engines: [PROOF] })
+    const { id } = await store.create(pageInput())
+    fs.writeFileSync(join(rootOf(home), id, 'v', '1', 'index.html'), 'changed')
+    placeArtifact(home, 'c'.repeat(16), '{"format":2}')
+    for (const [status, query] of [[409, `id=${id}&v=1`], [404, `id=${id}&v=2`], [404, `id=${ABSENT}&v=1`], [409, `id=${'c'.repeat(16)}&v=1`], [400, `id=${id}`]]) {
+      const response = await request(`/api/dsh-artifacts/page?${query}`, { headers: { 'user-agent': CHROME } })
+      assert.deepEqual([response.status, response.headers.get('content-type'), await response.text()], [status, 'text/plain; charset=utf-8', NO_PAGE_TEXT], query)
+    }
+    assert.match(NO_PAGE_TEXT, /^This page cannot be shown.*\nNão é possível mostrar/)
+    const broken = createDsh(version)
+    registerRoutes(broken.ctx, { store: { ...store, read: () => { throw new Error('/secret') } }, status: createStatus(readConfig({})), sessionOf: () => undefined, maxBytes: 1, engines: [PROOF] })
+    const response = await broken.request(`/api/dsh-artifacts/page?id=${id}&v=1`, { headers: { 'user-agent': CHROME } })
+    assert.deepEqual([response.status, await response.text()], [500, NO_PAGE_TEXT])
   })
 
   test(`${version}: delete removes the artifact, also a damaged one, and none of a newer format`, async (t) => {

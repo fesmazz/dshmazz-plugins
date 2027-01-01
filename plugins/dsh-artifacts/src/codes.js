@@ -13,7 +13,7 @@ const MESSAGES = Object.freeze({
   'no-workspace': () => 'This Session has no folder. Open a Session in a folder first.',
   'not-found': () => 'There is no such artifact or version. Use list to see what exists.',
   'version-conflict': ({ latest }) => `The latest version is ${latest}. Read it first, then repeat the change on it.`,
-  'text-not-found': ({ index }) => `Replacement ${index}: the old text is not in the page.`,
+  'text-not-found': ({ index }) => `Replacement ${index}: the old text is not in the page. Read the page and copy the text exactly, line breaks included.`,
   'text-not-unique': ({ index, count }) => `Replacement ${index}: the old text occurs ${count} times. Give more of the text around it.`,
   'text-overlap': ({ first, second }) => `Replacements ${first} and ${second} touch each other. Join them into one.`,
   'too-large': ({ size, limit, what = 'The version' }) => `${what} has ${size} bytes and the limit is ${limit}.`,

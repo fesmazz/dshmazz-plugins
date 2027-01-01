@@ -36,6 +36,6 @@ for (const version of DSH_VERSIONS) {
     const { get, use } = startPlugin(t, version)
     const { id } = (await use({ action: 'create', title: '../x"; filename=y.exe', html: 'x' })).value
     const response = await get(`download?id=${id}&v=1`)
-    assert.deepEqual(headersOf(response, 'content-disposition', 'content-security-policy', 'connection-allowlist', 'referrer-policy'), [`attachment; filename="artifact-${id}-v1.html"`, `${CSP}; sandbox allow-scripts`, '()', 'no-referrer'])
+    assert.deepEqual(headersOf(response, 'content-disposition', 'content-security-policy', 'connection-allowlist', 'referrer-policy'), [`attachment; filename="artifact-${id}-v1.html"`, `${CSP}; frame-ancestors 'self'; sandbox allow-scripts`, '()', 'no-referrer'])
   })
 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { CSP as PROVEN, MODES, outer } from '../../../docs/artifacts/evidence/frame-proof/probe.mjs'
+import { CSP as PROVEN, HEADER_CSP, MODES, outer } from '../../../docs/artifacts/evidence/frame-proof/probe.mjs'
 import { buildPage, CSP, PAGE_HEADERS } from '../src/page.js'
 import { DSH_VERSIONS } from './fakes/dsh.js'
 import { startPlugin } from './helpers/plugin.js'
@@ -15,9 +15,11 @@ test('PG-1: the policy is the one of the frame proof', () => {
 
 test('PG-2 to PG-4: the headers', () => {
   assert.deepEqual(PAGE_HEADERS, {
-    'content-type': 'text/html; charset=utf-8', 'content-security-policy': `${CSP}; sandbox allow-scripts`, 'connection-allowlist': '()',
+    'content-type': 'text/html; charset=utf-8', 'content-security-policy': `${CSP}; frame-ancestors 'self'; sandbox allow-scripts`, 'connection-allowlist': '()',
     'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'cache-control': 'no-store',
   })
+  assert.equal(PAGE_HEADERS['content-security-policy'], HEADER_CSP, 'the header of the frame proof')
+  assert.ok(!buildPage(PAGE).includes('frame-ancestors'), 'a meta element ignores it')
 })
 
 test('PG-5: the policy stands in the document before any script, style or frame', () => {

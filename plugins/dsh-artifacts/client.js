@@ -37,11 +37,14 @@ window.__ModuleLoader__.load({
       back: 'Back to the list',
       cancel: 'Cancel',
       'part.off': 'Artifacts are switched off. To use them, set artifacts.enabled to true in the settings of this plugin and restart DSH.',
+      'part.refused': 'Artifacts are switched on, but DSH did not accept a part of this plugin. Read the notes below and restart DSH. If that does not help, update DSH and this plugin.',
+      'part.notes': 'Notes from DSH:',
       'part.name-taken': 'Another plugin already has a tool named "artifact". Remove one of the two and restart DSH.',
       'part.store-place-unsafe': 'The folder where pages are kept cannot be used safely. On the computer that runs DSH, check that the folder belongs to you and that only you can open it. Then check again.',
       'engine.title': 'Pages are hidden in this browser for now',
       'engine.text': 'The agent can already make and keep pages. They stay hidden here until the safety test has passed for this browser ({engine}). The test checks that a page cannot send data out.',
       'engine.next': 'Meanwhile, you can read the code, change the version, and restore, delete or download a page.',
+      'engine.short': 'The page stays hidden in this browser until the safety test has passed. You can read its code below.',
       'engine.chromium': 'Chrome, Edge or similar',
       'engine.gecko': 'Firefox',
       'engine.webkit': 'Safari, or any browser on an iPhone or iPad',
@@ -123,11 +126,14 @@ window.__ModuleLoader__.load({
       back: 'Voltar à lista',
       cancel: 'Cancelar',
       'part.off': 'Os artefatos estão desligados. Para usar, mude artifacts.enabled para true nas configurações deste plugin e reinicie o DSH.',
+      'part.refused': 'Os artefatos estão ligados, mas o DSH não aceitou uma parte deste plugin. Leia os avisos abaixo e reinicie o DSH. Se não resolver, atualize o DSH e este plugin.',
+      'part.notes': 'Avisos do DSH, em inglês:',
       'part.name-taken': 'Outro plugin já tem uma ferramenta chamada "artifact". Remova um dos dois e reinicie o DSH.',
       'part.store-place-unsafe': 'A pasta onde as páginas ficam guardadas não pode ser usada com segurança. No computador que roda o DSH, confira se a pasta é sua e se só você pode abri-la. Depois, verifique de novo.',
       'engine.title': 'Por enquanto, as páginas ficam ocultas neste navegador',
       'engine.text': 'O agente já pode criar e guardar páginas. Elas continuam ocultas aqui até que o teste de segurança passe neste navegador ({engine}). O teste confere se uma página não consegue enviar dados para fora.',
       'engine.next': 'Enquanto isso, você pode ler o código, trocar de versão e restaurar, excluir ou baixar uma página.',
+      'engine.short': 'A página fica oculta neste navegador até que o teste de segurança passe. Você pode ler o código abaixo.',
       'engine.chromium': 'Chrome, Edge ou parecido',
       'engine.gecko': 'Firefox',
       'engine.webkit': 'Safari, ou qualquer navegador no iPhone ou iPad',
@@ -215,6 +221,7 @@ window.__ModuleLoader__.load({
     const Name = ({ text }) => h('bdi', { style: S.name }, shown(text, 300))
 
     function bytesText(bytes, t) {
+      if (bytes < 1024) return `${bytes} ${bytes === 1 ? 'byte' : 'bytes'}`
       const [value, unit] = bytes < 1024 ** 2 ? [bytes / 1024, 'KB'] : [bytes / 1024 ** 2, 'MB']
       return `${value.toLocaleString(t('language'), { maximumFractionDigits: 1 })} ${unit}`
     }
@@ -291,17 +298,23 @@ window.__ModuleLoader__.load({
           const answer = await ask('status')
           const part = answer.value?.parts?.artifacts
           if (!answer.ok || !PARTS.includes(part)) return set({ phase: 'error', code: answer.ok ? 'unknown' : answer.code })
-          const { engine, pageAllowed, openWays } = answer.value
+          const { engine, pageAllowed, openWays, warnings, isSwitchedOn } = answer.value
+          const textsOnly = (list) => (Array.isArray(list) ? list.filter((item) => typeof item === 'string') : [])
           return set({
             phase: 'ready', part, pageAllowed: pageAllowed === true,
             engine: ENGINES.includes(engine) ? engine : 'unknown',
-            openWays: Array.isArray(openWays) ? openWays.filter((way) => typeof way === 'string') : [],
+            openWays: textsOnly(openWays),
+            warnings: textsOnly(warnings),
+            /** Only then does the advice to switch it on help. */
+            isSwitchedOff: isSwitchedOn === false,
           })
         },
       }
     }
 
     const latestOf = (meta) => meta.versions.at(-1).n
+    /** An answer about the artifact itself. Every other failure can pass, so it is asked again. */
+    const isFinal = (code) => ['not-found', 'damaged', 'newer-format'].includes(code)
     const isMeta = (value) => isObject(value) && Array.isArray(value.versions) && value.versions.length > 0 && value.versions.every((version) => isVersionNumber(version?.n))
 
     /**
@@ -309,13 +322,14 @@ window.__ModuleLoader__.load({
      *
      * `selected.version` is `null` while the tab follows the newest version (TB-6).
      * `isShown` says that the page is loaded; only a press sets it (TB-14).
+     * `focusNumber` counts the wishes for the focus; `takeFocus` gives the last one.
      */
     function createTab({ sessionId, status }) {
       const { emit, subscribe } = createEmitter()
       let state = {
         list: { phase: 'loading', items: [], totalBytes: 0, maxBytes: 0 },
         filter: 'here', selected: null, meta: null, view: 'page', isShown: false, source: null,
-        confirm: null, isDownloadNoteOpen: false, isBusy: false, notice: null,
+        confirm: null, isDownloadNoteOpen: false, isBusy: false, notice: null, focusNumber: 0,
       }
       const activity = { isVisible: false, isAwake: false, isRunning: false }
       let revision
@@ -323,68 +337,91 @@ window.__ModuleLoader__.load({
       let reading
       let isStale = false
       let navigation = 0
-      let wantsFocus = false
+      let metaNumber = 0
+      let focusWish = []
+      let isOnScreen = false
 
       const set = (change) => {
         state = { ...state, ...change }
         emit()
       }
+      /**
+       * A press of the user took away or replaced what had the focus. The first of
+       * `places` that is on the screen gets it with this change, or nothing does:
+       * a tab that is not visible has no use for it later (TB-12, TB-18).
+       */
+      const setWithFocus = (change, ...places) => {
+        if (!isOnScreen) return set(change)
+        focusWish = places
+        return set({ ...change, focusNumber: state.focusNumber + 1 })
+      }
       const isOn = () => status.getSnapshot().part === 'on'
       const versionShown = () => (state.meta?.phase === 'ready' ? state.selected.version ?? latestOf(state.meta.value) : undefined)
       const isSourceShown = () => state.view === 'source' || status.getSnapshot().pageAllowed !== true
 
+      /** @returns {Promise<boolean>} false when it has to be asked again. The same for `loadMeta`. */
       async function loadSource() {
         const version = versionShown()
-        if (version === undefined || !isSourceShown()) return
+        if (version === undefined || !isSourceShown()) return true
         const { id } = state.selected
-        if (state.source?.id === id && state.source.version === version && state.source.phase !== 'error') return
+        if (state.source?.id === id && state.source.version === version && (state.source.phase !== 'error' || isFinal(state.source.code))) return true
         const source = { id, version, phase: 'loading' }
         set({ source })
         const answer = await ask('source', { query: { id, v: version }, as: 'text' })
-        if (state.source !== source) return
+        if (state.source !== source) return true
         set({ source: answer.ok ? { id, version, phase: 'ready', text: answer.value } : { id, version, phase: 'error', code: answer.code } })
+        return answer.ok || isFinal(answer.code)
       }
 
       async function loadMeta() {
         const { selected } = state
-        if (selected === null) return
+        if (selected === null) return true
+        metaNumber += 1
+        const number = metaNumber
         const answer = await ask('meta', { query: { id: selected.id } })
-        if (state.selected?.id !== selected.id) return
+        // Only the last question counts: an earlier answer can be older than what is on view.
+        if (number !== metaNumber || state.selected?.id !== selected.id) return false
         if (!answer.ok || !isMeta(answer.value)) {
           const code = answer.ok ? 'unknown' : answer.code
           // A lost connection does not take away what is on view.
           if (code === 'unreachable' && state.meta.phase === 'ready') set({ notice: { code, isOfRead: true } })
           else set({ meta: { phase: 'error', code }, isShown: false, confirm: null })
-          return
+          return isFinal(code)
         }
         const meta = { phase: 'ready', value: answer.value }
         const { version } = state.selected
         // The newest version, and one that does not exist, mean: follow the newest.
         const isPinned = version !== latestOf(answer.value) && answer.value.versions.some(({ n }) => n === version)
         set({ meta, selected: { id: selected.id, version: isPinned ? version : null } })
-        await loadSource()
+        return loadSource()
       }
 
+      /** @returns {Promise<boolean>} true when the list and the open artifact are up to date. */
       async function readAll() {
+        let isRead
         do {
           isStale = false
-          if (state.notice?.isOfRead) set({ notice: null })
           const number = await ask('revision')
-          if (number.ok) revision = number.value?.revision
           const answer = await ask('list', { query: { session: sessionId } })
-          if (answer.ok && Array.isArray(answer.value?.items)) {
+          const isList = answer.ok && Array.isArray(answer.value?.items)
+          if (isList) {
             const { items, totalBytes, maxBytes } = answer.value
             set({ list: { phase: 'ready', items: items.filter((row) => isObject(row) && isId(row.id)), totalBytes, maxBytes } })
           } else if (state.list.phase !== 'ready') set({ list: { ...state.list, phase: 'error', code: answer.ok ? 'unknown' : answer.code } })
           else set({ notice: { code: answer.ok ? 'unknown' : answer.code, isOfRead: true } })
-          await loadMeta()
+          const isMetaRead = await loadMeta()
+          isRead = number.ok && isList && isMetaRead
+          // Without the number the next look finds a change, and reads again.
+          revision = isRead ? number.value?.revision : undefined
+          if (isRead && state.notice?.isOfRead) set({ notice: null })
         } while (isStale)
         reading = undefined
+        return isRead
       }
 
       /** Read the change number, then the list and the open artifact. Calls that come meanwhile become one more round. */
       function refresh() {
-        if (!isOn()) return Promise.resolve()
+        if (!isOn()) return Promise.resolve(false)
         if (reading === undefined) reading = readAll()
         else isStale = true
         return reading
@@ -403,30 +440,42 @@ window.__ModuleLoader__.load({
       }
 
       function select(id, version, isShown) {
-        wantsFocus = true
-        set({ selected: { id, version }, meta: { phase: 'loading' }, view: 'page', isShown, source: null, confirm: null, isDownloadNoteOpen: false, notice: null })
+        setWithFocus({ selected: { id, version }, meta: { phase: 'loading' }, view: 'page', isShown, source: null, confirm: null, isDownloadNoteOpen: false, notice: null }, 'heading')
         return loadMeta()
       }
 
-      async function restore({ id, version, baseVersion }) {
+      /**
+       * The end of a change. The user may have gone on meanwhile, so the notice comes only
+       * where `isHere`, and the focus moves only from the question that is still there.
+       */
+      function endChange(confirm, isHere, { notice, ...change }, ...places) {
+        const isAsked = state.confirm === confirm
+        const end = { ...change, isBusy: false, ...(isAsked && { confirm: null }), ...(isHere && { notice }) }
+        if (isAsked) setWithFocus(end, ...places)
+        else set(end)
+      }
+
+      async function restore(confirm) {
+        const { id, version, baseVersion } = confirm
         const answer = await ask('restore', { body: { id, version, baseVersion } })
         // The new version is read first, so the page on view changes only once.
-        await refresh()
+        const isRead = await refresh()
         const isNew = answer.ok && isVersionNumber(answer.value?.version) && answer.value.version !== baseVersion
         let notice = { code: answer.code }
         if (answer.ok) notice = isNew ? { text: 'restore.done', values: { version: answer.value.version } } : { text: 'restore.unchanged' }
-        set({ isBusy: false, confirm: null, notice, ...(answer.ok && state.selected?.id === id && { selected: { id, version: null } }) })
+        const isHere = state.selected?.id === id
+        endChange(confirm, isHere, { notice: { ...notice, isOfRead: !isRead }, ...(answer.ok && isHere && { selected: { id, version: null } }) }, 'notice', 'heading')
         await loadSource()
       }
 
-      async function remove({ id }) {
+      async function remove(confirm) {
+        const { id } = confirm
         const answer = await ask('delete', { body: { id } })
         const isOpen = answer.ok && state.selected?.id === id
-        if (answer.ok) wantsFocus = true
-        set({
-          isBusy: false, confirm: null, notice: answer.ok ? { text: 'delete.done' } : { code: answer.code },
-          ...(isOpen && { selected: null, meta: null, isShown: false, source: null }),
-        })
+        endChange(confirm, isOpen || state.selected === null || state.selected.id === id, {
+          notice: answer.ok ? { text: 'delete.done' } : { code: answer.code },
+          ...(isOpen && { selected: null, meta: null, isShown: false, source: null, isDownloadNoteOpen: false }),
+        }, answer.ok ? 'heading' : 'notice', 'heading')
         await refresh()
       }
 
@@ -435,6 +484,11 @@ window.__ModuleLoader__.load({
         getSnapshot: () => state,
         refresh,
         versionShown,
+
+        setOnScreen(isIt) {
+          isOnScreen = isIt
+          if (!isIt) focusWish = []
+        },
 
         /** Called on every change of what the user sees and of the run. */
         setActivity(next) {
@@ -454,21 +508,33 @@ window.__ModuleLoader__.load({
           if (isObject(params) && isId(params.id)) select(params.id, isVersionNumber(params.version) ? params.version : null, true)
         },
 
-        /** True once after a press that replaced the view, so the focus is not lost. */
+        /** The places that may get the focus, given once. */
         takeFocus() {
-          const isWanted = wantsFocus
-          wantsFocus = false
-          return isWanted
+          const places = focusWish
+          focusWish = []
+          return places
         },
 
         open: (id) => select(id, null, true),
         back() {
-          wantsFocus = true
-          set({ selected: null, meta: null, isShown: false, source: null, confirm: null, isDownloadNoteOpen: false, notice: null })
+          setWithFocus({ selected: null, meta: null, isShown: false, source: null, confirm: null, isDownloadNoteOpen: false, notice: null }, 'heading')
+        },
+        /** "Try again" goes away when it works, so the focus moves to what stays. */
+        retry() {
+          setWithFocus({}, 'heading')
+          return refresh()
         },
         retryMeta() {
-          set({ meta: { phase: 'loading' } })
+          setWithFocus({ meta: { phase: 'loading' } }, 'heading')
           return loadMeta()
+        },
+        retrySource() {
+          setWithFocus({ source: null }, 'heading')
+          return loadSource()
+        },
+        retryStatus() {
+          setWithFocus({}, 'tab')
+          return status.load()
         },
         setFilter: (filter) => set({ filter }),
         setView(view) {
@@ -479,17 +545,24 @@ window.__ModuleLoader__.load({
           set({ selected: { id: state.selected.id, version: version === latestOf(state.meta.value) ? null : version }, isShown: !isSourceShown(), confirm: null, notice: null })
           return loadSource()
         },
-        loadSource,
-        showPage: () => set({ isShown: true }),
-        setDownloadNote: (isOpen) => set({ isDownloadNoteOpen: isOpen }),
+        showLatest() {
+          this.setVersion(latestOf(state.meta.value))
+          setWithFocus({}, 'version')
+        },
+        /** The focus stays outside the page, which could read what is typed. */
+        showPage: () => setWithFocus({ isShown: true }, 'view-page'),
+        setDownloadNote: (isOpen) => setWithFocus({ isDownloadNoteOpen: isOpen }, isOpen ? 'download-note' : 'download'),
 
         /** First press: only says what will happen (TB-7). */
         askRestore() {
           const { id, title } = state.meta.value
-          set({ confirm: { kind: 'restore', id, title, version: versionShown(), baseVersion: latestOf(state.meta.value) }, notice: null })
+          setWithFocus({ confirm: { kind: 'restore', id, title, version: versionShown(), baseVersion: latestOf(state.meta.value) }, notice: null }, 'confirm')
         },
-        askDelete(id, title, version) { set({ confirm: { kind: 'delete', id, title, version }, notice: null }) },
-        cancel: () => set({ confirm: null }),
+        askDelete(id, title, version) { setWithFocus({ confirm: { kind: 'delete', id, title, version }, notice: null }, 'confirm') },
+        cancel() {
+          const { kind, id } = state.confirm
+          setWithFocus({ confirm: null }, `${kind}-${id}`, 'heading')
+        },
         /** Second press: does what the first one showed. */
         confirm() {
           const { confirm, isBusy } = state
@@ -545,26 +618,37 @@ window.__ModuleLoader__.load({
     }
 
     const useStore = (store) => React.useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
-    const Button = ({ style = S.button, children, ...props }) => h('button', { type: 'button', style, ...props }, children)
+    /** `place` is the ref by which the tab can give a button the focus. */
+    const Button = ({ style = S.button, place, children, ...props }) => h('button', { type: 'button', ref: place, style, ...props }, children)
     const Small = ({ children }) => h('p', { style: S.small }, children)
 
-    /** Takes the focus when a press of the user made it appear. */
-    function useFocusOnce(isWanted) {
-      const ref = React.useRef(null)
-      React.useEffect(() => { if (isWanted()) ref.current?.focus() }, [])
-      return ref
+    /**
+     * The places of a tab that can get the focus, by their names.
+     * @returns {(name: string) => {current: object|null}} the ref of a place.
+     */
+    function useFocusPlaces(tab, focusNumber) {
+      const places = React.useRef(new Map()).current
+      const placeOf = (name) => {
+        if (!places.has(name)) places.set(name, { current: null })
+        return places.get(name)
+      }
+      React.useEffect(() => {
+        tab.takeFocus().map((name) => placeOf(name).current).find((element) => element !== null)?.focus()
+      }, [tab, focusNumber])
+      return placeOf
     }
 
     // ---- parts of the tab ----
 
     /** A state with its text and its next step. */
-    function Message({ text, isError = false, children }) {
-      return h('div', { style: isError ? S.errorBox : S.box, role: isError ? 'alert' : 'status' }, h('p', { style: S.text }, text), children && h('div', { style: S.wrap }, children))
+    function Message({ text, place, isError = false, children }) {
+      return h('div', { ref: place, tabIndex: place && -1, style: isError ? S.errorBox : S.box, role: isError ? 'alert' : 'status' }, h('p', { style: S.text }, text), children && h('div', { style: S.wrap }, children))
     }
 
-    function Notice({ t, notice }) {
+    function Notice({ t, tab, placeOf, notice }) {
       if (notice === null) return null
-      return h(Message, { text: notice.code === undefined ? t(notice.text, notice.values) : errorText(notice.code, t), isError: notice.code !== undefined })
+      return h(Message, { place: placeOf('notice'), text: notice.code === undefined ? t(notice.text, notice.values) : errorText(notice.code, t), isError: notice.code !== undefined },
+        notice.isOfRead && h(Button, { onClick: () => tab.retry() }, t('try-again')))
     }
 
     /** EN-4: why no page is shown here, and what is possible meanwhile. */
@@ -577,10 +661,9 @@ window.__ModuleLoader__.load({
     }
 
     /** The second step of restore and delete. */
-    function Confirm({ t, tab, confirm, isBusy }) {
-      const ref = useFocusOnce(() => true)
+    function Confirm({ t, tab, placeOf, confirm, isBusy }) {
       const isDelete = confirm.kind === 'delete'
-      return h('div', { ref, tabIndex: -1, role: 'group', 'aria-label': t(confirm.kind), style: isDelete ? S.errorBox : S.warnBox },
+      return h('div', { ref: placeOf('confirm'), tabIndex: -1, role: 'group', 'aria-label': t(confirm.kind), style: isDelete ? S.errorBox : S.warnBox },
         h('strong', null, h(Name, { text: confirm.title ?? confirm.id })),
         h('p', { style: S.text }, isDelete ? t('delete.ask') : t('restore.ask', { version: confirm.version })),
         isDelete && confirm.version !== undefined && h(Small, null, t('delete.newest', { version: confirm.version })),
@@ -590,12 +673,12 @@ window.__ModuleLoader__.load({
     }
 
     /** One artifact of the list. A row that cannot be opened says why. */
-    function Row({ t, tab, state, row, hasFolder }) {
+    function Row({ t, tab, placeOf, state, row, hasFolder }) {
       if (row.newerFormat) return h('li', { style: S.box }, h('span', null, t('row.newer')), h(Small, null, h(Name, { text: row.id })))
       if (row.damaged) {
         const isAsked = state.confirm?.id === row.id
         return h('li', { style: S.box }, h('span', null, t('row.damaged')), h(Small, null, h(Name, { text: row.id })),
-          isAsked ? h(Confirm, { t, tab, confirm: state.confirm, isBusy: state.isBusy }) : h('div', null, h(Button, { onClick: () => tab.askDelete(row.id) }, t('delete'))))
+          isAsked ? h(Confirm, { t, tab, placeOf, confirm: state.confirm, isBusy: state.isBusy }) : h('div', null, h(Button, { place: placeOf(`delete-${row.id}`), onClick: () => tab.askDelete(row.id) }, t('delete'))))
       }
       const facts = [t('row.version', { version: row.version }), bytesText(row.bytes, t), timeText(row.updatedAt, t)]
       if (row.kind === 'report') facts.unshift(t('row.report'))
@@ -607,8 +690,7 @@ window.__ModuleLoader__.load({
     /** This workspace first, then the newest; rows without data last (TB-5). */
     const sortRows = (rows) => [...rows].sort((a, b) => Number(b.here === true) - Number(a.here === true) || String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? '')))
 
-    function List({ t, tab, state, status }) {
-      const ref = useFocusOnce(tab.takeFocus)
+    function List({ t, tab, placeOf, state, status }) {
       const { list, filter } = state
       const isUnknown = list.items.some((row) => row.here === null)
       const isAll = isUnknown || filter === 'all'
@@ -616,14 +698,14 @@ window.__ModuleLoader__.load({
       const choice = (value, text) => h(Button, { style: filter === value ? S.pressed : S.button, 'aria-pressed': filter === value, onClick: () => tab.setFilter(value) }, text)
       let body
       if (list.phase === 'loading') body = h(Message, { text: t('loading') })
-      else if (list.phase === 'error') body = h(Message, { text: errorText(list.code, t), isError: true }, h(Button, { onClick: () => tab.refresh() }, t('try-again')))
+      else if (list.phase === 'error') body = h(Message, { text: errorText(list.code, t), isError: true }, h(Button, { onClick: () => tab.retry() }, t('try-again')))
       else if (rows.length === 0) body = h(Message, { text: t(list.items.length === 0 ? 'list.empty' : 'list.empty-here') })
-      else body = h('ul', { style: S.list, 'aria-label': t('list.label') }, rows.map((row) => h(Row, { key: row.id, t, tab, state, row, hasFolder: isAll })))
+      else body = h('ul', { style: S.list, 'aria-label': t('list.label') }, rows.map((row) => h(Row, { key: row.id, t, tab, placeOf, state, row, hasFolder: isAll })))
       const isReady = list.phase === 'ready'
       return h(React.Fragment, null,
-        h('h2', { ref, tabIndex: -1, style: S.heading }, t('tab.title')),
+        h('h2', { ref: placeOf('heading'), tabIndex: -1, style: S.heading }, t('tab.title')),
         h(EngineNote, { t, status }),
-        h(Notice, { t, notice: state.notice }),
+        h(Notice, { t, tab, placeOf, notice: state.notice }),
         isReady && list.items.length > 0 && (isUnknown
           ? h(Small, null, t('list.unknown-folder'))
           : h('div', { style: S.wrap, role: 'group', 'aria-label': t('list.filter') }, choice('here', t('list.here')), choice('all', t('list.all', { count: list.items.length })))),
@@ -634,7 +716,7 @@ window.__ModuleLoader__.load({
 
     function Source({ t, tab, source }) {
       if (source === null || source.phase === 'loading') return h(Message, { text: t('loading') })
-      if (source.phase === 'error') return h(Message, { text: errorText(source.code, t), isError: true }, h(Button, { onClick: () => tab.loadSource() }, t('try-again')))
+      if (source.phase === 'error') return h(Message, { text: errorText(source.code, t), isError: true }, h(Button, { onClick: () => tab.retrySource() }, t('try-again')))
       return h(React.Fragment, null,
         source.text.length > SOURCE_SHOWN && h(Small, null, t('source.cut')),
         h('pre', { style: S.source, tabIndex: 0, role: 'region', 'aria-label': t('source.label') }, shown(source.text, SOURCE_SHOWN)))
@@ -650,45 +732,44 @@ window.__ModuleLoader__.load({
     }
 
     /** TB-9: the first press says what a file lacks; later ones download at once. */
-    function Download({ t, tab, isNoteOpen, memory, address }) {
-      const link = (text) => h('a', { style: S.button, href: address, download: '', onClick: () => { memory.isNoteSeen = true } }, text)
+    function Download({ t, tab, placeOf, isNoteOpen, memory, address }) {
+      const link = (text, ref) => h('a', { ref, style: S.button, href: address, download: '', onClick: () => { memory.isNoteSeen = true } }, text)
       if (isNoteOpen) {
-        return h('div', { style: { ...S.warnBox, flexBasis: '100%' }, role: 'group', 'aria-label': t('download') },
+        return h('div', { ref: placeOf('download-note'), tabIndex: -1, style: { ...S.warnBox, flexBasis: '100%' }, role: 'group', 'aria-label': t('download') },
           h('p', { style: S.text }, t('download.note')),
           h('div', { style: S.wrap }, link(t('download.go')), h(Button, { onClick: () => tab.setDownloadNote(false) }, t('cancel'))))
       }
-      return memory.isNoteSeen ? link(t('download')) : h(Button, { onClick: () => tab.setDownloadNote(true) }, t('download'))
+      return memory.isNoteSeen ? link(t('download'), placeOf('download')) : h(Button, { place: placeOf('download'), onClick: () => tab.setDownloadNote(true) }, t('download'))
     }
 
-    function Versions({ t, tab, versions, version }) {
+    function Versions({ t, tab, placeOf, versions, version }) {
       const latest = versions.at(-1).n
       const nameOf = ({ n, createdAt, restoredFrom }) => t('version.option', { version: n, when: timeText(createdAt, t) })
         + (isVersionNumber(restoredFrom) ? t('version.by-user', { from: restoredFrom }) : '') + (n === latest ? t('version.latest') : '')
       return h(React.Fragment, null,
         h('label', { style: S.wrap }, t('version.label'),
-          h('select', { style: S.select, value: String(version), onChange: (event) => tab.setVersion(Number(event.target.value)) },
+          h('select', { ref: placeOf('version'), style: S.select, value: String(version), onChange: (event) => tab.setVersion(Number(event.target.value)) },
             [...versions].reverse().map((entry) => h('option', { key: entry.n, value: String(entry.n) }, nameOf(entry))))),
         version !== latest && h('div', { style: S.wrap, role: 'status' }, h('span', null, t('version.older', { version, latest })),
-          h(Button, { onClick: () => tab.setVersion(latest) }, t('version.show-latest'))))
+          h(Button, { onClick: () => tab.showLatest() }, t('version.show-latest'))))
     }
 
-    function Detail({ t, tab, state, status, memory }) {
-      const ref = useFocusOnce(tab.takeFocus)
+    function Detail({ t, tab, placeOf, state, status, memory }) {
       const { meta, selected, confirm } = state
       const isReady = meta.phase === 'ready'
       const row = state.list.items.find(({ id }) => id === selected.id)
       const title = isReady ? meta.value.title : row?.title ?? selected.id
       const top = [
         h('div', { key: 'back' }, h(Button, { onClick: () => tab.back() }, '← ', t('back'))),
-        h('h2', { key: 'title', ref, tabIndex: -1, style: S.heading }, h(Name, { text: title })),
+        h('h2', { key: 'title', ref: placeOf('heading'), tabIndex: -1, style: S.heading }, h(Name, { text: title })),
         h('p', { key: 'line', style: S.small }, t('made-by-agent')),
       ]
-      const confirmBox = confirm !== null && h(Confirm, { t, tab, confirm, isBusy: state.isBusy })
+      const confirmBox = confirm !== null && h(Confirm, { t, tab, placeOf, confirm, isBusy: state.isBusy })
       if (meta.phase === 'loading') return h(React.Fragment, null, top, h(Message, { text: t('loading') }))
       if (!isReady) {
-        return h(React.Fragment, null, top, h(Notice, { t, notice: state.notice }),
+        return h(React.Fragment, null, top, h(Notice, { t, tab, placeOf, notice: state.notice }),
           h(Message, { text: errorText(meta.code, t), isError: true },
-            meta.code === 'damaged' && confirm === null && h(Button, { onClick: () => tab.askDelete(selected.id, title) }, t('delete')),
+            meta.code === 'damaged' && confirm === null && h(Button, { place: placeOf(`delete-${selected.id}`), onClick: () => tab.askDelete(selected.id, title) }, t('delete')),
             !['damaged', 'newer-format', 'not-found'].includes(meta.code) && h(Button, { onClick: () => tab.retryMeta() }, t('try-again'))),
           confirmBox)
       }
@@ -697,19 +778,27 @@ window.__ModuleLoader__.load({
       const version = tab.versionShown()
       const isSource = state.view === 'source' || !status.pageAllowed
       const query = { id: selected.id, v: version }
-      const choice = (value, text) => h(Button, { style: state.view === value ? S.pressed : S.button, 'aria-pressed': state.view === value, onClick: () => tab.setView(value) }, text)
+      const choice = (value, text) => h(Button, { place: placeOf(`view-${value}`), style: state.view === value ? S.pressed : S.button, 'aria-pressed': state.view === value, onClick: () => tab.setView(value) }, text)
       return h(React.Fragment, null, top,
-        h(EngineNote, { t, status }),
-        h(Versions, { t, tab, versions, version }),
+        !status.pageAllowed && h(Small, null, t('engine.short')),
+        h(Versions, { t, tab, placeOf, versions, version }),
         h('div', { style: S.wrap },
           status.pageAllowed && h('span', { style: S.wrap, role: 'group', 'aria-label': t('view.label') }, choice('page', t('view.page')), choice('source', t('view.source'))),
           status.pageAllowed && h('a', { style: S.button, href: addressOf('page', query), target: '_blank', rel: 'noopener noreferrer' }, t('page.new-tab')),
-          h(Download, { t, tab, isNoteOpen: state.isDownloadNoteOpen, memory, address: addressOf('download', query) }),
-          version !== latest && h(Button, { onClick: () => tab.askRestore() }, t('restore')),
-          h(Button, { onClick: () => tab.askDelete(selected.id, title, latest) }, t('delete'))),
+          h(Download, { t, tab, placeOf, isNoteOpen: state.isDownloadNoteOpen, memory, address: addressOf('download', query) }),
+          version !== latest && h(Button, { place: placeOf(`restore-${selected.id}`), onClick: () => tab.askRestore() }, t('restore')),
+          h(Button, { place: placeOf(`delete-${selected.id}`), onClick: () => tab.askDelete(selected.id, title, latest) }, t('delete'))),
         confirm !== null && h(React.Fragment, { key: `${confirm.kind}-${confirm.version}` }, confirmBox),
-        h(Notice, { t, notice: state.notice }),
+        h(Notice, { t, tab, placeOf, notice: state.notice }),
         isSource ? h(Source, { t, tab, source: state.source }) : h(Page, { t, tab, state, status, address: addressOf('page', query) }))
+    }
+
+    /** The part is not on: why, and what the host noted when it started. */
+    function PartMessage({ t, tab, status }) {
+      const { part, isSwitchedOff, warnings } = status
+      return h(React.Fragment, null,
+        h(Message, { text: t(part === 'off' && !isSwitchedOff ? 'part.refused' : `part.${part}`), isError: part !== 'off' || !isSwitchedOff }, h(Button, { onClick: () => tab.retryStatus() }, t('check-again'))),
+        warnings.length > 0 && h('div', { style: S.box }, h(Small, null, t('part.notes')), warnings.map((warning, index) => h('p', { key: index, style: S.text, lang: 'en' }, shown(warning, MESSAGE_SHOWN)))))
     }
 
     /**
@@ -725,6 +814,7 @@ window.__ModuleLoader__.load({
       const state = useStore(tab)
       const statusState = useStore(status)
       const isOn = statusState.part === 'on'
+      const placeOf = useFocusPlaces(tab, state.focusNumber)
       const [isAwake, setAwake] = React.useState(document.visibilityState !== 'hidden')
 
       React.useEffect(() => {
@@ -732,6 +822,10 @@ window.__ModuleLoader__.load({
         document.addEventListener('visibilitychange', onVisibility)
         return () => document.removeEventListener('visibilitychange', onVisibility)
       }, [])
+      React.useEffect(() => {
+        tab.setOnScreen(isVisible)
+        return () => tab.setOnScreen(false)
+      }, [tab, isVisible])
       React.useEffect(() => { if (isOn) tab.setActivity({ isVisible, isAwake, isRunning }) }, [tab, isOn, isVisible, isAwake, isRunning])
       React.useEffect(() => () => tab.setActivity({ isVisible: false, isRunning: false }), [tab])
       React.useEffect(() => { if (isOn) tab.navigate(navigation) }, [tab, isOn, navigation])
@@ -748,11 +842,11 @@ window.__ModuleLoader__.load({
 
       let body
       if (statusState.phase === 'loading') body = h(Message, { text: t('loading') })
-      else if (statusState.phase === 'error') body = h(Message, { text: errorText(statusState.code, t), isError: true }, h(Button, { onClick: () => status.load() }, t('try-again')))
-      else if (!isOn) body = h(Message, { text: t(`part.${statusState.part}`), isError: statusState.part !== 'off' }, h(Button, { onClick: () => status.load() }, t('check-again')))
-      else if (state.selected === null) body = h(List, { key: 'list', t, tab, state, status: statusState })
-      else body = h(Detail, { key: state.selected.id, t, tab, state, status: statusState, memory })
-      return h('div', { style: S.tab }, body)
+      else if (statusState.phase === 'error') body = h(Message, { text: errorText(statusState.code, t), isError: true }, h(Button, { onClick: () => tab.retryStatus() }, t('try-again')))
+      else if (!isOn) body = h(PartMessage, { t, tab, status: statusState })
+      else if (state.selected === null) body = h(List, { key: 'list', t, tab, placeOf, state, status: statusState })
+      else body = h(Detail, { key: state.selected.id, t, tab, placeOf, state, status: statusState, memory })
+      return h('div', { ref: placeOf('tab'), tabIndex: -1, style: S.tab }, body)
     }
 
     // ---- card ----
