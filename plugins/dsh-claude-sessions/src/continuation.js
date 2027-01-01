@@ -414,7 +414,7 @@ export function createLedger({ config, env, files, now, deadline = (ms) => Abort
   }
 
   /** What a failed file call answers: its own code only when the user can act on it. */
-  const failure = (result, message) => refused ?? (result.code === UNSAFE ? err(UNSAFE, 'another user can change the folder of the ledger') : err('ledger-write-failed', message))
+  const failure = (result, message) => refused ?? (result.code === UNSAFE ? err(UNSAFE, 'the folder of the ledger must belong to the user alone (mode 0700)') : err('ledger-write-failed', message))
 
   /** Replace the file with `change(current entries that were not disproved)`. Runs
    * inside the queue. */

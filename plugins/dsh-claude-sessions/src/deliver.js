@@ -488,7 +488,7 @@ function createLoader(services, count) {
     for (let step = 0; step < MAX_ANCESTORS; step++) last = parentOf(last) ?? last
     if (!isSubagent(last) || parentOf(last) !== undefined) return
     // The next agent tries again and does not wait for a read that hangs.
-    if (!await isInTime(linkStored(last, signal), signal)) parentReads.clear()
+    if (!await isInTime(linkStored(last, signal), signal) && !signal?.aborted) parentReads.clear()
   }
 
   /**
