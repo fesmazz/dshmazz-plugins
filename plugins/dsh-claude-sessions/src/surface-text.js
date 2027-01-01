@@ -209,7 +209,8 @@ export function restoreText({ children, warnings }) {
   return [
     `Linked sessions: ${children.filter(isThere).length} of ${children.length} are teammates of this Session.`,
     ...children.map(({ localId, name, status, message }) => `- ${localId} -> ${name}: ${status}${message === undefined ? '' : `. ${message}`}`),
-    ...(children.some(isThere) ? ['They are idle. To give one work, call send_message with its teammate name.'] : []),
+    ...(children.some(({ status }) => status === 'restored') ? ['Those with the status restored are idle.'] : []),
+    ...(children.some(isThere) ? ['To give a teammate work, call send_message with its name.'] : []),
     ...section('Warnings:', warningLines(warnings)),
   ].join('\n')
 }

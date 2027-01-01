@@ -44,7 +44,7 @@ test('every confirmed linked session becomes an idle teammate', async (t) => {
     assert.deepEqual([marker.role, marker.root, marker.rules], ['child', uuidOf(0), 'on'])
   }
   assert.match(done.text, /3 of 3 are teammates/)
-  assert.match(done.text, /They are idle/)
+  assert.match(done.text, /Those with the status restored are idle/)
 })
 
 test('the children start one after the other', async (t) => {

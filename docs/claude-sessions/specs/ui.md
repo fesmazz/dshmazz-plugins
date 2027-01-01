@@ -74,7 +74,7 @@ Registration is conditional: when `apply` finds a missing required service or th
 | `import <ref> [--cwd <path>] [--reimport] [--rules on\|off] [--children <ids>] [--yes]` | without `--yes`: the preview and "repeat with `--yes` to import"; the preview is kept in the preview cache under the agent and these exact options. With `--yes`: only if a live preview entry for the same reference and options exists (taken within `confirmTtlSeconds`), the command recomputes the key from a fresh scan and imports when it matches; with no live entry it shows the preview and stops, so an import is never made unseen. `--yes` skips nothing of the preview and proves no human: the command then asks the approval service as the tool does, and only `allowed-once` writes. While the agent is idle DSH cannot ask, so the command is refused with `approval-denied` and the preview stays valid. A transcript that has its Session already is answered without a question (7) |
 | `links [<ref>]` | as the links tool |
 | `restore [ids]` | as `claude_sessions_restore_links`, run by the user: confirmed ids restore without a second prompt; an id off the list needs its own preview, then `--yes`, then the answer of the user in the approval service (during a turn) |
-| `links reset <name>` | reset the message counter of one restored child (linked-sessions 6) |
+| `links reset <name>` | reset the message counter of one restored child (linked-sessions 6); an error when that name has no counted message |
 | `refresh` | reload the instruction pack for this Session (session-import 6.1) |
 | `hooks reset <stopGate>` | reset the stop-gate counter (hooks-policy 6.2) |
 | `help` | one screen of the above |

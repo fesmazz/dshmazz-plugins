@@ -146,7 +146,7 @@ test('the counts of many Sessions stay bounded', () => {
 })
 
 test('a search gives the charge of one transcript back before it opens the next', async (t) => {
-  const setup = await makeRestore(t, { config: { 'limits.maxNodes': 4000 } })
+  const setup = await makeRestore(t, { config: { 'limits.maxNodes': 3000 } })
   // Room for one table of lines and not for two.
   const agent = await setup.restart({ 'import.budgetBytes': 1024 * 1024 })
   const { hits } = await read(setup, { query: 'start' }, { agent })
