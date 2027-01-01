@@ -710,6 +710,7 @@ const fold = (text) => (FOLDS_CASE ? normalizeText(text).toLowerCase() : normali
 const MAX_PATH_CHARS = 8192
 /** Paths of one call that are looked at; a call with more counts as unresolved. */
 export const MAX_PATHS = 256
+const MAX_PATCH_PATH_CHARS = 256 * 1024
 /** Units for one comparison of a pattern segment with a name, and of two characters. */
 const SEGMENT_UNITS = 16
 const CHARACTER_UNITS = 4
@@ -801,17 +802,37 @@ function matchesSegments(pattern, path, meter) {
   return true
 }
 
-const PATCH_PATH_RE = /^\s*\*\*\* (?:Add File|Update File|Delete File|Move to):(.*)$/
-const PATCH_FRAME_RE = /^\*\*\* (?:Begin Patch|End Patch|End of File)\s*$/
+const PATCH_HEADERS = ['*** Add File: ', '*** Update File: ', '*** Delete File: ', '*** Move to: ']
+const PATCH_FRAMES = ['*** Begin Patch', '*** End Patch', '*** End of File']
+/** What the patch parser of DSH trims: unlike `trim` with U+0085 and without the byte order mark. */
+const WHITE_SPACE_RE = /\p{White_Space}/u
 
-/** The paths of an `apply_patch` input as written, or null when they are not all readable. */
+function trimWhiteSpace(text) {
+  let start = 0
+  let end = text.length
+  while (start < end && WHITE_SPACE_RE.test(text[start])) start++
+  while (end > start && WHITE_SPACE_RE.test(text[end - 1])) end--
+  return text.slice(start, end)
+}
+
+/**
+ * The paths of an `apply_patch` input as the patch parser of DSH reads them, or null
+ * when they are not all readable or are too many to look at.
+ */
 function patchPaths(input) {
   if (typeof input !== 'string') return null
   const paths = []
-  for (const line of input.split(/\r\n|[\n\r]/)) {
-    const path = PATCH_PATH_RE.exec(line)?.[1].trim()
-    if (path === undefined ? line.startsWith('***') && !PATCH_FRAME_RE.test(line) : path === '') return null
-    if (path !== undefined) paths.push(path)
+  let size = 0
+  for (const line of input.split(/\r?\n/)) {
+    const text = trimWhiteSpace(line)
+    const header = PATCH_HEADERS.find((start) => text.startsWith(start))
+    if (header === undefined) {
+      if (line.startsWith('***') && !PATCH_FRAMES.includes(text)) return null
+      continue
+    }
+    const path = text.slice(header.length)
+    size += path.length
+    if (paths.push(path) > MAX_PATHS || size > MAX_PATCH_PATH_CHARS) return null
   }
   return paths.length > 0 ? paths : null
 }
@@ -855,8 +876,7 @@ function absolutePatchPaths(call, cwd) {
   let entry = patchCache.get(call)
   if (entry === undefined || entry.input !== input || entry.cwd !== cwd) {
     const named = patchPaths(input)
-    const isReadable = named !== null && named.length <= MAX_PATHS
-    entry = { input, cwd, paths: isReadable ? named.map((path) => absolutePath(path, cwd)) : [null] }
+    entry = { input, cwd, paths: named === null ? [null] : named.map((path) => absolutePath(path, cwd)) }
     patchCache.set(call, entry)
   }
   return entry.paths
@@ -874,7 +894,8 @@ function matchesPath(specifier, call, ctx, meter) {
   if (call.name === 'apply_patch' && typeof call.arguments.input === 'string' && !spend(meter, call.arguments.input.length / 16)) return true
   const paths = pathsOf(call, ctx)
   if (paths.length === 0) return false
-  if (!spend(meter, specifier.length * SEGMENT_UNITS)) return true
+  const bases = (ctx.cwd?.length ?? 0) + (ctx.projectRoot?.length ?? 0)
+  if (!spend(meter, (specifier.length + bases) * SEGMENT_UNITS)) return true
   const patterns = absolutePatterns(specifier, ctx)?.map((pattern) => patternSegments(fold(pattern)))
   if (patterns === undefined) return true
   return paths.some((path) => {

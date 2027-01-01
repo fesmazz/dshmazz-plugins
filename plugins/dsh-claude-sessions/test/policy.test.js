@@ -194,6 +194,16 @@ test('the paths of a patch are resolved, up to the cap', async (t) => {
   assert.deepEqual([await ran(...many), await ran(...many, 'one-more')], [true, false])
 })
 
+test('a link before `..` leads to the rule on the real file', async (t) => {
+  const { tree, openImported, run } = makePolicy(t, { rules: { deny: ['Read(/secrets/**)', 'Edit(/secrets/**)'] }, files: { 'work/app/secrets/sub/x': 's', 'work/app/secrets/key': 's', 'work/app/dir/x': 's', 'work/app/free': 's' } })
+  symlinkSync('secrets/sub', join(tree.project, 'link'))
+  const agent = await openImported()
+  const reads = async (path) => (await run(agent, 'read', { file_path: path })).ran
+  for (const path of ['link/../key', 'dir/../link/../key', join(tree.project, 'dir') + '/../link/../key', 'link/../new', 'missing/../link/../key']) assert.equal(await reads(path), false, path)
+  assert.equal((await run(agent, 'apply_patch', { input: '*** Delete File: link/../key' })).ran, false)
+  for (const path of ['dir/../free', './free', 'dir/../new', 'a..b']) assert.equal(await reads(path), true, path)
+})
+
 test('a new file far below an existing directory is followed up to a limit', async (t) => {
   const { openImported, run } = makePolicy(t, { rules: { deny: ['Read(./secrets/**)'] } })
   const agent = await openImported()
