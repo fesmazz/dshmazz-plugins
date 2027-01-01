@@ -237,27 +237,33 @@ export function apply(ctx, config = {}) {
     }
   }
 
-  /** Candidate sessions: live ones, plus stored ones that were created or changed inside the window. */
+  /**
+   * Candidate sessions: live ones, plus stored ones that were created or changed inside
+   * the window or were read before, as not every storage of DSH tells when one changed.
+   * `headers` are those of all sessions.
+   */
   async function candidates(query, windowStart) {
     if (query !== undefined && typeof query.listSessions === 'function') {
       try {
         const [records, stored] = await Promise.all([query.listSessions(), storedSessions()])
         const list = []
+        const headers = []
         for (const record of Array.isArray(records) ? records : []) {
           const id = record?.header?.id
           if (typeof id !== 'string') continue
+          headers.push(record.header)
           const createdAt = typeof record.header.createdAt === 'number' ? record.header.createdAt : 0
           const live = record.live === true
           const snapshot = stored.get(id)
-          if (!live && createdAt < windowStart && !((await changedAt(snapshot?.location)) >= windowStart)) continue
+          if (!live && createdAt < windowStart && !cache.sessions.has(id) && !((await changedAt(snapshot?.location)) >= windowStart)) continue
           list.push({ id, live, createdAt, header: record.header, revision: snapshot?.revision })
         }
-        return list
+        return { list, headers }
       } catch {
         // The persistence backend failed; fall back to the live sessions below.
       }
     }
-    return liveSessions(ctx)
+    const list = liveSessions(ctx)
       .map((session) => ({
         id: sessionIdOf(session),
         live: true,
@@ -265,6 +271,7 @@ export function apply(ctx, config = {}) {
         header: session.header,
       }))
       .filter((candidate) => typeof candidate.id === 'string')
+    return { list, headers: list.map(({ id, header }) => ({ ...header, id })) }
   }
 
   function prune(windowStart) {
@@ -277,13 +284,13 @@ export function apply(ctx, config = {}) {
   }
 
   /** The totals of a session with those of its subagents, whose part is told apart. */
-  function sessionReport(sessionId, list, records, costOf) {
-    const family = familyOf(sessionId, list.map(({ id, header }) => ({ ...header, id })))
+  function sessionReport(sessionId, headers, records, costOf) {
+    const family = familyOf(sessionId, headers)
     const own = records.filter((record) => record.sessionId === sessionId)
     const ofSubagents = records.filter((record) => record.sessionId !== sessionId && family.has(record.sessionId))
     return {
       ...sumUsageRecords([...own, ...ofSubagents], { costOf }),
-      subagents: { count: family.size - 1, ...sumUsageRecords(ofSubagents, { costOf }) },
+      subagents: { count: new Set(ofSubagents.map((record) => record.sessionId)).size, ...sumUsageRecords(ofSubagents, { costOf }) },
     }
   }
 
@@ -294,12 +301,20 @@ export function apply(ctx, config = {}) {
     return [...requests].map(([model, count]) => ({ model, requests: count }))
   }
 
+  let building = Promise.resolve()
+  /** Reports are built one after the other: two at once would read and cache the same sessions for different ranges. */
+  function inTurn(build) {
+    const built = building.then(build)
+    building = built.catch(() => {})
+    return built
+  }
+
   async function buildReport(now, hours, sessionId) {
     const bucketMs = hours === 6 || hours === 12 ? HALF_HOUR_MS : hours === 48 ? 2 * HOUR_MS : HOUR_MS
     const end = Math.floor(now / bucketMs) * bucketMs + bucketMs
     const windowStart = end - hours * HOUR_MS
     const query = service(ctx, 'sessionQuery')
-    const list = await candidates(query, windowStart)
+    const { list, headers } = await candidates(query, windowStart)
     for (const group of chunks(list, READ_CONCURRENCY)) {
       await Promise.all(
         group.map(async (candidate) => {
@@ -336,7 +351,7 @@ export function apply(ctx, config = {}) {
     const breakdown = sessionBreakdown(records, metaById, costOf)
     const window = hourlyBuckets(records, { now, hours, bucketMs, costOf })
     const inWindow = records.filter((record) => record.time < end)
-    const session = sessionId === undefined ? null : sessionReport(sessionId, list, inWindow, costOf)
+    const session = sessionId === undefined ? null : sessionReport(sessionId, headers, inWindow, costOf)
     // Keep a stable legend/stack order for the shipped models; unknown models follow by size.
     const preferred = ['deepseek-v4-pro', 'deepseek-flash']
     window.models.sort((a, b) => {
@@ -370,7 +385,7 @@ export function apply(ctx, config = {}) {
     const cached = cache.reports.get(key)
     if (cached !== undefined && cached.value !== undefined && now - cached.at < REPORT_CACHE_MS) return Promise.resolve(cached.value)
     if (cached !== undefined && cached.pending !== undefined) return cached.pending
-    const pending = buildReport(now, hours, sessionId)
+    const pending = inTurn(() => buildReport(now, hours, sessionId))
       .then((value) => {
         cache.reports.set(key, { at: Date.now(), value, pending: undefined })
         return value

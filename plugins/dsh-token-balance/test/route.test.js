@@ -221,6 +221,50 @@ test('a session has the cost of its subagents, of every depth, and not that of a
   assert.equal(window.totals.totalTokens, 40)
 })
 
+test('a subagent counts when the one between it and the session was not used in the range', async () => {
+  const now = Date.now()
+  const headers = [
+    { id: 'main', createdAt: now - HOUR },
+    { id: 'child', createdAt: now - 90 * HOUR, origin: 'subagent', parentSession: 'main' },
+    { id: 'grandchild', createdAt: now - HOUR, origin: 'subagent', parentSession: 'child' },
+  ]
+  const sessionQuery = {
+    listSessions: async () => headers.map((header) => ({ header })),
+    readSession: async () => ({ events: [message(now - 1_000, 'deepseek-flash', usage(10))] }),
+  }
+  const { body: { session } } = await harness({ sessionQuery }).call('?sessionId=main')
+  assert.deepEqual([session.totalTokens, session.subagents.count], [20, 1])
+})
+
+test('two ranges that are asked for at the same time both count all of theirs', async () => {
+  const now = Date.now()
+  let waits = 20
+  const sessionQuery = {
+    listSessions: async () => [{ header: { id: 's', createdAt: now - 50 * HOUR }, live: true }],
+    readSession: async () => {
+      // The first read takes longer than the second.
+      await new Promise((resolve) => { setTimeout(resolve, waits); waits = 0 })
+      return { events: [message(now - 30 * HOUR, 'deepseek-flash', usage(100)), message(now - HOUR, 'deepseek-flash', usage(1))] }
+    },
+  }
+  const app = harness({ sessionQuery })
+  const [day, two] = await Promise.all([app.call('?hours=24'), app.call('?hours=48')])
+  assert.deepEqual([day.body.window.totals.totalTokens, two.body.window.totals.totalTokens], [1, 101])
+})
+
+test('a session that was read live counts to its end when the storage does not tell that it changed', async () => {
+  const now = Date.now()
+  let live = true
+  const sessionQuery = {
+    listSessions: async () => [{ header: { id: 's', createdAt: now - 90 * HOUR }, live }],
+    readSession: async () => ({ events: [message(now - HOUR, 'deepseek-flash', usage(live ? 1 : 5))] }),
+  }
+  const app = harness({ sessionQuery })
+  await app.call()
+  live = false
+  assert.equal((await app.call('?sessionId=a')).body.window.totals.totalTokens, 5)
+})
+
 test('a model without a price is named and adds no cost', async () => {
   const now = Date.now()
   const sessionQuery = {
