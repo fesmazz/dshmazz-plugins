@@ -23,7 +23,7 @@ export function makeProject(t, options = {}) {
     'store.dir': tree.store,
     ...options.config,
   }, { home: tree.home })
-  return { ...tree, config, seam: createSeam({ store: tree.store, userClaude: tree.userClaude }) }
+  return { ...tree, config, seam: createSeam({ store: tree.store, userClaude: tree.userClaude, toolResults: config['reader.readSidecars'] }) }
 }
 
 /** Locate the project of `cwd` and load its sections. */

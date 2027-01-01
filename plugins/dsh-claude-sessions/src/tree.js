@@ -22,6 +22,7 @@ import { buildGraph } from './links.js'
 import { buildModel } from './normalize.js'
 import { err, isErr, ok } from './result.js'
 import { toSeed } from './seed.js'
+import { TITLE_SIDECAR } from './store.js'
 import { classify } from './toolmap.js'
 
 registerCodes('tree', { 'not-previewed': 'warning' })
@@ -84,10 +85,59 @@ export async function scanTranscript({ store, config }, ref, admission) {
   }
 }
 
-/** Normalize a scanned transcript. The caller holds its charge. */
-export async function readTranscript({ store, config }, { ref, index, selection }, { window, signal }) {
+// ---- the files beside a transcript ----
+
+/**
+ * The state of a file beside a transcript, also of one that is not there: its text goes
+ * into the Session, so an approval is bound to it. The title is part of the state,
+ * because it is what the question to the user shows.
+ * @param {object} [title] - Result of `readCustomTitle`, for the title file only.
+ */
+const sidecarState = (name, stat, title) => ({
+  name,
+  identity: isErr(stat) ? [stat.code] : [stat.value.size, stat.value.mtimeMs, stat.value.ctimeMs, stat.value.dev, stat.value.ino],
+  title: title?.ok ? title.value : null,
+})
+
+/** The state now of the named files beside a transcript. */
+async function lookAtSidecars(store, ref, names) {
+  const states = []
+  for (const name of names) {
+    const stat = await store.statSidecar(ref, name)
+    states.push(sidecarState(name, stat, name === TITLE_SIDECAR ? await store.readCustomTitle(ref) : undefined))
+  }
+  return states
+}
+
+/** The two sidecar readers of a store, which keep in `seen` the first state of each file, by name. */
+function watchedSidecars(store, seen) {
+  // Looked at before the read: a change during it then shows as a newer change time.
+  const keep = (name, ...state) => { if (!seen.has(name)) seen.set(name, sidecarState(name, ...state)) }
+  return {
+    async readCustomTitle(ref) {
+      const stat = await store.statSidecar(ref, TITLE_SIDECAR)
+      const title = await store.readCustomTitle(ref)
+      keep(TITLE_SIDECAR, stat, title)
+      return title
+    },
+    async readSidecar(ref, name, options) {
+      keep(name, await store.statSidecar(ref, name))
+      return store.readSidecar(ref, name, options)
+    },
+  }
+}
+
+const namesOf = (sidecars) => sidecars.map(({ name }) => name)
+
+/**
+ * Normalize a scanned transcript. The caller holds its charge.
+ * @param {Map<string, object>} [options.sidecars] - gets the state of each file beside
+ *   the transcript that was looked up, by name.
+ */
+export async function readTranscript({ store, config }, { ref, index, selection }, { window, signal, sidecars = new Map() }) {
   // The normalizer reads line by line and has no signal of its own.
-  const reader = { ...store, readLine: async (...args) => (signal.aborted ? aborted() : store.readLine(...args)) }
+  const readLine = async (...args) => (signal.aborted ? aborted() : store.readLine(...args))
+  const reader = { ...store, ...watchedSidecars(store, sidecars), readLine }
   const model = await buildModel(reader, ref, index, selection, modelOptions(config, window))
   if (signal.aborted) return aborted()
   if (isErr(model)) {
@@ -308,14 +358,17 @@ export const optionsOf = ({ cwd = null, window = null, rules, reimport = false, 
 
 /**
  * The preview key (ui.md 6): everything that one confirmation is bound to.
- * A file is bound by its change time too, which no program can put back.
+ * A file is bound by its change time too, which no program can put back, and so is every
+ * file beside a transcript that its reading looks up.
  * @param {object} parts - `root`, `children` (the chosen ones), `skills`, `options`.
  * @returns {string} the token of the preview.
  */
 export function keyOf({ root, children, skills, options }) {
-  const file = ({ ref, size, mtimeMs, ctimeMs, head, cwd, policy }) => [ref.folderKey, ref.transcriptId, size, mtimeMs, ctimeMs, head, cwd, policy?.digest ?? null]
+  const file = ({ ref, size, mtimeMs, ctimeMs, head, cwd, policy, sidecars = [] }) => [
+    ref.folderKey, ref.transcriptId, size, mtimeMs, ctimeMs, head, cwd, policy?.digest ?? null, sidecars.map(({ name, identity, title }) => [name, identity, title]),
+  ]
   const text = JSON.stringify([
-    2, file(root),
+    3, file(root),
     children.map((child) => [child.localId, child.name, ...file(child)]).sort(([a], [b]) => (a < b ? -1 : 1)),
     skills.map(({ name, source, relPath }) => [name, source, relPath].join('\n')).sort(),
     { ...options, cwds: orderedEntries(options.cwds), map: orderedEntries(options.map) },
@@ -323,8 +376,8 @@ export function keyOf({ root, children, skills, options }) {
   return createHash('sha256').update(text).digest('base64url').slice(0, TOKEN_CHARS)
 }
 
-const rootPart = ({ ref, index }, cwd, policy) => ({ ref, size: index.size, mtimeMs: index.mtimeMs, ctimeMs: index.ctimeMs, head: index.headFingerprint, cwd, policy })
-const childPart = ({ localId, name, scanned, head, cwd, policy }) => ({ localId, name, ...rootPart(scanned, cwd, policy), head })
+const rootPart = ({ ref, index }, cwd, policy, sidecars) => ({ ref, size: index.size, mtimeMs: index.mtimeMs, ctimeMs: index.ctimeMs, head: index.headFingerprint, cwd, policy, sidecars })
+const childPart = ({ localId, name, scanned, head, cwd, policy }, sidecars) => ({ localId, name, ...rootPart(scanned, cwd, policy, sidecars), head })
 
 const skillEntriesOf = (pack) => cleanSkillEntries(pack.skills.map(({ name, source, relPath }) => ({ name, source, relPath })))
 
@@ -377,9 +430,11 @@ export async function previewTree(services, { ref, options, available }, admissi
   const charge = admission.reserve(readCharge(selectedBytes))
   if (isErr(charge)) return charge
   const window = options.window ?? undefined
-  const read = await readTranscript(services, scanned.value, { window, signal })
+  const seen = new Map()
+  const read = await readTranscript(services, scanned.value, { window, signal, sidecars: seen })
   if (isErr(read)) return read
   const model = read.value
+  const sidecars = [...seen.values()]
   // The lines of the root name its links, so it is read alone. What is left of it is
   // as small as the window, and its charge must not stand beside those of the scans.
   charge.value()
@@ -406,9 +461,11 @@ export async function previewTree(services, { ref, options, available }, admissi
   if (stats.noticeBytes > config['import.seedNoticeMaxBytes']) return tooLarge('The seed notice does not fit. Raise import.seedNoticeMaxBytes or choose fewer linked sessions.')
 
   const figures = new Map()
+  const childSidecars = new Map()
   let maskedInChildren = 0
   for (const child of admitted) {
-    const childModel = await readTranscript(services, child.scanned, { window, signal })
+    const seenByChild = new Map()
+    const childModel = await readTranscript(services, child.scanned, { window, signal, sidecars: seenByChild })
     if (isErr(childModel)) {
       if (signal.aborted || chosen.includes(child)) return { ...childModel, child: child.localId }
       tree.value.problems.set(child.localId, childModel.code)
@@ -418,11 +475,15 @@ export async function previewTree(services, { ref, options, available }, admissi
       ...seedOptions, sessionId: sessionIdFor(child.scanned.ref.transcriptId), cwdLocal: child.cwd ?? '/', role: 'child', root: ref.transcriptId,
     })
     figures.set(child.localId, figuresOf(childModel.value, childStats, child.scanned.selectedBytes))
+    childSidecars.set(child.localId, [...seenByChild.values()])
     if (chosen.includes(child)) maskedInChildren += maskedOf(childModel.value.diagnostics.warnings)
   }
 
+  const sidecarsOf = ({ localId }) => childSidecars.get(localId)
   return ok({
-    token: cwd === null ? null : keyOf({ root: rootPart(scanned.value, cwd, policyOf(pack.value)), children: chosen.map(childPart), skills, options }),
+    token: cwd === null ? null : keyOf({
+      root: rootPart(scanned.value, cwd, policyOf(pack.value), sidecars), children: chosen.map((child) => childPart(child, sidecarsOf(child))), skills, options,
+    }),
     root: { ...figuresOf(model, stats, selectedBytes), cwd: showCwd(mapped) },
     children: rowsOf(nodes, names, tree.value, figures),
     totals: { transcripts: 1 + chosen.length, selectedBytes: totalBytes, maxTreeBytes: config['links.maxTreeBytes'], masked: maskedOf(model.diagnostics.warnings) + maskedInChildren },
@@ -433,7 +494,13 @@ export async function previewTree(services, { ref, options, available }, admissi
     skillsLeftOut: config['skills.expose'] === 'imported' ? skills.length - stats.skills.length : 0,
     warnings: stats.warnings,
     // What an import needs to look at the same files again.
-    confirmed: { linked, children: chosen.map(({ localId, name, scanned: { ref: childRef }, recorded, userChoice }) => ({ localId, name, ref: childRef, recorded, userChoice })) },
+    confirmed: {
+      linked,
+      sidecars: namesOf(sidecars),
+      children: chosen.map((child) => ({
+        localId: child.localId, name: child.name, ref: child.scanned.ref, recorded: child.recorded, userChoice: child.userChoice, sidecars: namesOf(sidecarsOf(child)),
+      })),
+    },
   })
 }
 
@@ -450,18 +517,21 @@ async function recheckChild(services, child, signal) {
   const cwd = isErr(mapped) ? null : mapped.value.cwdLocal
   const policy = await childPolicy(services, cwd)
   if (isErr(policy)) return policy
-  return ok({ ...child, ...stat.value, head: probed.value[0].head, cwd, policy: policy.value })
+  const sidecars = await lookAtSidecars(store, child.ref, child.sidecars)
+  return ok({ ...child, ...stat.value, head: probed.value[0].head, cwd, policy: policy.value, sidecars })
 }
 
 /**
- * True when every file still has the size and the times it had.
+ * True when every transcript still has the size and the times it had, and every file
+ * beside it that was looked up the state it had.
  * @param {{store: object}} services
- * @param {{ref: object, size: number, mtimeMs: number, ctimeMs: number}[]} files - of `recheckTree`.
+ * @param {{ref: object, size: number, mtimeMs: number, ctimeMs: number, sidecars: object[]}[]} files - of `recheckTree`.
  */
 export async function areUnchanged({ store }, files) {
-  for (const { ref, size, mtimeMs, ctimeMs } of files) {
+  for (const { ref, size, mtimeMs, ctimeMs, sidecars } of files) {
     const { ok: isThere, value } = await store.stat(ref)
     if (!isThere || value.size !== size || value.mtimeMs !== mtimeMs || value.ctimeMs !== ctimeMs) return false
+    if (JSON.stringify(await lookAtSidecars(store, ref, namesOf(sidecars))) !== JSON.stringify(sidecars)) return false
   }
   return true
 }
@@ -469,14 +539,14 @@ export async function areUnchanged({ store }, files) {
 /**
  * Look at the files of a confirmed preview again.
  * @param {object} services - as for `previewTree`.
- * @param {{ref: object, options: object, children: object[]}} request -
- *   `children` of `confirmed` of the preview.
+ * @param {{ref: object, options: object, sidecars: string[], children: object[]}} request -
+ *   `sidecars` and `children` of `confirmed` of the preview.
  * @param {object} admission
  * @returns {Promise<object>} Result of `{ token, scanned, cwd, files }`; the token
  *   differs from that of the preview when anything changed, and `files` is for
  *   `areUnchanged` after the lines were read.
  */
-export async function recheckTree(services, { ref, options, children }, admission) {
+export async function recheckTree(services, { ref, options, sidecars, children }, admission) {
   const { config, seam, home, loadPack = loadProjectPack } = services
   const scanned = await scanTranscript(services, ref, admission)
   if (isErr(scanned)) return scanned
@@ -492,6 +562,6 @@ export async function recheckTree(services, { ref, options, children }, admissio
     checked.push(now.value)
   }
   if (admission.signal.aborted) return aborted()
-  const root = rootPart(scanned.value, cwd, policyOf(pack.value))
+  const root = rootPart(scanned.value, cwd, policyOf(pack.value), await lookAtSidecars(services.store, ref, sidecars))
   return ok({ token: keyOf({ root, children: checked, skills: skillEntriesOf(pack.value), options }), scanned: scanned.value, cwd, files: [root, ...checked] })
 }
