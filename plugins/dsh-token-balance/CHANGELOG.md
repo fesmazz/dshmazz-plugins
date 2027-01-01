@@ -1,5 +1,31 @@
 # Changelog — @fesmazz/dsh-token-balance
 
+## [1.4.0] - Unreleased
+
+### Security
+- The data route asks for the login of DSH and refuses requests from other sites on
+  every supported version. Before DSH 0.3 it answered without a login. Its address is
+  `/api/dsh-token-balance` now; the old one is gone.
+
+### Added
+- The cost of a session includes that of its subagents, and the hover summary says how
+  much they cost.
+- The call that writes the summary of a long session counts.
+- Models without a price in the rate table are named below the chart. Their tokens
+  count and their cost does not; before, they were priced as DeepSeek Flash. Earlier
+  names of Flash keep its price.
+- The service `tokenBalance` gives the balance to other plugins of the same DSH.
+
+### Changed
+- When the account has several wallets, the one in the currency of the prices is shown.
+- The panel follows the light and the dark theme.
+
+### Fixed
+- A forked session no longer counts the usage that it copied from its parent.
+- A session from before the window that was used inside it counts after a restart of DSH.
+- A stored session that was used again is read again.
+- A balance that cannot be read is said once, in normal size.
+
 ## [1.3.1] - 2026-11-08
 
 ### Changed

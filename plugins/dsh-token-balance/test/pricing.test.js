@@ -4,6 +4,7 @@ import test from 'node:test'
 import {
   DEFAULT_RATES,
   costOfUsage,
+  isPriced,
   isPeak,
   modelRates,
   normalizeRates,
@@ -81,8 +82,11 @@ test('costOfUsage is zero for malformed or empty usage', () => {
   assert.equal(costOfUsage(DEFAULT_RATES, 'deepseek-flash', MONDAY_PEAK, { inputTokens: -5 }), 0)
 })
 
-test('ratesFor and modelRates resolve unknown models to flash', () => {
+test('a model without a price has none, and an earlier name of Flash has the price of Flash', () => {
   assert.equal(modelRates(DEFAULT_RATES, 'deepseek-v4-pro'), DEFAULT_RATES.models['deepseek-v4-pro'])
-  assert.equal(modelRates(DEFAULT_RATES, 'nope'), DEFAULT_RATES.models['deepseek-flash'])
-  assert.equal(ratesFor(DEFAULT_RATES, 'nope', MONDAY_PEAK), DEFAULT_RATES.models['deepseek-flash'].peak)
+  assert.equal(modelRates(DEFAULT_RATES, 'deepseek-v4-flash-2026'), DEFAULT_RATES.models['deepseek-flash'])
+  assert.equal(ratesFor(DEFAULT_RATES, 'deepseek-v4-flash', MONDAY_PEAK), DEFAULT_RATES.models['deepseek-flash'].peak)
+  assert.deepEqual(['deepseek-flash', 'nope', 'deepseek-v4-flashy'].map((model) => isPriced(DEFAULT_RATES, model)), [true, false, false])
+  assert.equal(ratesFor(DEFAULT_RATES, 'nope', MONDAY_PEAK), undefined)
+  assert.equal(costOfUsage(DEFAULT_RATES, 'nope', MONDAY_PEAK, { inputTokens: 1_000_000 }), 0)
 })

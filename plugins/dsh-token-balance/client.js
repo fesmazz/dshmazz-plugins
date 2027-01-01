@@ -27,6 +27,7 @@ window.__ModuleLoader__.load({
       'preview.thisSession': 'This session',
       'preview.allSessions': 'All sessions',
       'preview.share': 'This session is {percent}% of the {hours}-hour cost.',
+      'preview.subagents': 'It includes {count} subagents: {cost}.',
       'preview.open': 'Open usage panel',
       'preview.empty': 'No usage in the last {hours}h.',
       'range.label': 'Time range',
@@ -62,6 +63,7 @@ window.__ModuleLoader__.load({
       'panel.tokensPer2h': 'Tokens per 2 hours',
       'panel.hint': 'Hover a bar for details',
       'panel.foot': 'Estimated from local sessions · DeepSeek list prices',
+      'panel.unpriced': 'Not in the cost, because the rate table has no price: {models}',
       'panel.updated': 'Updated {when}',
       'panel.loading': 'Loading usage…',
       'panel.empty': 'No usage in the selected window.',
@@ -99,6 +101,7 @@ window.__ModuleLoader__.load({
       'preview.thisSession': '本次会话',
       'preview.allSessions': '全部会话',
       'preview.share': '本次会话占 {hours} 小时费用的 {percent}%。',
+      'preview.subagents': '其中 {count} 个子代理：{cost}。',
       'preview.open': '打开用量面板',
       'preview.empty': '最近 {hours} 小时内无用量。',
       'range.label': '时间范围',
@@ -134,6 +137,7 @@ window.__ModuleLoader__.load({
       'panel.tokensPer2h': '每 2 小时 Token',
       'panel.hint': '悬停柱状图查看明细',
       'panel.foot': '根据本地会话与 DeepSeek 目录价估算',
+      'panel.unpriced': '价格表中没有价格，未计入费用：{models}',
       'panel.updated': '更新于 {when}',
       'panel.loading': '正在加载用量…',
       'panel.empty': '所选时间范围内无用量。',
@@ -159,6 +163,7 @@ window.__ModuleLoader__.load({
       secondary: 'var(--dsw-alias-label-secondary)',
       tertiary: 'var(--dsw-alias-label-tertiary)',
       caption: 'var(--dsw-alias-label-caption)',
+      base: 'var(--dsw-alias-bg-base)',
       border1: 'var(--dsw-alias-border-l1)',
       border2: 'var(--dsw-alias-border-l2)',
       hover: 'var(--dsw-alias-interactive-bg-hover)',
@@ -245,6 +250,10 @@ window.__ModuleLoader__.load({
       const step = steps.find((candidate) => fraction <= candidate) || 10
       return step * power
     }
+    /** False while the balance text is a message, which reads on its own. */
+    function hasAmount(balance) {
+      return balance != null && balance.configured !== false && !balance.error && Number.isFinite(Number(balance.total ?? NaN))
+    }
     function balanceTextOf(balance, t) {
       if (balance === null || balance === undefined) return undefined
       if (balance.configured === false) return t('dock.noKey')
@@ -284,7 +293,7 @@ window.__ModuleLoader__.load({
         const requestSession = state.sessionId
         state = { ...state, status: state.data === null ? 'loading' : 'refreshing' }
         emit()
-        let url = '/dsh-token-balance?hours=' + String(requestHours)
+        let url = '/api/dsh-token-balance?hours=' + String(requestHours)
         if (requestSession !== undefined) url += '&sessionId=' + encodeURIComponent(String(requestSession))
         return fetch(url, {
           headers: { accept: 'application/json' },
@@ -392,9 +401,9 @@ window.__ModuleLoader__.load({
       previewHead: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginBottom: '10px' },
       previewTitle: { color: C.primary, fontSize: '13px', fontWeight: 600 },
       caption: { color: C.caption, fontSize: '11px', lineHeight: '15px' },
-      range: { display: 'flex', gap: '2px', padding: '2px', borderRadius: '7px', background: 'rgba(255,255,255,.06)' },
+      range: { display: 'flex', gap: '2px', padding: '2px', borderRadius: '7px', background: C.hover },
       rangeButton: { border: 0, background: 'transparent', fontFamily: 'inherit', fontSize: '10px', lineHeight: '14px', padding: '2px 6px', borderRadius: '5px', color: C.caption, cursor: 'pointer' },
-      rangeButtonActive: { background: '#f1f3f5', color: '#151517', fontWeight: 600 },
+      rangeButtonActive: { background: C.primary, color: C.base, fontWeight: 600 },
       previewEmpty: { color: C.tertiary, fontSize: '12px', lineHeight: '18px', padding: '6px 0 2px' },
       previewTable: { marginTop: '6px' },
       previewThead: { display: 'grid', gridTemplateColumns: '1fr 84px 84px', gap: '6px', color: C.caption, fontSize: '9.5px', textAlign: 'right', paddingBottom: '4px', borderBottom: '0.5px solid ' + C.border1 },
@@ -420,16 +429,17 @@ window.__ModuleLoader__.load({
         lineHeight: '18px',
         fontVariantNumeric: 'tabular-nums',
       },
-      balanceBanner: { display: 'flex', alignItems: 'baseline', gap: '8px', background: '#101d29', border: '1px solid #24445f', borderRadius: '10px', padding: '8px 12px', margin: '10px 0' },
-      balanceBig: { fontSize: '34px', fontWeight: 800, letterSpacing: '-0.4px', color: '#7fd1ff', fontVariantNumeric: 'tabular-nums' },
-      balanceBannerLabel: { fontSize: '11px', color: '#8ea3b8' },
-      topUp: { marginLeft: 'auto', fontSize: '11px', color: '#8ea3b8', textDecoration: 'none', borderBottom: '1px dotted #4a6b85', paddingBottom: '1px' },
+      balanceBanner: { display: 'flex', alignItems: 'baseline', gap: '8px', background: C.hover, border: '1px solid ' + C.border1, borderRadius: '10px', padding: '8px 12px', margin: '10px 0' },
+      balanceBig: { fontSize: '34px', fontWeight: 800, letterSpacing: '-0.4px', color: C.blue, fontVariantNumeric: 'tabular-nums' },
+      balanceMessage: { fontSize: '13px', fontWeight: 600, color: C.secondary },
+      balanceBannerLabel: { fontSize: '11px', color: C.tertiary },
+      topUp: { marginLeft: 'auto', fontSize: '11px', color: C.tertiary, textDecoration: 'none', borderBottom: '1px dotted ' + C.border2, paddingBottom: '1px' },
       panelHead: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap' },
       balanceChip: { display: 'flex', alignItems: 'baseline', gap: '6px', color: C.caption, fontSize: '11px', whiteSpace: 'nowrap' },
       balanceValue: { color: C.primary, fontSize: '12px', fontWeight: 600 },
       tabs: { display: 'flex', gap: '2px', padding: '2px', borderRadius: '8px', background: C.hover, alignSelf: 'flex-start' },
       tab: { border: 0, borderRadius: '6px', padding: '4px 13px', background: 'transparent', color: C.tertiary, fontFamily: 'inherit', fontSize: '12px', lineHeight: '17px', fontWeight: 500, cursor: 'pointer', minWidth: '62px' },
-      tabActive: { background: 'var(--dsw-alias-label-primary)', color: 'var(--dsw-alias-bg-base)', fontWeight: 600 },
+      tabActive: { background: C.primary, color: C.base, fontWeight: 600 },
       stats: { display: 'flex', flexWrap: 'wrap', gap: '0', padding: '10px 0 12px', borderTop: '0.5px solid ' + C.border1, borderBottom: '0.5px solid ' + C.border1 },
       stat: { flex: '1 1 90px', minWidth: '90px', padding: '0 12px', borderLeft: '0.5px solid ' + C.border1, boxSizing: 'border-box' },
       statFirst: { paddingLeft: 0, borderLeft: 0 },
@@ -580,6 +590,9 @@ window.__ModuleLoader__.load({
                   share !== null
                     ? h('div', { style: S.previewNote }, t('preview.share', { percent: share.toFixed(1), hours: win.hours }))
                     : null,
+                  session !== null && session.subagents != null && session.subagents.count > 0
+                    ? h('div', { style: S.previewNote }, t('preview.subagents', { count: session.subagents.count, cost: formatCost(session.subagents.cost, currency) }))
+                    : null,
                 ),
         h(
           'div',
@@ -595,7 +608,7 @@ window.__ModuleLoader__.load({
       const data = state.data
       const parts = []
       const balance = balanceTextOf(data.balance, t)
-      if (balance !== undefined && balance !== '') parts.push(t('dock.balance') + ' ' + balance)
+      if (balance !== undefined && balance !== '') parts.push(hasAmount(data.balance) ? t('dock.balance') + ' ' + balance : balance)
       const win = data.window
       if (win != null && data.session != null) {
         const rangeHours = Number.isFinite(win.hours) ? win.hours : 24
@@ -936,7 +949,7 @@ window.__ModuleLoader__.load({
         const circumference = 2 * Math.PI * radius
         let offset = 0
         const segments = total <= 0
-          ? [h('circle', { key: 'empty', cx: center, cy: center, r: radius, fill: 'none', stroke: '#25405a', strokeWidth: band })]
+          ? [h('circle', { key: 'empty', cx: center, cy: center, r: radius, fill: 'none', stroke: C.border2, strokeWidth: band })]
           : data.map((row, index) => {
               const fraction = total > 0 ? row.cost / total : 0
               const dash = fraction * circumference
@@ -962,32 +975,32 @@ window.__ModuleLoader__.load({
           'div',
           { style: { position: 'relative', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px' } },
           hover !== null && hover.chart === label
-            ? h('div', { style: { position: 'absolute', top: 0, left: '50%', transform: 'translateX(-50%)', background: '#0b1622', border: '1px solid #25405a', borderRadius: '6px', padding: '3px 6px', fontSize: '10px', whiteSpace: 'nowrap', zIndex: 2 } },
+            ? h('div', { style: { position: 'absolute', top: 0, left: '50%', transform: 'translateX(-50%)', background: C.menu, border: '1px solid ' + C.border2, borderRadius: '6px', padding: '3px 6px', fontSize: '10px', whiteSpace: 'nowrap', zIndex: 2 } },
                 hover.name + ' · ' + formatCost(hover.cost, currency) + ' (' + hover.percent.toFixed(0) + '%)')
             : null,
           h('svg', { width: size, height: size, viewBox: '0 0 ' + size + ' ' + size, role: 'img', 'aria-label': label }, segments),
           h('div', { style: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '1px' } },
-            data.map((row, index) => h('div', { key: row.name, style: { display: 'flex', alignItems: 'center', gap: '4px', fontSize: '9.5px', color: '#b8c7d6' } },
+            data.map((row, index) => h('div', { key: row.name, style: { display: 'flex', alignItems: 'center', gap: '4px', fontSize: '9.5px', color: C.secondary } },
               h('span', { style: { width: '6px', height: '6px', borderRadius: '50%', background: palette[index % palette.length] } }),
               row.name,
-              total > 0 ? h('span', { style: { color: '#657a8f' } }, Math.round((row.cost / total) * 100) + '%') : null,
+              total > 0 ? h('span', { style: { color: C.caption } }, Math.round((row.cost / total) * 100) + '%') : null,
             )),
           ),
-          h('div', { style: { fontSize: '10px', color: '#8ea3b8' } }, label),
+          h('div', { style: { fontSize: '10px', color: C.tertiary } }, label),
         )
       }
       const rows = []
       for (const project of projects) {
-        rows.push(h('tr', { key: 'p-' + project.name, style: { borderTop: '1px solid #1e3349' } },
+        rows.push(h('tr', { key: 'p-' + project.name, style: { borderTop: '1px solid ' + C.border1 } },
           h('td', { style: { padding: '4px 6px', fontWeight: 600 } }, project.name),
-          h('td', { style: { padding: '4px 6px', color: '#657a8f', fontSize: '11px' } }, '—'),
+          h('td', { style: { padding: '4px 6px', color: C.caption, fontSize: '11px' } }, '—'),
           h('td', { style: { padding: '4px 6px', textAlign: 'right' } }, formatCost(project.cost, currency)),
           h('td', { style: { padding: '4px 6px', textAlign: 'right' } }, formatTokens(project.totalTokens)),
         ))
         for (const session of project.sessions) {
           rows.push(h('tr', { key: 's-' + session.id },
-            h('td', { style: { padding: '3px 6px 3px 20px', color: '#8ea3b8', fontSize: '11px' } }, session.title),
-            h('td', { style: { padding: '3px 6px', color: '#8ea3b8', fontSize: '10.5px' } }, t('kind.' + (session.kind ?? 'undefined'))),
+            h('td', { style: { padding: '3px 6px 3px 20px', color: C.tertiary, fontSize: '11px' } }, session.title),
+            h('td', { style: { padding: '3px 6px', color: C.tertiary, fontSize: '10.5px' } }, t('kind.' + (session.kind ?? 'undefined'))),
             h('td', { style: { padding: '3px 6px', textAlign: 'right', fontSize: '11px' } }, formatCost(session.cost, currency)),
             h('td', { style: { padding: '3px 6px', textAlign: 'right', fontSize: '11px' } }, formatTokens(session.totalTokens)),
           ))
@@ -995,14 +1008,14 @@ window.__ModuleLoader__.load({
       }
       return h(
         'div',
-        { style: { display: 'flex', flexDirection: 'column', gap: '8px', borderTop: '1px solid #1e3349', paddingTop: '10px' } },
+        { style: { display: 'flex', flexDirection: 'column', gap: '8px', borderTop: '1px solid ' + C.border1, paddingTop: '10px' } },
         h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: gutter + 'px', padding: '0 ' + sideMargin + 'px' } }, [donut(t('panel.byProject'), projects, projectPalette, donutSize, donutBand), donut(t('panel.byKind'), categories.map((category) => ({ ...category, name: t('kind.' + category.name) })), categoryPalette, donutSize, donutBand)]),
         h('table', { style: { width: '100%', borderCollapse: 'collapse', fontSize: '12px' } },
           h('thead', null, h('tr', null,
-            h('th', { style: { textAlign: 'left', padding: '4px 6px', fontSize: '10px', color: '#657a8f', textTransform: 'uppercase' } }, t('panel.project')),
-            h('th', { style: { textAlign: 'left', padding: '4px 6px', fontSize: '10px', color: '#657a8f', textTransform: 'uppercase' } }, t('panel.kind')),
-            h('th', { style: { textAlign: 'right', padding: '4px 6px', fontSize: '10px', color: '#657a8f', textTransform: 'uppercase' } }, t('panel.cost')),
-            h('th', { style: { textAlign: 'right', padding: '4px 6px', fontSize: '10px', color: '#657a8f', textTransform: 'uppercase' } }, t('panel.tokens')),
+            h('th', { style: { textAlign: 'left', padding: '4px 6px', fontSize: '10px', color: C.caption, textTransform: 'uppercase' } }, t('panel.project')),
+            h('th', { style: { textAlign: 'left', padding: '4px 6px', fontSize: '10px', color: C.caption, textTransform: 'uppercase' } }, t('panel.kind')),
+            h('th', { style: { textAlign: 'right', padding: '4px 6px', fontSize: '10px', color: C.caption, textTransform: 'uppercase' } }, t('panel.cost')),
+            h('th', { style: { textAlign: 'right', padding: '4px 6px', fontSize: '10px', color: C.caption, textTransform: 'uppercase' } }, t('panel.tokens')),
           )),
           h('tbody', null, rows),
         ),
@@ -1065,8 +1078,8 @@ window.__ModuleLoader__.load({
         h(
           'div',
           { key: 'balance', style: S.balanceBanner },
-          h('span', { style: S.balanceBig }, balanceText === undefined ? '—' : balanceText),
-          h('span', { style: S.balanceBannerLabel }, t('panel.balance')),
+          h('span', { style: data !== null && hasAmount(data.balance) ? S.balanceBig : S.balanceMessage }, balanceText === undefined ? '—' : balanceText),
+          data !== null && hasAmount(data.balance) ? h('span', { style: S.balanceBannerLabel }, t('panel.balance')) : null,
           h(
             'a',
             { href: 'https://platform.deepseek.com/top_up', target: '_blank', rel: 'noreferrer', style: S.topUp },
@@ -1126,11 +1139,11 @@ window.__ModuleLoader__.load({
             { key: 'controls', style: { display: 'flex', alignItems: 'center', gap: '8px' } },
             h(
               'span',
-              { style: { marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '6px', fontSize: '11px', color: '#8ea3b8' } },
+              { style: { marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '6px', fontSize: '11px', color: C.tertiary } },
               h('span', null, t('panel.axis')),
               h(
                 'select',
-                { style: { background: '#132334', color: '#e7eef7', border: '1px solid #25405a', borderRadius: '6px', padding: '2px 6px', fontSize: '11px' }, value: axisChoice, onChange: (event) => setAxisChoice(event.target.value) },
+                { style: { background: C.menu, color: C.primary, border: '1px solid ' + C.border2, borderRadius: '6px', padding: '2px 6px', fontSize: '11px' }, value: axisChoice, onChange: (event) => setAxisChoice(event.target.value) },
                 [h('option', { key: 'auto', value: 'auto' }, t('panel.axisAuto'))].concat(
                   axisOptions.map((range) => h('option', { key: String(range), value: String(range) }, '$' + range.toFixed(2))),
                 ),
@@ -1181,13 +1194,16 @@ window.__ModuleLoader__.load({
         content.push(
           h(
             'button',
-            { key: 'consumption-head', type: 'button', onClick: () => setConsumptionOpen((open) => !open), style: { display: 'flex', alignItems: 'center', gap: '8px', width: '100%', background: 'transparent', border: 'none', borderTop: '1px solid #1e3349', color: '#e7eef7', fontSize: '12px', fontWeight: 600, padding: '9px 0 0', marginTop: '8px', cursor: 'pointer' } },
+            { key: 'consumption-head', type: 'button', onClick: () => setConsumptionOpen((open) => !open), style: { display: 'flex', alignItems: 'center', gap: '8px', width: '100%', background: 'transparent', border: 'none', borderTop: '1px solid ' + C.border1, color: C.primary, fontSize: '12px', fontWeight: 600, padding: '9px 0 0', marginTop: '8px', cursor: 'pointer' } },
             t('panel.breakdown'),
-            h('span', { style: { marginLeft: 'auto', color: '#8ea3b8', fontWeight: 400 } }, consumptionOpen ? '▾' : '▸'),
+            h('span', { style: { marginLeft: 'auto', color: C.tertiary, fontWeight: 400 } }, consumptionOpen ? '▾' : '▸'),
           ),
         )
         if (consumptionOpen && data.breakdown !== undefined) {
           content.push(h(Breakdown, { key: 'breakdown', t, breakdown: data.breakdown, currency, width }))
+        }
+        if (data.unpriced !== undefined && data.unpriced.length > 0) {
+          content.push(h('div', { key: 'unpriced', style: S.caption }, t('panel.unpriced', { models: data.unpriced.map((entry) => entry.model).join(', ') })))
         }
         content.push(
           h(
