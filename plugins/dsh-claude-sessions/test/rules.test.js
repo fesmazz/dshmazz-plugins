@@ -1,7 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { compileRule, matchPermissions, matchRule, pathArguments } from '../src/settings.js'
+import { posix } from 'node:path'
+import { absolutePath, compileRule, matchPermissions, matchRule, pathArguments } from '../src/settings.js'
 
 // instructions-and-settings.md section 5, rules: a rule that matches too often
 // is safe, one that misses a call is not.
@@ -275,6 +276,40 @@ test('a patch is matched by every path it names, and always when it cannot be re
   assert.equal(matches('Read(./secrets/**)', patch('*** Add File: secrets/a')), false)
   assert.deepEqual(pathArguments(patch('*** Add File: a b', '+x', '*** Update File: c', '*** Move to: d')), ['a b', 'c', 'd'])
   assert.deepEqual([pathArguments(patch()), pathArguments(read('/x')), pathArguments({ name: 'read', arguments: { path: 7 } })], [null, ['given'], null])
+})
+
+test('a patch with long or many paths is decided in a short time', () => {
+  const rules = { deny: Array.from({ length: 500 }, (_, i) => rulesOf(`Edit(/q${i}/x)`)[0]), ask: [] }
+  const decide = (...paths) => matchPermissions(rules, { name: 'apply_patch', arguments: { input: paths.map((path) => `*** Add File: ${path}`).join('\n') } }, CTX)
+  const winding = (length) => `${'b'.repeat(length / 2)}/${'a/../'.repeat(length / 10)}../x`
+  const started = process.cpuUsage()
+  // A path no system can have is not resolved, and neither are too many paths.
+  assert.equal(decide(winding(64 * 1024))?.number, 1)
+  assert.equal(decide(...Array(257).fill('x'))?.number, 1)
+  assert.equal(decide(...Array(128).fill(winding(8150)))?.decision, 'deny')
+  const { user, system } = process.cpuUsage(started)
+  assert.ok(user + system < 1e6, `${Math.round((user + system) / 1000)} ms`)
+  assert.equal(decide(...Array(256).fill('x')), null)
+  assert.equal(decide(winding(2000)), null)
+  assert.equal(decide('a/../../q7/x')?.number, 8)
+  assert.equal(decide(`${winding(2000)}/../../q7/x`)?.number, 8)
+})
+
+test('an absolute path without dot segments is that of the system', () => {
+  for (const path of ['a', './a//b/', '../../../a', '/a/../../b/.', '..', '', 'a/b/../c', '/', 'a...b/..c']) {
+    assert.equal(absolutePath(path, '/w/app/'), posix.resolve('/w/app', path), path)
+  }
+  assert.deepEqual([absolutePath('a', undefined), absolutePath('~/a', '/w'), absolutePath('a\0', '/w'), absolutePath('a'.repeat(8193), '/w')], [null, null, null, null])
+})
+
+test('arguments that are no text match, and a changed call is read again', () => {
+  const odd = { toString: 1, valueOf: 1 }
+  assert.equal(matches('WebFetch(domain:a.org)', { name: 'web_fetch', arguments: { url: odd } }), true)
+  assert.equal(matches('Edit(/a)', { name: 'apply_patch', arguments: { input: odd } }), true)
+  const call = { name: 'web_fetch', arguments: { url: 'https://b.org' } }
+  assert.equal(matches('WebFetch(domain:a.org)', call), false)
+  call.arguments.url = 'https://a.org'
+  assert.equal(matches('WebFetch(domain:a.org)', call), true)
 })
 
 test('a rule on a link matches by the lexical path and a rule on its target by the real path', () => {
