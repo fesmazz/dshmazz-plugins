@@ -31,7 +31,7 @@ that produces or amends the document. Review state: the specification has had tw
 | [threat-model.md](threat-model.md) | Trust boundaries, threats, mitigations mapped to tests, invariants, per-release checklist, residual risks | P2c | Approved |
 | `decisions.md` | Decision records DR-01 to DR-14 drafted in architecture.md section 13, to be written in the repository's format | P1 (drafted), main session | Approvedntainer (adopts) | Drafted in architecture.md; file not yet written |
 | [plan.md](plan.md) | Implementation plan in waves, work packages, dependency chart, milestones (contracts first, as in architecture.md section 12) | Implementation planner | Draft |
-| [retrospectives/](retrospectives/wave-1.md) | What each wave taught: [W1](retrospectives/wave-1.md), [W2](retrospectives/wave-2.md) | Orchestrator | Written at each wave end |
+| [retrospectives/](retrospectives/wave-1.md) | What each wave taught: [W1](retrospectives/wave-1.md), [W2](retrospectives/wave-2.md), [W3](retrospectives/wave-3.md) | Orchestrator | Written at each wave end |
 | [diagrams/src/](diagrams/src/) | PlantUML sources and SVG renders (light and dark) listed below | P1 and the owning spec of each diagram | Rendered by the maintainer; readability lint must pass |
 
 Diagrams (each has a `.puml` source in `diagrams/src/` and a light and a dark SVG in `diagrams/svg/`):
