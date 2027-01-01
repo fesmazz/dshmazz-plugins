@@ -8,7 +8,7 @@ import { startWork } from './helpers/work-time.js'
 
 // AC-53: the time and size bounds of 5a on adversarial 4 MiB inputs. The whole
 // pass is linear-time and size-bounded; a budget check fails closed with a
-// `[redacted:time-budget]` remainder, and at most 8 private-key block scans run
+// `[redacted:time-budget]` remainder, and the end of a key is searched 64 times
 // per string.
 
 const MiB = 1024 * 1024
@@ -39,12 +39,13 @@ test('4 MiB adversarial inputs finish within a fixed time (linear pass)', () => 
   }
 })
 
-test('at most 8 private-key block scans run per string', () => {
-  const { text, counts } = redact(privateKeySpam, 'mask', { timeBudgetMs: Infinity })
-  assert.equal(counts.get('private-key'), 8)
-  // The 9th+ headers are left untouched, so the cap is real, not a full mask.
-  const remaining = text.split('[redacted:private-key]').join('')
-  assert.ok(remaining.includes(privateKeyHeader.trim()), 'cap masked everything, not just 8 blocks')
+test('the search for the end of a key runs 64 times, and no later key stays in view', () => {
+  assert.equal(redact(privateKeySpam, 'mask', { timeBudgetMs: Infinity }).text, '[redacted:private-key]')
+  const body = 'MIIEowIBAAKCAQEA7Zk2Wv9Xb4Lm6T'
+  const key = `${privateKeyHeader}${body}\n-----END RSA ${'PRIVATE'} KEY-----\n`
+  const exact = redact(`${key.repeat(64)}after`, 'mask')
+  assert.deepEqual([exact.counts.get('private-key'), exact.text.endsWith('\nafter')], [64, true])
+  assert.ok(!redact(`${key.repeat(200)}after`, 'mask').text.includes(body))
 })
 
 test('a secret spanning a 256 KiB boundary is still masked (window overlap)', () => {

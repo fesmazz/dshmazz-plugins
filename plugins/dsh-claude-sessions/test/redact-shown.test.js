@@ -249,3 +249,16 @@ test('a token that starts inside another match is masked to its end', () => {
   // An assignment inside a value moves nothing: what follows a space stays.
   assert.equal(redactShown('token=abcdefgh_secret=12345678 rest', 'mask').text, 'token=[redacted:assignment] rest')
 })
+
+test('a whole key behind a header without its end is masked to its own end', () => {
+  const line = (i) => `MIIEowIBAAKCAQEA7Zk2Wv9Xb4Lm6T${String(i).padStart(4, '0')}`
+  const key = (type) => [`-----BEGIN ${type}${'PRIVATE'} KEY-----`, ...Array.from({ length: 50 }, (_, i) => line(i)), `-----END ${type}${'PRIVATE'} KEY-----`].join('\n')
+  const header = `-----BEGIN RSA ${'PRIVATE'} KEY-----`
+  const code = 'const a = compute(b, c)\n'
+  for (const first of [`check(token=b"${header}")\n`, `startsWith('${header}')\n`, `SECRET=$(grep -l "${header}" *)\n`, `${key('RSA ').slice(0, 800)}\n`]) {
+    for (const lines of [0, 45, 118, 160]) {
+      const { text } = redactShown(`${first}${code.repeat(lines)}${key('')}\n${code.repeat(200)}after`, 'mask')
+      assert.deepEqual([text.includes('7Zk2Wv9Xb4'), text.endsWith(`${code}after`)], [false, true], `${first} ${lines}`)
+    }
+  }
+})

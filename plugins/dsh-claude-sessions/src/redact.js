@@ -134,15 +134,17 @@ function familyMatcher(anchor, letters, mark, isChar, minRun, maxRun, cls) {
  * Private key: `-----BEGIN ` + a type of up to 40 `[A-Z0-9 ]` chars +
  * `PRIVATE KEY-----`, then up to 16 KiB of body, then the matching
  * `-----END ... PRIVATE KEY-----`. An unterminated block masks 4 KiB after the
- * header. At most 8 block scans run per string (the END scan is the expensive
- * part; the cap bounds it).
+ * header. The search for the END is the expensive part, so it runs for 64 headers in a
+ * string; behind a later one the whole 16 KiB are masked without a search.
+ *
+ * `next`: behind a header without its END any text can stand, also the start of a whole
+ * key of another type.
  */
+const MAX_KEY_SEARCHES = 64
 function privateKeyMatcher(text, lower, from, state) {
   while (true) {
-    if (state.privateKeyAttempts >= 8) return null
     const p = text.indexOf(PRIVATE_KEY_BEGIN, from)
     if (p === -1) return null
-    state.privateKeyAttempts++
     const a = p + PRIVATE_KEY_BEGIN_LEN
     // Bound the header scan: at most 40 type chars then the fixed tail.
     const headerWindow = text.slice(a, a + 40 + PRIVATE_KEY_TAIL_LEN)
@@ -162,14 +164,15 @@ function privateKeyMatcher(text, lower, from, state) {
     }
     const type = text.slice(a, a + rel) // includes the separator space, e.g. "OPENSSH "
     const headerEnd = a + rel + PRIVATE_KEY_TAIL_LEN
+    if (++state.keySearches > MAX_KEY_SEARCHES) return { start: p, end: Math.min(headerEnd + 16 * KiB, text.length), class: 'private-key', next: headerEnd }
     const endTag = `-----END ${type}${PRIVATE_KEY_TAIL}`
     const bodyWindow = text.slice(headerEnd, headerEnd + 16 * KiB + endTag.length)
     const endRel = bodyWindow.indexOf(endTag)
     if (endRel === -1) {
       // Unterminated: mask 4 KiB after the header.
-      return { start: p, end: Math.min(headerEnd + 4 * KiB, text.length), class: 'private-key' }
+      return { start: p, end: Math.min(headerEnd + 4 * KiB, text.length), class: 'private-key', next: headerEnd }
     }
-    return { start: p, end: headerEnd + endRel + endTag.length, class: 'private-key' }
+    return { start: p, end: headerEnd + endRel + endTag.length, class: 'private-key', next: headerEnd }
   }
 }
 
@@ -413,7 +416,7 @@ function redactWith(patterns, text, mode, options) {
   const deadline = Number.isFinite(timeBudgetMs) ? now() + timeBudgetMs : Infinity
   const lower = (options.lowerOf ?? asciiLower)(text)
   const len = text.length
-  const state = { privateKeyAttempts: 0, isName: options.isName === true }
+  const state = { keySearches: 0, isName: options.isName === true }
 
   // Per-matcher cursor: undefined = uncomputed, null = no more matches, else the
   // next candidate. Memoizing each anchor's `indexOf` keeps the pass linear.
@@ -465,7 +468,7 @@ const MAX_ANCHOR = 12
 /**
  * Where the next token of the same class can start that ends behind this one. Its anchor
  * is at the end of the match, where the run of this one stopped, as in `ghp_...ghp_...`.
- * A JWT names the place itself (`next`). To look from `start` would read long runs again.
+ * A JWT and a private key name the place themselves (`next`). To look from `start` would read long runs again.
  */
 const nextStart = ({ start, end, next = end - MAX_ANCHOR }) => Math.max(start + 1, next)
 
