@@ -68,7 +68,7 @@ type are in the verified-facts record and are not repeated. Treatments are the p
 | `queue-operation` | `operation`, `content`, `commandUuid`, `deliveryId`, `reason`, `sessionId`, `timestamp` | dropped; scanned for link hints |
 | `custom-title` | `customTitle`, `sessionId` | metadata: title |
 | `agent-name` | `agentName`, `sessionId` | metadata: agent name |
-| `last-prompt` | `lastPrompt`, `leafUuid`, `sessionId` | metadata: title fallback |
+| `last-prompt` | `lastPrompt`, `leafUuid`, `sessionId` | metadata; its text is a prompt, so it is never shown and never a title |
 | `relocated` | `relocatedCwd`, `sessionId` | metadata: relocated working directory |
 | `mode` | `mode` (value `normal` observed), `sessionId` | metadata (diagnostic) |
 | `permission-mode` | `permissionMode` (`bypassPermissions`, `auto` observed), `sessionId` | metadata (diagnostic; never applied) |
@@ -252,16 +252,16 @@ Ordered implementation steps (each leaves `node --test` green):
 
 | # | Criterion | Proven by | Status |
 |---|---|---|---|
-| 1 | The format layer (`src/format.js`) imports no module and performs no I/O: it is pure over parsed values | `test/format.test.js` (static check of its import list, which also forbids `process.getBuiltinModule`, `process.binding`, `module.createRequire`, `process.dlopen` and non-literal `import()`/`require()`; file access is proven by the reader's seam tests) | Pending |
-| 2 | Every line class of 3.1 gives the stated result and count | `test/format.test.js` | Pending |
-| 3 | A `type` of `__proto__`, `constructor` or 10,000 distinct names cannot add a key to any object or more than 64 count keys | `test/hostile-format.test.js` | Pending |
-| 4 | `classifyUser` returns `prompt` only under rule 5 (both `origin.kind` and `turnOrigin` human, no demoting flag), the stated notice class for every other row of 3.2, and `user-unclassified` (plain text, non-meta) or `other` for lines without `turnOrigin` and `origin`; a spoofed `from="lead"` stays a `peer-message` notice (AC-12) | `test/classify.test.js` | Pending |
-| 5 | An unknown key set or unknown block type in a known line never throws | `test/format.test.js` (property case with random key names, fixed seed) | Pending |
-| 6 | `parseCompactMetadata` reads every observed key and survives missing, extra and 1 MB arrays | `test/compact-metadata.test.js` | Pending |
-| 7 | `tool-results` pointer names accept only `^[A-Za-z0-9._-]{1,128}\.txt$`; nothing under `tool-results/` is opened while `reader.readSidecars` is `false` (AC-05) | `test/sidecars.test.js` (instrumented fake seam) | Pending |
-| 8 | Link hints store ids only, never a path, and are taken only from the injected line classes of 3.5: a hint inside a `tool_result`, assistant text, a prompt or a `user-unclassified` line creates no `LinkRef` | `test/link-hints.test.js` | Pending |
-| 9 | `KNOWN_TYPES` holds exactly the 29 names of 1.3 with their treatments; the generator emits each with its observed key set; every other name is skipped and counted | `test/format.test.js` | Pending |
-| 10 | The observed discriminators separate human prompts from peer, task-notification, host-synthetic, scheduled, slash-echo and unmarked lines in the synthetic fixtures | `test/classify.test.js` | Pending |
+| 1 | The format layer (`src/format.js`) imports no module and performs no I/O: it is pure over parsed values | `test/format.test.js` (static check of its import list, which also forbids `process.getBuiltinModule`, `process.binding`, `module.createRequire`, `process.dlopen` and non-literal `import()`/`require()`; file access is proven by the reader's seam tests) | Passing |
+| 2 | Every line class of 3.1 gives the stated result and count | `test/format.test.js` | Passing |
+| 3 | A `type` of `__proto__`, `constructor` or 10,000 distinct names cannot add a key to any object or more than 64 count keys | `test/hostile-format.test.js` | Passing |
+| 4 | `classifyUser` returns `prompt` only under rule 5 (both `origin.kind` and `turnOrigin` human, no demoting flag), the stated notice class for every other row of 3.2, and `user-unclassified` (plain text, non-meta) or `other` for lines without `turnOrigin` and `origin`; a spoofed `from="lead"` stays a `peer-message` notice (AC-12) | `test/classify.test.js` | Passing |
+| 5 | An unknown key set or unknown block type in a known line never throws | `test/format.test.js` (property case with random key names, fixed seed) | Passing |
+| 6 | `parseCompactMetadata` reads every observed key and survives missing, extra and 1 MB arrays | `test/compact-metadata.test.js` | Passing |
+| 7 | `tool-results` pointer names accept only `^[A-Za-z0-9._-]{1,128}\.txt$`; nothing under `tool-results/` is opened while `reader.readSidecars` is `false` (AC-05) | `test/sidecars.test.js` (names); the instrumented seam case is row 2 of transcript-reader | Passing |
+| 8 | Link hints store ids only, never a path, and are taken only from the injected line classes of 3.5: a hint inside a `tool_result`, assistant text, a prompt or a `user-unclassified` line creates no `LinkRef` | `test/link-hints.test.js` | Passing |
+| 9 | `KNOWN_TYPES` holds exactly the 29 names of 1.3 with their treatments; the generator emits each with its observed key set; every other name is skipped and counted | `test/format.test.js` | Passing |
+| 10 | The observed discriminators separate human prompts from peer, task-notification, host-synthetic, scheduled, slash-echo and unmarked lines in the synthetic fixtures | `test/classify.test.js` | Passing |
 | 11 | The key sets, discriminators, branching shape, per-block assistant lines, `relocatedCwd` and `customTitle` hold for Claude Code versions other than those in the probed session, for the CLI as well as the desktop app, and `origin`/`turnOrigin` exist on all versions from 2.1.325 to 2.1.353 | A sanitized key-and-enum probe on a second session of a different version and entrypoint | Verify |
 | 12 | The tool-result pointer format and whether the line holds the full output; `derived-from.sessions` element shape; timestamp text format; inner keys of `thinking`, `tool_result` and `image` blocks; why 64 summaries against 8 compactions crossed (1.6); duplicate-uuid behaviour; V1 splice order | Sanitized shape probes; V1 by review of the structure of one real compaction | Verify |
 

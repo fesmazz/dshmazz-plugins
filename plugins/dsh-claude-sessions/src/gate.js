@@ -14,8 +14,9 @@ import { err, ok } from './result.js'
 // `too-large` belongs to the import and `aborted` to the reader.
 registerCodes('gate', { busy: 'error' })
 
-/** Bytes of one node of a scan table (session-import 4.3). */
-export const NODE_BYTES = 200
+/** Bytes of one node of a scan table, with its entry in the index by uuid, as measured
+ * on Node 22 (session-import 4.3). */
+export const NODE_BYTES = 320
 /** Copies that DSH makes of the selected lines (digest D-S 7). */
 export const IMPORT_EXPANSION = 4
 const CHARGE_FLOOR = 1024 * 1024

@@ -15,9 +15,8 @@ import './helpers/umask.js'
 // diagnostic. Every place has a sentinel of its own, so a leak names its source.
 //
 // Some outputs show such text on purpose, and the tests leave them out: the recorded
-// directory in a list (T-32), the quoted pages of `links_read`, the title (without a
-// title line it is the start of the last prompt, context-reconstruction 6) and the one
-// word of a permission mode, such as `auto`.
+// directory in a list (T-32), the quoted pages of `links_read` and a title that the
+// session was given. The session here has none, so that no prompt stands in for it.
 
 const MARK = 'zqleak'
 const mark = (place) => `${MARK}-${place}`
@@ -41,9 +40,9 @@ function hostile(cwd) {
   root.add('attachment', { attachment: { type: mark('attachment-type'), [mark('attachment-key')]: 1 }, rendered: mark('rendered') })
   root.add('attachment', { attachment: { type: 'hook_blocking_error' }, rendered: mark('hook-output') })
   root.add(mark('line-type'), { payload: mark('payload') })
-  root.add('last-prompt', { lastPrompt: mark('last-prompt') }).add('mode', { mode: mark('mode') }).add('permission-mode', { permissionMode: mark('permission mode') }).add('relocated', { relocatedCwd: lost('relocated') })
+  root.add('last-prompt', { lastPrompt: mark('last-prompt') }).add('mode', { mode: mark('mode') }).add('permission-mode', { permissionMode: mark('permission-mode') }).add('relocated', { relocatedCwd: lost('relocated') })
   root.add('user', { origin: { kind: mark('origin') }, turnOrigin: mark('turn-origin'), promptSource: mark('prompt-source'), message: { role: 'user', content: mark('unclassified') } })
-  return root.add('custom-title', { customTitle: 'a title' }).prompt(mark('second prompt'))
+  return root.prompt(mark('second prompt'))
 }
 
 const BAD_LINES = [`{"type":"user","text":"${mark('bad-json')}" oops}`, mark('no-json'), `{"${mark('cut')}`]

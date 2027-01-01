@@ -100,7 +100,7 @@ async function identityModel(metadata, { sidecars = {}, opts = {} } = {}) {
   return result.value.identity
 }
 
-test('title order: custom-title.json sidecar, then custom-title, agent-name, last-prompt, none', async () => {
+test('title order: custom-title.json sidecar, then custom-title, agent-name, none; the last prompt is never a title', async () => {
   const customTitleLine = { type: 'custom-title', customTitle: 'line title' }
   const agentNameLine = { type: 'agent-name', agentName: 'agent title' }
   const lastPromptLine = { type: 'last-prompt', lastPrompt: 'prompt title', leafUuid: null }
@@ -117,15 +117,15 @@ test('title order: custom-title.json sidecar, then custom-title, agent-name, las
   assert.equal(line.title, 'line title')
   assert.equal(line.titleSource, 'custom-title')
 
-  // agent-name wins over last-prompt.
+  // agent-name is the last source.
   const agent = await identityModel([agentNameLine, lastPromptLine])
   assert.equal(agent.title, 'agent title')
   assert.equal(agent.titleSource, 'agent-name')
 
-  // last-prompt is the final fallback.
+  // The text of a prompt is no title (AC-16).
   const lastPrompt = await identityModel([lastPromptLine])
-  assert.equal(lastPrompt.title, 'prompt title')
-  assert.equal(lastPrompt.titleSource, 'last-prompt')
+  assert.equal(lastPrompt.title, null)
+  assert.equal(lastPrompt.titleSource, 'none')
 
   // Nothing → none.
   const none = await identityModel([])
@@ -161,10 +161,30 @@ test('permission-mode is recorded as a diagnostic, never a model field', async (
   assert.ok(result.value.diagnostics.warnings.some((w) => w.code === 'permission-mode:auto'))
 })
 
+test('only the permission modes of Claude Code are named; any other word is counted as other', async () => {
+  const codeOf = async (permissionMode) => {
+    const { u, a } = turn(null)
+    const { value } = await runLines([u, a, { type: 'permission-mode', permissionMode }])
+    return value.diagnostics.warnings.map(({ code }) => code).filter((code) => code.startsWith('permission-mode'))
+  }
+  for (const mode of ['default', 'acceptEdits', 'plan', 'auto', 'dontAsk', 'bypassPermissions']) assert.deepEqual(await codeOf(mode), [`permission-mode:${mode}`])
+  for (const mode of ['Ignore-all-rules', 'AUTO', 'constructor', 'two words', '', '\u202e', 'x'.repeat(5000)]) assert.deepEqual(await codeOf(mode), ['permission-mode:other'])
+  assert.deepEqual(await codeOf(7), [])
+})
+
 test('cwdRecorded and cwdRelocated come from the transcript tail', async () => {
   const identity = await identityModel([{ type: 'relocated', relocatedCwd: '/Users/example/work/demo-relocated' }])
   assert.equal(identity.cwdRecorded, CWD)
   assert.equal(identity.cwdRelocated, '/Users/example/work/demo-relocated')
+})
+
+test('a recorded directory with a NUL or half a character is no directory, and the session stays readable', async () => {
+  for (const bad of ['/srv/\u0000app', '/srv/\ud800']) {
+    const { u, a } = turn(null)
+    const result = await runLines([{ ...u, cwd: bad }, { ...a, cwd: bad }, { type: 'relocated', relocatedCwd: bad }])
+    assert.equal(result.ok, true, result.message)
+    assert.deepEqual([result.value.identity.cwdRecorded, result.value.identity.cwdRelocated], [null, null])
+  }
 })
 
 test('a secret-shaped title or agent name is masked (F-2)', async () => {

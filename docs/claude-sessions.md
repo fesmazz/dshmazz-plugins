@@ -40,13 +40,15 @@ dsh plugin --profile web add /absolute/path/to/dshmazz-plugins/plugins/dsh-claud
 Restart `dsh web`, then type `/claude-sessions help` in a chat. DSH links to your
 checkout, so keep that folder where it is.
 
-DSH must run as the user who owns the transcripts. They are expected in
-`~/.claude/projects`; set `store.dir` if yours are somewhere else.
+DSH should run as the user who owns the transcripts and must be able to read them. They
+are expected in `~/.claude/projects`; set `store.dir` if yours are somewhere else.
 
 ## Your first import
 
 1. **List.** Type `/claude-sessions list`. Add words to search in titles and folders:
-   `/claude-sessions list shop`.
+   `/claude-sessions list shop`. A session without a title shows its project folder and
+   its date. The list and the preview show no text of your messages,
+   apart from what a title quotes.
 2. **Preview.** Type `/claude-sessions preview #2 --cwd "/srv/projects/shop"`, with the
    row number from your list and the folder the new Session should work in. The folder
    must exist. It cannot be your home folder or a Claude folder. Nothing is written yet.
@@ -89,9 +91,12 @@ id such as `local_1a2b3c`.
 **After a restart of DSH, run `/claude-sessions restore` again** in that Session. Until
 then every tool call of the restored teammates is refused.
 
-A teammate can use only the tools that the Session had when you restored it. You can
-restore a linked session that you did not choose at the import by its id; DSH then asks
-you about it. The number of messages between them is limited. To start counting again, type
+A teammate can use only the tools that the Session had when you restored it. To restore a
+linked session that you did not choose at the import, ask the agent for it, or type
+`/claude-sessions restore` with its id, read what it shows, and type it again with `--yes`
+while the agent is working. DSH then asks you about it.
+
+The number of messages between them is limited. To start counting again, type
 `/claude-sessions links reset`.
 
 ## Configuration
@@ -183,6 +188,8 @@ Messages show a short code in brackets.
 | `approval-denied` right after `--yes` | The chat was idle, you did not allow it, or the approval policy is `never`. In an idle chat, ask the agent to import. |
 | `stale-list` or `not-listed` | Lists are valid for 10 minutes. List again. |
 | `stale-preview` | The transcript, the rules, the model or an option changed. Preview again. Close the session in Claude Code first. |
+| `busy` | The plugin reads one session at a time. Wait until the other preview or import has ended. |
+| `too-many-nodes` | The transcript has more lines than `limits.maxNodes` (500,000). Raise it, and above 800,000 raise `import.budgetBytes` too. |
 | `cwd-not-allowed`, `cwd-unmapped` or `cwd-missing` | Choose an existing project folder with `--cwd`. |
 | `unsupported-dsh` | This DSH lacks something or has another Session format. Nothing can be imported with it. |
 | `hook-config-invalid` | Correct the `hooks` keys in the configuration. Their tools are blocked until then. |

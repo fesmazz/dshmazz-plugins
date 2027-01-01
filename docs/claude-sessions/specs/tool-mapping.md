@@ -293,7 +293,7 @@ No question is open. Settled with the architecture and the other specs:
 | 5 | Unsupported and unknown tools produce the exact texts of 3.7 and appear in `unavailable()` | `toolmap-notes.test.js` | Passing |
 | 6 | All result part types become `Text` or `Image` with the rules of section 4 | `toolmap-results.test.js` | Passing |
 | 7 | The module is pure and never throws on hostile input | `toolmap-pure.test.js`, `toolmap-hostile.test.js` | Passing |
-| 8 | No call from a transcript is ever executed by this module (it is pure); the seed-level proof (AC-10, INV-4) is owned by session-import | `toolmap-pure.test.js` (module), the seed-level replay test of session-import (one owner) | Pending |
+| 8 | No call from a transcript is ever executed by this module (it is pure); the seed-level proof (AC-10, INV-4) is owned by session-import | `toolmap-pure.test.js` (module), the seed-level replay test of session-import (one owner) | Passing |
 | 9 | `update_plan` becomes `todo_write` with coerced statuses; status vocabulary | `toolmap.test.js` | Verify: TM-V2 (`advance`, `done`, `start` semantics; statuses), needs key census |
 | 10 | Alias lists match the corpus | key census attached to the specification review | Verify: TM-V1 (Bash timeout unit), TM-V5 (Grep, Glob, WebFetch, Skill keys), TM-V6 (`Agent` keys), TM-V4 (`Monitor`, `SubagentHandback`, `PushNotification`, `ScheduleWakeup` keys; texts do not depend on them) |
 | 11 | Todo history effect in the DSH UI | live evidence | Verify: TM-V9 |

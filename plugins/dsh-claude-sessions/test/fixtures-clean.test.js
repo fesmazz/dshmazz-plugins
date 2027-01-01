@@ -1,17 +1,17 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { generate, SCENARIO_IDS } from './fixtures/make-transcript.js'
-import { scan, scanText } from '../scripts/check-hygiene.js'
+import { scanPlugin, scanText } from '../scripts/check-hygiene.js'
 import './helpers/umask.js'
 
 // AC-34: the generator's text and ids are neutral, and the repository tree
 // holds no personal path shape, no foreign uuid and no token shape.
 
-const PLUGIN_ROOT = fileURLToPath(new URL('..', import.meta.url))
+const REPOSITORY = fileURLToPath(new URL('../../..', import.meta.url))
 const UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/g
 const LOCAL_RE = /\blocal_[0-9a-f]{6,64}\b/g
 
@@ -76,6 +76,16 @@ test('the scanner has a negative control that flags planted ids and shapes', () 
 })
 
 test('the repository tree scan finds no personal path, foreign uuid or token shape (AC-34)', () => {
-  const DOCS_ROOT = fileURLToPath(new URL('../../../docs/claude-sessions', import.meta.url))
-  assert.deepEqual([...scan(PLUGIN_ROOT), ...scan(DOCS_ROOT)], [])
+  assert.deepEqual(scanPlugin(REPOSITORY), [])
+})
+
+test('negative control: a finding in the user guide, the documents or the package is reported', (t) => {
+  const planted = ['mail a', 'b.example'].join('@')
+  for (const [name, count] of [[null, 0], ['docs/claude-sessions.md', 1], ['docs/claude-sessions/plan.md', 1], ['plugins/dsh-claude-sessions/index.js', 1]]) {
+    const root = mkdtempSync(join(tmpdir(), 'claude-hygiene-'))
+    t.after(() => rmSync(root, { recursive: true, force: true }))
+    for (const folder of ['docs/claude-sessions', 'plugins/dsh-claude-sessions']) mkdirSync(join(root, folder), { recursive: true })
+    for (const file of ['docs/claude-sessions.md', 'docs/claude-sessions/plan.md', 'plugins/dsh-claude-sessions/index.js']) writeFileSync(join(root, file), file === name ? `ok\n${planted}\n` : 'ok\n')
+    assert.deepEqual(scanPlugin(root).map(({ kind, line }) => [kind, line]), Array(count).fill(['email', 2]), String(name))
+  }
 })

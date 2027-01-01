@@ -30,14 +30,14 @@ Store.readLine(ref, node) -> Result<object>                    parses and checks
 Store.readCustomTitle(ref) -> Result<string | null>
 Store.readSidecar(ref, name, { maxBytes? }) -> Result<{ text: string, truncated: boolean }>     `tool-results/<name>.txt` only; `sidecars-off` unless `reader.readSidecars` is true
 Store.stat(ref) -> Result<{ size, mtimeMs }>
-Store.probeHeads(refs, { signal? }) -> Result<HeadProbe[]>            head window only, no full scan; the `scanHead` function that the linked-sessions graph builder injects
+Store.probeHeads(refs, { signal?, headBytes? }) -> Result<HeadProbe[]>            head window only, no full scan; `headBytes` limits the fingerprint to that many first bytes, so that a transcript that was smaller than the window when it was confirmed can be compared after it grew; the `scanHead` function that the linked-sessions graph builder injects
 Store.relatedIndex({ folderKeys?, signal? }) -> Result<{ byLocalId: Map<string, RelatedEntry[]>, probed: int, truncated: boolean, notes: string[] }>      the reverse index of 2.5
 
 mapFolderName(path: string) -> string                          pure: path.replace(/[^A-Za-z0-9]/g, "-")   (Verify non-ASCII, 2.2)
 
 Ref        { folderKey: string, transcriptId: string }         both validated; never a path
 Candidate  { id, folderKey, bytes, mtimeMs, createdAtMs|null, lastAtMs|null, title|null, titleSource, cwdRecorded|null, partial: boolean }
-HeadProbe  { ref, firstAtMs|null, cwdRecorded|null, hints: Hint[], partial: boolean }          hints only from the `environment` attachment and the first `queue-operation` (transcript-format 3.5)
+HeadProbe  { ref, firstAtMs|null, cwdRecorded|null, hints: Hint[], partial: boolean, bytes, head: string|null }          hints only from the `environment` attachment and the first `queue-operation` (transcript-format 3.5)
 RelatedEntry { ref, localIds: string[], firstAtMs|null, lastAtMs|null, cwdRecorded|null, title|null }      a transcript whose head claims at least one `local_<id>`
 TreeIndex  { ref, size, mtimeMs, headFingerprint, resume: { offset, size, mtimeMs }, stable: boolean,
              nodes: Node[], byUuid: Map<string, number>, boundaries: Map<string, CompactMeta>,
@@ -62,7 +62,7 @@ One table; C12 validates and owns persistence (ui config table), this spec owns 
 | `reader.readSidecars` | boolean | `false` | reader | OD-6 (recommended off; threat model AC-05) |
 | `limits.lineCapBytes` | int | 4 MiB | reader | observed maximum line 2.3 to 2.4 MB |
 | `limits.fileCapBytes` | int | 1 GiB | reader | observed maximum 450 MB |
-| `limits.maxNodes` | int | 500,000 | reader | observed 176k lines in the largest file; about 100 MB of node table at the cap (`Verify`) |
+| `limits.maxNodes` | int | 500,000 | reader | observed 176k lines in the largest file; about 320 bytes a node, so about 150 MiB of node table at the cap (measured). A realistic 450 MiB file has about 173,000 nodes (1.3 s, 162 MiB RSS); one of that size with lines of 514 bytes has 918,404 and gives `too-many-nodes` |
 | `limits.readChunkBytes` | int | 1 MiB | reader | |
 | `limits.scanTimeMs` | int | 120,000 | reader | `Verify` by the scale test |
 | `limits.probeHeadBytes` / `limits.probeTailBytes` | int | 64 KiB / 256 KiB | reader | listing only |
@@ -143,8 +143,8 @@ For each kept file read **at most** `limits.probeHeadBytes` from the start and `
 
 - Parse only complete lines inside each window (head: drop the last incomplete line; tail: drop the first partial line unless the window starts at 0). A window that holds no complete line yields no data, and `partial: true`.
 - From the head: first `cwd`, first `timestamp` (`createdAtMs`), first `version` (diagnostic only).
-- From the tail: last `timestamp` (`lastAtMs`), last `custom-title`, `agent-name`, `last-prompt` and `cwd` values (observed key names; a title line may lie outside the tail window, then the title is `null` or from the sidecar).
-- Title: `custom-title.json` (a 4 KiB read) first, then `custom-title` line, `agent-name`, `last-prompt` trimmed, else `null` (same order as context-reconstruction 6; `titleSource` is the winner).
+- From the tail: last `timestamp` (`lastAtMs`), last `custom-title`, `agent-name` and `cwd` values (observed key names; a title line may lie outside the tail window, then the title is `null` or from the sidecar).
+- Title: `custom-title.json` (a 4 KiB read) first, then `custom-title` line, `agent-name`, else `null`; a `last-prompt` line is never a title, because a list shows no text of a message (AC-16) (same order as context-reconstruction 6; `titleSource` is the winner).
   Titles are normalized by `normalizeTitle` from `src/text.js` (80 UTF-8 bytes).
 - `lastAtMs` falls back to `mtimeMs` and `partial` is set when the tail is unreadable; an `mtime` of a synced file may be the sync time, not the last activity (VF: two-way newer-wins sync), so `mtimeMs` is shown only as a fallback.
 
@@ -163,7 +163,7 @@ The sync script copies the last 30 days, every five minutes, two-way, newer wins
 
 The desktop app's linked sessions are separate transcripts. Two forms resolve a `local_<id>` to a transcript (verified facts): the parent's reminder gives local id and uuid (an extraction on the parent's own scan, transcript-format 3.5), and the **child's own head** carries the local id (an `environment` attachment near line 3 and the first `queue-operation` name a `side-session-notes/local_<id>` directory). The second form needs the heads of many transcripts, so C1 provides a bounded, read-only reverse index. The graph that uses it (resolution, `resumed` chains, ambiguity) belongs to linked-sessions; C1 only answers "which transcripts claim this local id".
 
-`Store.probeHeads(refs)`: for each ref, read at most `limits.probeHeadBytes` from the start through the seam; parse only complete lines inside the window (at most 200); take `cwdRecorded` and `firstAtMs` from the first conversation-like line, and `hints` **only** from `attachment` lines of `attachment.type` `environment` and the first `queue-operation` line, with the `side-notes` pattern of transcript-format 3.5 (so a hint can never come from a tool result or a prompt). Nothing else is parsed or kept; a window with no complete line gives `partial: true`.
+`Store.probeHeads(refs, { signal, headBytes })`: for each ref, read at most `limits.probeHeadBytes` from the start through the seam; parse only complete lines inside the window (at most 200); take `cwdRecorded` and `firstAtMs` from the first conversation-like line, and `hints` **only** from `attachment` lines of `attachment.type` `environment` and the first `queue-operation` line, with the `side-notes` pattern of transcript-format 3.5 (so a hint can never come from a tool result or a prompt). Nothing else is parsed or kept; a window with no complete line gives `partial: true`. `bytes` is the file size and `head` the fingerprint (SHA-256, first 32 hex characters) of the window, or of its first `headBytes` bytes when that is given; the parsed lines are the same either way.
 
 `Store.relatedIndex({ folderKeys? })`:
 
@@ -200,7 +200,7 @@ and returns a copy of the previous tables plus the new nodes. Otherwise it perfo
 
 #### 3.3 Side data collected during the scan
 
-- `latest.*`: for each metadata line type (`custom-title.customTitle`, `agent-name.agentName`, `last-prompt.lastPrompt`, `mode.mode`, `permission-mode.permissionMode`, `relocated.relocatedCwd`) and for the `cwd` key of conversation lines, the last occurrence in file order (key names observed in one orchestrator session, transcript-format 1.3; value normalized later by C5).
+- `latest.*`: for each metadata line type (`custom-title.customTitle`, `agent-name.agentName`, `last-prompt.lastPrompt`, `mode.mode`, `permission-mode.permissionMode`, `relocated.relocatedCwd`) and for the `cwd` key of conversation lines, the last occurrence in file order (key names observed in one orchestrator session, transcript-format 1.3; value normalized later by C5). `latest.lastPrompt` is kept for the interface; no component shows it.
 - `boundaries`: for each `compact_boundary` node, the parsed `compactMetadata` (transcript-format 6, criterion 6).
 - `versions` (sorted, at most 64) and `models` (at most 32) from lines the reader parses anyway.
 - `linkHints`: the patterns of transcript-format 3.5, applied **only** to the injected line classes listed there (peer, reminder and other injected `user` lines classified by `classifyUser`, `environment` attachments, the first `queue-operation`) and never to `tool_result`, assistant, prompt or `user-unclassified` text, plus every `continued-in` and `derived-from` line; at most `limits.maxLinkHints`.
@@ -253,7 +253,7 @@ Fakes: an in-memory seam over `Buffer`s; a temp directory for the real-fs path (
 |---|---|---|---|
 | 1 | Only `store-fs.js` (all reads, C1 and C3 included) and `ledger-fs.js` (the ledger only) import `node:fs`/`node:fs/promises` in `src/`; `store-fs.js` exposes only the listed read functions and passes no write flag; nothing is written under the Claude store, the user Claude folder or a repository, and the only directory ever created is the ledger's own (mode 0700, `ledger-fs.js`) (INV-2, INV-3, AC-07). Method: static import scan over `src/` and a write-path spy on `fs` | `test/store-readonly.test.js` | Passing |
 | 1a | The integration run under the Node permission model, read-only outside the ledger directory and without child-process and worker rights, completes, and its negative controls fail as expected; the seam's `fs` is injectable (AC-57) | `test/runtime-permissions.test.js` | Passing (Node 22.24.0) |
-| 2 | Any ref or path with traversal, absolute form, credential-like name, or a symlink pointing out of a root is refused with `denied` or `bad-ref`; only allowlisted names are opened (the user Claude folder by exact relative name, never by a denylist); a store folder key such as `token-service` is accepted; `tool-results/*.txt` is untouched while `reader.readSidecars` is `false` (AC-05) | `test/allowlist.test.js` | Pending |
+| 2 | Any ref or path with traversal, absolute form, credential-like name, or a symlink pointing out of a root is refused with `denied` or `bad-ref`; only allowlisted names are opened (the user Claude folder by exact relative name, never by a denylist); a store folder key such as `token-service` is accepted; `tool-results/*.txt` is untouched while `reader.readSidecars` is `false` (AC-05) | `test/allowlist.test.js` | Passing |
 | 3 | A file with a 6 MiB line scans without heap growth beyond `limits.lineCapBytes` × 3 and counts the line as `oversize`; every cap breach is a typed code (AC-04) | `test/reader-scan.test.js`, `test/hostile-reader.test.js` | Passing |
 | 4 | Scanning a 450 MB synthetic file peaks below the stated memory bound and within `limits.scanTimeMs` | `node test/scale.js` | Passing (Node 22.24.0, heap limit 512 MiB, 450 MiB file: 173,312 lines of 2.7 KB in 1.3 s with a peak of 162 MiB; 918,404 lines of 0.5 KB pass the node limit, and without it take 3.7 s and 401 MiB) |
 | 5 | `list` reads at most `probeHeadBytes + probeTailBytes` per candidate and never opens a whole transcript | `test/store-list.test.js` | Passing |
@@ -264,9 +264,9 @@ Fakes: an in-memory seam over `Buffer`s; a temp directory for the real-fs path (
 | 10 | Not-found for a session outside the 30-day window carries the note `outside-sync-window-possible`; a uuid in two folders gives `ambiguous-id` | `test/store-list.test.js` | Passing |
 | 11 | The store root default and the non-ASCII folder-name rule match the real sync layout | A listing on the real box with a synthetic-named test folder, or the owner's confirmation of the sync script | Verify |
 | 12 | `custom-title.json` (one key, `customTitle`, observed in one orchestrator session) is read; the `tool-results` pointer shape stays unmeasured | `test/store-list.test.js`; pointer shape: sanitized probe (transcript-format 6, row 12) | Passing; pointer shape Verify |
-| 13 | The seam serves `store`, `userClaude` and `project` roots and the stat-only `candidate` handle; a read of any other root, of a credential-named file, of a hard-linked, FIFO or device file, and of a world-writable transcript is refused (AC-01, AC-02); a foreign owner warns | `test/allowlist.test.js`, `test/hostile-store.test.js` | Pending |
+| 13 | The seam serves `store`, `userClaude` and `project` roots and the stat-only `candidate` handle; a read of any other root, of a credential-named file, of a hard-linked, FIFO or device file, and of a world-writable transcript is refused (AC-01, AC-02); a foreign owner warns | `test/allowlist.test.js`, `test/hostile-store.test.js` | Passing |
 | 14 | A seeded mutation fuzz over generated transcripts never crashes, hangs, leaks a sentinel or returns an untyped error (AC-36) | `test/fuzz-lines.test.js` | Passing |
 | 15 | The reader itself never writes and v1 keeps no index or cache: a scan, a list and an import create no file under the profile or data directory except the continuation ledger (C7, `ledger-fs.js`), and nothing under the Claude store or a repository, and nothing else outside DSH's own Session store is written (AC-32) | `test/cache.test.js` | Passing |
-| 16 | The seam holds several project roots at once (a map keyed by real path): registration is idempotent, the import and the delivery provider both register through `loadPack`, and one Session's handle cannot read another's root | `test/seam-projects.test.js` | Pending |
+| 16 | The seam holds several project roots at once (a map keyed by real path): registration is idempotent, the import and the delivery provider both register through `loadPack`, and one Session's handle cannot read another's root | `test/seam-projects.test.js` | Passing |
 | 17 | The related index finds transcripts that claim a `local_<id>` in their head by head probe only, orders resumed chains, is bounded by `limits.maxLinkProbes`, `limits.linkProbeTimeMs` and a per-id cap, never reads beyond the head (and the tail of claimants), takes ids only from the injected line classes of the head and never a path, and writes nothing | `test/related-index.test.js` | Passing |
-| 18 | Folder keys are never converted back to a path and refs are pattern-checked (AC-27); proven by the AC-26/27 row of [instructions-and-settings.md](instructions-and-settings.md), which owns that test | see that row | Pending |
+| 18 | Folder keys are never converted back to a path and refs are pattern-checked (AC-27); proven by the AC-26/27 row of [instructions-and-settings.md](instructions-and-settings.md), which owns that test | see that row | Passing (that row) |

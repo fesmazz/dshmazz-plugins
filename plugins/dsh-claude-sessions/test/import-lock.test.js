@@ -49,6 +49,7 @@ test('the third of three previews at once is busy before a line is read', async 
   const [release, two] = [deferred(), deferred()]
   const setup = makeService(t, {
     transcripts: several(3),
+    config: { 'import.budgetBytes': 384 * 1024 * 1024 },
     watchStore: (store) => ({ ...store, scan: async (ref, ...rest) => {
       scans.push(ref.transcriptId)
       if (scans.length === 2) two.resolve()
@@ -56,8 +57,8 @@ test('the third of three previews at once is busy before a line is read', async 
       return store.scan(ref, ...rest)
     } }),
   })
-  // The defaults: a scan table of 100 MB and a budget of 256 MiB.
-  assert.equal(scanCharge(setup.tree.config), 100000000)
+  // A scan table is charged with 160 MB by default, so this budget holds two.
+  assert.equal(scanCharge(setup.tree.config), 160000000)
   const { candidates } = await setup.call('list')
   const [first, second] = candidates.map(({ reference }, n) => (n < 2 ? setup.call('preview', { session: reference }) : null))
   await two.promise
@@ -67,6 +68,22 @@ test('the third of three previews at once is busy before a line is read', async 
   release.resolve()
   assert.deepEqual([(await first).ok, (await second).ok], [true, true])
   assert.equal((await setup.call('preview', { session: candidates[2].reference })).ok, true)
+})
+
+test('the default budget holds one scan at a time', async (t) => {
+  const [scanning, release] = [deferred(), deferred()]
+  const setup = makeService(t, { transcripts: several(2), watchStore: (store) => ({ ...store, scan: async (...args) => {
+    scanning.resolve()
+    await release.promise
+    return store.scan(...args)
+  } }) })
+  const { candidates: [one, two] } = await setup.call('list')
+  const first = setup.call('preview', { session: one.reference })
+  await scanning.promise
+  assert.equal((await setup.call('preview', { session: two.reference })).code, 'busy')
+  release.resolve()
+  assert.equal((await first).ok, true)
+  assert.equal((await setup.call('preview', { session: two.reference })).ok, true)
 })
 
 test('everything is given back on every path that ends an import', async (t) => {
