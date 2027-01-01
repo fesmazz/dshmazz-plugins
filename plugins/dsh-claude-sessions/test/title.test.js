@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { hasLongMarkRun, normalizeTitle, normalizeUnicode, truncateUtf8, utf8ByteLength } from '../src/text.js'
 import { runLines } from './fixtures/golden-harness.js'
+import './helpers/umask.js'
 
 // AC-16: titles are normalized to 80 UTF-8 bytes with no ESC, CSI/OSC, control
 // or bidi characters. This file covers the `text.js` cases; WP-14 extends it

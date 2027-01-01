@@ -15,6 +15,9 @@
  * `test/`, so it must be import-only.
  */
 
+import { createHash } from 'node:crypto'
+import { fakeAgent } from '../helpers/skill-registry.js'
+
 // ---------------------------------------------------------------------------
 // Shared primitives
 // ---------------------------------------------------------------------------
@@ -63,6 +66,17 @@ function isLosslessJson(value, ancestors = new Set()) {
 }
 
 const isAbsolutePath = (value) => value.startsWith('/')
+
+/** An error as DSH throws it; a plain-JS plugin can tell them apart by name only. */
+const named = (name, message) => Object.assign(new Error(message), { name })
+
+function deepFreeze(value) {
+  if (value !== null && typeof value === 'object' && !Object.isFrozen(value)) Object.values(Object.freeze(value)).forEach(deepFreeze)
+  return value
+}
+
+/** DSH never keeps or freezes what the caller passed: it stores a frozen copy. */
+const detach = (value) => deepFreeze(structuredClone(value))
 
 // ---------------------------------------------------------------------------
 // The real DSH `{{variable}}` interpolation rule (dsh-system-prompt/index.ts)
@@ -136,54 +150,83 @@ export function createSession(id, header, events = []) {
 // sessionPersistence (durable backend, in-memory)
 // ---------------------------------------------------------------------------
 
-function snapshotOf(id, header) {
-  return { id, header }
-}
-
 /**
- * In-memory `sessionPersistence`. `create` rejects a duplicate id (the
- * store-wide id guard of session-import 4.2); `stat`/`list` observe without
- * taking ownership; `open` supports `read`/`write` and `write` ownership.
+ * In-memory `sessionPersistence` with the contract of
+ * `dsh-session-persistence/src/{index,handle,errors,storage-contract}.ts`:
+ * `create` rejects an existing id, `append` takes only lossless events that
+ * continue the log, `read` answers `{eventState, events}`, a read handle cannot
+ * write, a closed handle answers nothing, and `stat` gives no `id` of its own.
+ * One write handle at a time owns a Session. `store` shows the content to tests.
  */
 export function createSessionPersistence() {
   const store = new Map() // id -> { header, events, writeOwner }
 
-  const handle = (id, entry, access) => ({
-    id,
-    header: entry.header,
-    access,
-    events: entry.events,
-    async append(events) { entry.events.push(...events) },
-    async flush() {},
-    async close() {
-      if (access === 'write') entry.writeOwner = null
-    },
-    async read(offset = 0, length) {
-      return entry.events.slice(offset, length === undefined ? undefined : offset + length)
-    },
-  })
+  const open = (id, entry, access) => {
+    let closed = false
+    const check = (operation, signal) => {
+      signal?.throwIfAborted()
+      if (closed) throw named('SessionHandleClosedError', `session "${id}": ${operation} on a closed handle`)
+    }
+    const checkWrite = (operation, signal) => {
+      check(operation, signal)
+      if (access !== 'write') throw named('SessionReadOnlyError', `session "${id}": ${operation} is not available on a read handle`)
+    }
+    return {
+      id,
+      header: entry.header,
+      inheritedEventCount: 0,
+      access,
+      async read(offset = 0, length, { signal } = {}) {
+        check('read', signal)
+        return { eventState: 'shared-frozen', events: entry.events.slice(offset, length === undefined ? undefined : offset + length) }
+      },
+      async append(events, { signal } = {}) {
+        checkWrite('append', signal)
+        if (!isLosslessJson(events)) throw new TypeError('session event batch is not losslessly JSON-serializable')
+        for (const [index, { seq }] of events.entries()) {
+          if (seq !== entry.events.length + index) throw new Error(`append seq mismatch for "${id}"`)
+        }
+        entry.events.push(...detach(events))
+      },
+      async flush({ signal } = {}) { checkWrite('flush', signal) },
+      async close() {
+        if (!closed && access === 'write') entry.writeOwner = false
+        closed = true
+      },
+    }
+  }
+  const snapshotOf = ({ header, events }) => ({ header, revision: `revision-${events.length}`, eventCount: events.length })
 
   return {
     store,
-    async create(header, options = {}) {
-      if (store.has(header.id)) throw new Error(`session "${header.id}" already exists`)
-      const entry = { header, events: [], writeOwner: true }
+    async create(header, { signal } = {}) {
+      signal?.throwIfAborted()
+      if (!isLosslessJson(header)) throw new TypeError('session metadata must be losslessly JSON-serializable')
+      validateHeader(header.id, header)
+      if (store.has(header.id)) throw named('SessionAlreadyExistsError', `session "${header.id}" already exists`)
+      const entry = { header: detach(header), events: [], writeOwner: true }
       store.set(header.id, entry)
-      return handle(header.id, entry, 'write')
+      return open(header.id, entry, 'write')
     },
-    async open(id, access = 'read') {
+    async open(id, access, { signal } = {}) {
+      signal?.throwIfAborted()
       const entry = store.get(id)
-      if (!entry) throw new Error(`session "${id}" not found`)
-      if (access === 'write' && entry.writeOwner) throw new Error(`session "${id}" is already owned`)
-      if (access === 'write') entry.writeOwner = true
-      return handle(id, entry, access)
+      if (!entry) throw named('SessionPersistenceNotFoundError', `session "${id}" not found`)
+      if (access === 'write') {
+        if (entry.writeOwner) throw named('SessionAlreadyOwnedError', `session "${id}" is already owned by an active write handle`)
+        entry.writeOwner = true
+      }
+      return open(id, entry, access)
     },
-    async stat(id) {
+    async flush() {},
+    async stat(id, { signal } = {}) {
+      signal?.throwIfAborted()
       const entry = store.get(id)
-      return entry === undefined ? undefined : snapshotOf(id, entry.header)
+      return entry === undefined ? undefined : snapshotOf(entry)
     },
-    async list() {
-      return [...store.entries()].map(([id, entry]) => snapshotOf(id, entry.header))
+    async list({ signal } = {}) {
+      signal?.throwIfAborted()
+      return [...store.values()].map(snapshotOf)
     },
   }
 }
@@ -193,29 +236,48 @@ export function createSessionPersistence() {
 // ---------------------------------------------------------------------------
 
 /**
- * In-memory `workspaceRegistry`. `create` is idempotent per canonical path;
- * a Workspace records `attachSession`, `insertSessionBefore` and `setTitle`.
+ * In-memory `workspaceRegistry` with the rules of the published workspace
+ * reference: `create` needs an existing absolute directory and is idempotent;
+ * `attachSession` accepts only a stored Session whose header cwd is the
+ * Workspace path, prepends it and does nothing for a member. Paths stand for
+ * themselves here: there are no links to resolve.
+ * @param {{persistence?: object, isDirectory?: (path: string) => boolean}} [options]
+ *   - without `persistence` every Session is unknown, so nothing can be attached.
  */
-export function createWorkspaceRegistry() {
+export function createWorkspaceRegistry({ persistence, isDirectory = () => true } = {}) {
   const byId = new Map()
   const byPath = new Map()
 
-  const makeWorkspace = (path) => {
-    const id = `workspace-${byId.size + 1}`
+  const checkPath = (path) => {
+    if (typeof path !== 'string' || !isAbsolutePath(path)) throw new TypeError('workspace path must be fully qualified')
+    if (!isDirectory(path)) throw Object.assign(new Error(`ENOENT: no such file or directory, realpath '${path}'`), { code: 'ENOENT' })
+  }
+
+  const makeWorkspace = (path, title) => {
+    let sessionIds = []
     const workspace = {
-      id,
+      id: `workspace-${byId.size + 1}`,
       path,
-      members: [],
-      titles: [],
-      attachSession(sessionId) { if (!workspace.members.includes(sessionId)) workspace.members.push(sessionId) },
-      insertSessionBefore(sessionId, beforeId) {
-        const at = workspace.members.indexOf(beforeId)
-        if (at === -1) workspace.members.push(sessionId)
-        else workspace.members.splice(at, 0, sessionId)
+      title,
+      get sessionIds() { return Object.freeze([...sessionIds]) },
+      async attachSession(sessionId) {
+        if (sessionIds.includes(sessionId)) return
+        const stored = await persistence?.stat(sessionId)
+        if (stored === undefined) throw new Error(`session "${sessionId}" is unknown`)
+        if (stored.header.cwd !== path || !isDirectory(path)) throw new Error(`session "${sessionId}" does not belong to the workspace path`)
+        sessionIds = [sessionId, ...sessionIds]
       },
-      setTitle(title) { workspace.titles.push(title) },
+      async insertSessionBefore(sessionId, beforeId) {
+        if (![sessionId, beforeId ?? sessionId].every((id) => sessionIds.includes(id))) throw named('WorkspaceMoveInvalidError', 'session or anchor is not in the workspace')
+        if (sessionId === beforeId) return
+        const others = sessionIds.filter((id) => id !== sessionId)
+        others.splice(beforeId === undefined ? others.length : others.indexOf(beforeId), 0, sessionId)
+        sessionIds = others
+      },
+      async detachSession(sessionId) { sessionIds = sessionIds.filter((id) => id !== sessionId) },
+      async setTitle(value) { workspace.title = value },
     }
-    byId.set(id, workspace)
+    byId.set(workspace.id, workspace)
     byPath.set(path, workspace)
     return workspace
   }
@@ -223,10 +285,16 @@ export function createWorkspaceRegistry() {
   return {
     byId,
     byPath,
-    create(path) { return byPath.get(path) ?? makeWorkspace(path) },
-    resolveByPath(path) { return byPath.get(path) },
+    async create(path, title = path.split('/').at(-1)) {
+      checkPath(path)
+      return byPath.get(path) ?? makeWorkspace(path, title)
+    },
+    async resolveByPath(path) {
+      checkPath(path)
+      return byPath.get(path)
+    },
     get(id) { return byId.get(id) },
-    list() { return [...byId.values()] },
+    list() { return [...byId.values()].reverse() },
   }
 }
 
@@ -251,10 +319,22 @@ function validateHeader(id, header) {
   if (header.agentPreset !== undefined && typeof header.agentPreset !== 'string') throw new Error('session header agentPreset must be a string')
 }
 
+/** Only message events may name a surface operation or source events. */
+function validateSurfaceMetadata({ type, seq, surfaceOp, sourceEventSeqs: sources }, subject) {
+  if (!SURFACE_TYPES.has(type) && (surfaceOp !== undefined || sources !== undefined)) {
+    throw new Error(`${subject} is not surface-eligible and cannot carry surface metadata`)
+  }
+  if (sources === undefined) return
+  if (!Array.isArray(sources) || sources.length === 0 || !sources.every((source) => isSafeInt0(source) && source < seq) || new Set(sources).size !== sources.length) {
+    throw new Error(`${subject} sourceEventSeqs must name distinct earlier events`)
+  }
+}
+
 /** Validate one message-producing event against DSH's identified-message rules. */
 function validateMessageEventShape(event, index) {
   const { type, data } = event
   const subject = `seed event at index ${index}`
+  validateSurfaceMetadata(event, subject)
 
   if (type === 'tool/result' && data.error !== undefined) {
     if (!isPlainObject(data.message) || data.message.isError !== true) {
@@ -395,13 +475,15 @@ function validateSeed(id, seed, meta) {
     validateMessageEventShape(event, index)
   }
   checkBalanceAndClosure(seed)
-  return { header, events: Object.freeze(seed.map((event) => Object.freeze(event))) }
+  return { header, events: detach(seed) }
 }
 
 /**
  * In-memory `sessions` store. `prepare(id, {seed, meta})` validates the header
- * and seed against the DSH Session rules and returns a detached Session, never
- * entered into a durable store; a duplicate id throws.
+ * and seed against the DSH Session rules and returns a detached Session. It
+ * stores nothing, so it can run again for the same id; only a Session that was
+ * entered (`enter`, by DSH itself) blocks its id. As in DSH, the detached
+ * Session ends with a `session/end-seed` marker that the caller's seed lacks.
  */
 export function createSessions() {
   const store = new Map()
@@ -410,9 +492,25 @@ export function createSessions() {
     prepare(id, options = {}) {
       if (store.has(id)) throw new Error(`session "${id}" already exists`)
       const { header, events } = validateSeed(id, options.seed, options.meta)
-      const session = createSession(id, header, events)
-      store.set(id, session)
-      return session
+      const marker = { type: 'session/end-seed', seq: events.length, time: events.at(-1)?.time ?? 0, data: {} }
+      return createSession(id, detach(header), Object.freeze([...events, deepFreeze(marker)]))
+    },
+    enter(session) {
+      if (store.has(session.id)) throw new Error(`session "${session.id}" already exists`)
+      store.set(session.id, session)
+      return () => { store.delete(session.id) }
+    },
+  }
+}
+
+/** In-memory `sessionProjectionCache`: records what was warmed. */
+export function createProjectionCache() {
+  const warmed = []
+  return {
+    warmed,
+    coldSnapshot(header, inheritedEventCount, events) {
+      warmed.push({ header, inheritedEventCount, events })
+      return {}
     },
   }
 }
@@ -423,16 +521,17 @@ export function createSessions() {
 
 /**
  * In-memory `attachments.saveImage`: returns a content-addressed ref shaped
- * like DSH's `ImageAttachmentRef`. Input `data` may be a Buffer or Uint8Array.
+ * like DSH's `ImageAttachmentRef`, the same one for the same bytes. DSH decodes
+ * the whole raster; here only empty or non-binary data is refused.
  */
 export function createAttachments() {
   const saved = []
-  let counter = 0
   return {
     saved,
     async saveImage({ data, mediaType, name } = {}) {
-      const bytes = typeof data === 'number' ? data : data?.byteLength ?? 0
-      const ref = { attachmentId: `att-${++counter}`, mediaType, bytes, width: 0, height: 0, ...(name === undefined ? {} : { name }) }
+      if (!(data instanceof Uint8Array) || data.byteLength === 0) throw named('AttachmentError', 'image data is not a readable raster')
+      const attachmentId = `sha256-${createHash('sha256').update(data).digest('hex')}`
+      const ref = { attachmentId, mediaType, bytes: data.byteLength, width: 1, height: 1, ...(name === undefined ? {} : { name }) }
       saved.push({ data, mediaType, name, ref })
       return ref
     },
@@ -472,28 +571,41 @@ export function createApproval({ policy = 'ask' } = {}) {
 // ---------------------------------------------------------------------------
 
 /**
- * In-memory `systemPrompt` facade. `section`/`context` record entries; `render`
- * joins the non-empty section texts with blank lines, interpolating strict
- * `{{variable}}` references unless `interpolate: false`.
+ * In-memory `systemPrompt` facade. `section`/`context` record entries and return
+ * their disposer; `render` joins the non-empty section texts with blank lines,
+ * interpolating strict `{{variable}}` references unless `interpolate: false`.
+ * `renderContexts` does the same for the contexts in their order; `assemble` is
+ * DSH's `AssembleContext`, with the agent of the prompt.
  */
 export function createSystemPrompt() {
   const sections = []
   const contexts = []
-  const record = (list, entry) => { list.push({ interpolate: true, ...entry }) }
+  const record = (list, entry) => {
+    const recorded = { interpolate: true, ...entry }
+    list.push(recorded)
+    return () => { list.splice(list.indexOf(recorded), 1) }
+  }
 
-  const renderText = (entry, variables) => {
-    if (typeof entry.text === 'function') entry.text = entry.text({})
-    if (entry.interpolate === false) return entry.text ?? ''
-    return interpolatePrompt(entry.text ?? '', variables, 'section', entry.name ?? 'test')
+  const renderText = (entry, variables, kind = 'section', assemble = {}) => {
+    const text = (typeof entry.text === 'function' ? entry.text(assemble) : entry.text) ?? ''
+    return entry.interpolate === false ? text : interpolatePrompt(text, variables, kind, entry.name ?? 'test')
   }
 
   return {
     sections,
     contexts,
-    section(entry) { record(sections, entry) },
-    context(entry) { record(contexts, entry) },
+    section(entry) { return record(sections, entry) },
+    context(entry) {
+      if (!Number.isFinite(entry.order)) throw new TypeError(`prompt context "${entry.name}" order must be a finite number`)
+      if (contexts.some(({ name }) => name === entry.name)) throw new Error(`prompt context "${entry.name}" is already registered`)
+      return record(contexts, entry)
+    },
     render({ variables = {} } = {}) {
       return sections.map((entry) => renderText(entry, variables)).filter((text) => text.length > 0).join('\n\n')
+    },
+    renderContexts({ variables = {}, ...assemble } = {}) {
+      return contexts.toSorted((a, b) => a.order - b.order)
+        .map((entry) => renderText(entry, variables, 'context', assemble)).filter((text) => text.length > 0).join('\n\n')
     },
   }
 }
@@ -504,23 +616,24 @@ export function createSystemPrompt() {
 
 /**
  * A fake agent. `marker` is settable (plain property); `steer` records every
- * steering message; `ctx.tools.restrict` and `ctx.skills.register` record
- * per-agent effect calls.
+ * steering message; `ctx.tools.restrict` records per-agent effect calls and
+ * `ctx.skills` is the registry of `helpers/skill-registry.js`, whose registered
+ * skills are in `skills`.
  */
 export function createAgent({ session, marker = null } = {}) {
   const restrictions = []
-  const skills = []
+  const { ctx: { skills: registry }, registered } = fakeAgent()
   const agent = {
     session: session ?? createSession('agent-session', { version: SESSION_FORMAT_VERSION, id: 'agent-session', createdAt: 0, isSeeded: false }, []),
     marker,
     steerLog: [],
     ctx: {
       tools: { restrict(spec) { restrictions.push(spec) } },
-      skills: { register(name, provider) { skills.push({ name, provider }) } },
+      skills: registry,
     },
     steer(message) { agent.steerLog.push(message) },
     restrictions,
-    skills,
+    skills: registered,
   }
   return agent
 }
@@ -535,6 +648,8 @@ export function createSessionLookup(sessions = []) {
     byId,
     get(id) { return byId.get(id) },
     add(session) { byId.set(session.id, session) },
+    /** The Session is closed: DSH finds it no longer by its id. */
+    release(id) { byId.delete(id) },
     parentChain(session, maxDepth = 8) {
       const chain = []
       const seen = new Set()
@@ -634,9 +749,11 @@ export function createFakeCtx(options = {}) {
   }
 
   const listeners = new Map() // event -> [handler]
+  const sessionPersistence = options.sessionPersistence ?? createSessionPersistence()
   const ctx = {
-    sessionPersistence: options.sessionPersistence ?? createSessionPersistence(),
-    workspaceRegistry: options.workspaceRegistry ?? createWorkspaceRegistry(),
+    sessionPersistence,
+    workspaceRegistry: options.workspaceRegistry ?? createWorkspaceRegistry({ persistence: sessionPersistence }),
+    sessionProjectionCache: options.sessionProjectionCache ?? createProjectionCache(),
     sessions: options.sessions ?? createSessions(),
     attachments: options.attachments ?? createAttachments(),
     approval: options.approval ?? createApproval(),
@@ -650,6 +767,15 @@ export function createFakeCtx(options = {}) {
       const list = listeners.get(event) ?? []
       list.push(handler)
       listeners.set(event, list)
+      return () => { list.splice(list.indexOf(handler), 1) }
+    },
+    /** DSH's serial mode: in order, awaited; a throw or a value ends the event. */
+    async serial(event, payload) {
+      for (const handler of [...(listeners.get(event) ?? [])]) {
+        const value = await handler(payload)
+        if (value !== undefined && value !== null) return value
+      }
+      return undefined
     },
     emit(event, ...args) {
       for (const handler of listeners.get(event) ?? []) handler(...args)

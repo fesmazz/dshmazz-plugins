@@ -7,6 +7,7 @@ import {
   CREDENTIAL_NAMES, isCredentialName, isValidFolderKey, isValidId, isValidName, isUserClaudeAllowed,
 } from '../src/paths.js'
 import { createSeam } from '../src/store-fs.js'
+import './helpers/umask.js'
 
 // The pure part of the read-seam allowlist (reader spec 1 and criterion 2):
 // the user Claude folder by exact relative name, credential-name patterns and

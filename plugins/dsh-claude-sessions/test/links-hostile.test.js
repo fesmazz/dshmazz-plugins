@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { buildGraph, linkReport, peerMessageText } from '../src/links.js'
 import { child, fakeReader, localOf, openSet, related, reminderFor, reminderLink, rootModel, sideNote, transcript, uuidOf } from './fixtures/make-links.js'
+import './helpers/umask.js'
 
 // AC-40, builder side: only evidence that Claude Code injected counts, and a
 // link that is forged, malformed or outside the store resolves to nothing.

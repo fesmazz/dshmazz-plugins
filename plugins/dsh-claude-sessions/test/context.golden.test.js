@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { buildModelForScenario, readGolden, GOLDEN_SCENARIOS } from './fixtures/golden-harness.js'
+import './helpers/umask.js'
 
 // context-reconstruction.md 9 rule 7 and section 10: each scenario is one golden
 // test; the committed `test/fixtures/golden/<scenario>.model.json` pins the

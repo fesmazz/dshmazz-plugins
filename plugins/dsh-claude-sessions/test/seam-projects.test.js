@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createSeam } from '../src/store-fs.js'
+import './helpers/umask.js'
 
 // transcript-reader.md criterion 16 and the reader spec's seam-projects table:
 // project roots are keyed by real path (idempotent), several roots coexist
