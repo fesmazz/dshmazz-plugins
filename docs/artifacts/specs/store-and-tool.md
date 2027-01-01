@@ -60,10 +60,10 @@ $DSH_HOME/dsh-artifacts/
 | ST-5 | No link is followed. Each step of a path is checked, files are opened without following links, and the open file must be a regular file. |
 | ST-6 | **`create`** takes the lock, checks the limits, and builds the whole artifact, `meta.json` included, in `.new-<random>`, which is no valid id. It flushes the folder and renames it to `<id>`. **That rename is the commit point.** **`update` and `restore`** go: take the lock, read `meta.json` again, check base version and limits, write the version into a temporary folder, flush it, rename it to `v/<n>`, write a temporary `meta.json`, flush it, rename it. **This last rename is the commit point.** |
 | ST-7 | A version folder that `meta.json` does not list does not exist for readers. A cleanup removes it at the next write or start, but only when `meta.json` is valid and of format 1. Inside a damaged artifact or one of a newer format, a cleanup removes nothing. |
-| ST-8 | Create, update, restore, delete and every cleanup hold the one write lock. `lock` is created exclusively and holds a random token. A writer waits up to 5 seconds, then answers `store-busy`. A lock older than 60 seconds is moved aside and removed. A writer that no longer finds its own token stops before the commit. If the lock is busy when the plugin starts, the cleanup does not wait: it runs with the next write. |
+| ST-8 | Create, update, restore, delete and every cleanup hold the one write lock. `lock` is created exclusively and holds a random token. A writer waits up to 5 seconds, then answers `store-busy`. A lock older than 60 seconds, or dated more than 60 seconds in the future, is stale: it is moved aside and removed. A writer that no longer finds its own token stops before the commit. **A process can be suspended and lose its lock at any step, so a cleanup** first takes the temporary names away and reads `meta.json` after that: a late writer has committed by then, and its version counts, or it can commit no more. It never removes an orphan `v/<n>` in place. It renames it to `.old-<n>-<random>` in the artifact's folder, checks its token and `meta.json` again, and removes it only when the token is its own and `meta.json` does not list `n`. Otherwise it puts it back; the next cleanup does so if the process ended in between. Until then a listed version can read as damaged, but it is not lost. If the lock is busy when the plugin starts, the cleanup does not wait: it runs with the next write. |
 | ST-9 | A stored version never changes. |
 | ST-10 | A write that would pass a limit changes nothing and deletes nothing. |
-| ST-11 | The size of the store is the sum of the `meta.json` sizes and, for a damaged artifact or one of a newer format, of its files. Two DSH processes on one home share the lock, so the sum holds for both. |
+| ST-11 | The size of the store is the sum of all artifacts. An artifact counts with the real bytes of its `meta.json` and the page and image bytes that `meta.json` lists for each version; a damaged one, or one of a newer format, counts with the bytes of its files. A change that makes nothing larger is taken also in a full store. Two DSH processes on one home share the lock, so the sum holds for both. |
 | ST-12 | The list is read from the folders each time. Names that are not ids are skipped. |
 | ST-13 | A `meta.json` that cannot be read or has a wrong shape gives one row with `damaged: true` and the id. It is never repaired or overwritten; the user can delete it. |
 | ST-14 | Delete renames the folder to `.trash-<id>-<random>` and then removes it. A cleanup removes left `.trash-`, `.new-` and other temporary names of this plugin. |
@@ -78,7 +78,9 @@ $DSH_HOME/dsh-artifacts/
 
 ### Functions of C1
 
-`create(input)`, `update(input)`, `restore({id, version, baseVersion})`, `remove({id})`, `read({id, version})`, `list({workspace?})`, `meta({id})`, `revision()`. Each answers `{ok: true, …}` or `{ok: false, code, message}` and never throws. C1 does not check the workspace for a single id; C2 does (TL-2), and C4 does not need to, because the user may see all.
+`create(input)`, `update(input)`, `restore({id, version, baseVersion})`, `remove({id})`, `read({id, version})`, `list({workspace?})`, `meta({id})`, `revision()`, `cleanUp()`. Each answers `{ok: true, …}` or `{ok: false, code, message}` and never throws. C1 does not check the workspace for a single id; C2 does (TL-2), and C4 does not need to, because the user may see all. `cleanUp()` is for the start of the plugin: it cleans once, does not wait for the lock, and answers `cleaned: false` when the lock is busy or there is no store yet.
+
+When the files of one version do not match the sizes and hashes in `meta.json`, the artifact is known and only that version is damaged: `read`, and a change that needs its files, answer `damaged` and name the version. The other versions stay readable. `unchanged` is not answered for such a version: an update that gives the page and the images again writes a new one.
 
 ## 5. Tool `artifact`
 
@@ -94,7 +96,7 @@ One tool with one flat object as input. `parameters` and `output.schema` are pla
 | Id | Rule |
 |---|---|
 | TL-1 | The workspace is the real path of `exec.agent.session.header.cwd`. It never comes from the arguments or from the current directory of the Session. Without it, every action answers `no-workspace`. |
-| TL-2 | `read` and `update` of an id from another workspace answer `not-found`, the same as for an id that does not exist. `list` shows only this workspace and no count of others. A damaged artifact, or one of a newer format, has no known workspace: the tool answers `not-found` and leaves it out of `list`. |
+| TL-2 | `read` and `update` of an id from another workspace answer `not-found`, the same as for an id that does not exist. `list` shows only this workspace and no count of others. A damaged artifact, or one of a newer format, has no known workspace: the tool answers `not-found` and leaves it out of `list`. An artifact of this workspace with one damaged version is known: the tool answers `damaged` for that version, and the message says that other versions may be readable and that an update writes a new one. |
 | TL-3 | There is no action that deletes or restores. The answer to an unknown action names the four that exist. |
 | TL-4 | `baseVersion` must be the latest version, else `version-conflict`, which names the latest. |
 | TL-5 | Every `old` is searched in the **base** text, exactly, without patterns. It must occur once, and two places must not overlap. All replacements are applied together or none is. |
@@ -127,7 +129,8 @@ A plugin that loads later with the same tool name gets DSH's error itself. The g
 | `store-full` | Store size or number of artifacts | Only the user can delete, in the tab |
 | `store-busy` | ST-8 | Try again |
 | `store-place-unsafe` | ST-4, or no DSH home | What to fix, without the path |
-| `damaged` | ST-13; only the routes give it (TL-2) | The user can delete it in the tab |
+| `damaged` | ST-13, the whole artifact; only the routes give it (TL-2) | The user can delete it in the tab |
+| | One version whose files do not match `meta.json`; the tool gives it too (TL-2) | Which version; others may be readable, and an update that gives the page and the images again writes a new one |
 | `newer-format` | ST-20; only the routes give it (TL-2) | Update the plugin; the files are untouched |
 | `write-failed` | Disk error, no space | The old version is still there |
 | `cancelled` | The call was stopped before the commit | Nothing was written |

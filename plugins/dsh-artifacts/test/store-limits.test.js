@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { readConfig, storeLimits } from '../src/config.js'
-import { image, LIMITS, makeHome, openStore, pageInput, placeArtifact, rootOf, treeOf } from './helpers/store.js'
+import { image, LIMITS, makeHome, metaBytes, openStore, pageInput, placeArtifact, rootOf, treeOf } from './helpers/store.js'
 
 const MIB = 1024 * 1024
 const textOf = (bytes) => 'x'.repeat(bytes)
@@ -62,32 +62,87 @@ test('an artifact takes the versions of the setting, and a restore counts as one
   assert.equal((await store.read({ id, version: 1 })).html, '1')
 })
 
-test('the store may be as full as the limit; then only what adds nothing works', async (t) => {
+/** The bytes that a store takes after these calls, without a limit: ids and times always have one length. */
+async function bytesAfter(t, run) {
   const home = makeHome(t)
-  const store = openStore(home, { limits: { ...LIMITS, storeBytes: 100 } })
-  const { id } = await store.create(pageInput({ html: textOf(60) }))
-  await assertRefused(home, 'store-full', () => store.create(pageInput({ html: textOf(41) })))
-  await assertRefused(home, 'store-full', () => store.update({ id, baseVersion: 1, html: textOf(41) }))
-  await assertRefused(home, 'store-full', () => store.restore({ id, version: 1, baseVersion: 1 }).then((answer) => (answer.unchanged ? store.update({ id, baseVersion: 1, html: textOf(41) }) : answer)))
-  assert.equal((await store.update({ id, baseVersion: 1, html: textOf(40) })).version, 2)
-  await assertRefused(home, 'store-full', () => store.create(pageInput({ html: 'x' })))
-  await assertRefused(home, 'store-full', () => store.restore({ id, version: 1, baseVersion: 2 }))
-  assert.equal((await store.update({ id, baseVersion: 2, title: 'New' })).ok, true)
-  assert.equal((await store.create(pageInput({ html: '' }))).ok, true)
-  // Room comes back only when the user deletes.
+  await run(openStore(home), home)
+  const files = Object.keys(treeOf(rootOf(home))).map((name) => fs.statSync(join(rootOf(home), name))).filter((stats) => stats.isFile())
+  const sum = files.reduce((total, { size }) => total + size, 0)
+  const { rows } = await openStore(home).list()
+  assert.equal(rows.reduce((total, { totalBytes }) => total + totalBytes, 0), sum, 'the list counts every byte of every file')
+  return sum
+}
+
+const limited = (home, storeBytes) => openStore(home, { limits: { ...LIMITS, storeBytes } })
+
+test('the real bytes of every file count: one byte less than needed is refused', async (t) => {
+  const libraries = Array.from({ length: 50 }, (_, i) => ({ name: `library-${i}`, version: '1.0.0' }))
+  const assets = Array.from({ length: 20 }, (_, i) => image(`image-${i}`, 'x'))
+  const first = (store) => store.create(pageInput({ html: '', libraries, assets }))
+  const steps = {
+    create: (store) => store.create(pageInput({ html: 'é' })),
+    update: (store, id) => store.update({ id, baseVersion: 1, html: 'two' }),
+    title: (store, id) => store.update({ id, baseVersion: 1, title: 'A longer title' }),
+    restore: async (store, id) => store.restore({ id, version: 1, baseVersion: 2 }),
+  }
+  for (const [name, step] of Object.entries(steps)) {
+    const prepare = async (store) => {
+      const { id } = await first(store)
+      if (name === 'restore') await store.update({ id, baseVersion: 1, html: 'two' })
+      return id
+    }
+    const needed = await bytesAfter(t, async (store) => step(store, await prepare(store)))
+    const home = makeHome(t)
+    const id = await prepare(openStore(home))
+    await assertRefused(home, 'store-full', () => step(limited(home, needed - 1), id))
+    assert.equal((await step(limited(home, needed), id)).ok, true, name)
+  }
+})
+
+test('many versions with images and libraries cannot pass the limit through meta.json', async (t) => {
+  const home = makeHome(t)
+  const storeBytes = 200_000
+  const store = limited(home, storeBytes)
+  const libraries = Array.from({ length: 50 }, (_, i) => ({ name: `${i}-${textOf(90)}`, version: '1'.repeat(50) }))
+  const assets = Array.from({ length: 20 }, (_, i) => image(`i${i}`, ''))
+  const { id } = await store.create(pageInput({ html: '', libraries, assets }))
+  let answer
+  let n = 1
+  while ((answer = await store.update({ id, baseVersion: n, html: String(n) })).ok) n += 1
+  assert.equal(answer.code, 'store-full')
+  assert.ok(n > 5 && n < 50, String(n))
+  const used = metaBytes(home, id)
+  assert.ok(used < storeBytes && used > storeBytes * 0.9, String(used))
+})
+
+test('in a full store what adds nothing works, and room comes back only by a delete', async (t) => {
+  const home = makeHome(t)
+  const { id } = await openStore(home).create(pageInput({ html: textOf(600), title: 'Long title' }))
+  const store = limited(home, 600 + metaBytes(home, id))
+  await assertRefused(home, 'store-full', () => store.create(pageInput({ html: '' })))
+  await assertRefused(home, 'store-full', () => store.update({ id, baseVersion: 1, html: '' }))
+  await assertRefused(home, 'store-full', () => store.update({ id, baseVersion: 1, title: 'Longer title' }))
+  assert.equal((await store.update({ id, baseVersion: 1, html: textOf(600) })).unchanged, true)
+  assert.equal((await store.update({ id, baseVersion: 1, title: 'Short' })).ok, true)
+  // Also when a smaller setting leaves the store above its limit.
+  assert.equal((await limited(home, 1).update({ id, baseVersion: 1, title: 'Shor2' })).ok, true)
   assert.equal((await store.remove({ id })).ok, true)
-  assert.equal((await store.create(pageInput({ html: textOf(100) }))).ok, true)
+  assert.equal((await store.create(pageInput({ html: textOf(600) }))).ok, true)
 })
 
 test('a damaged artifact and one of a newer format count with their files', async (t) => {
+  const place = (home) => {
+    placeArtifact(home, 'aaaaaaaaaaaaaaaa', textOf(26))
+    placeArtifact(home, 'bbbbbbbbbbbbbbbb', '{"format": 2}')
+  }
+  const needed = await bytesAfter(t, async (store, home) => { await store.create(pageInput()); place(home) })
   const home = makeHome(t)
-  const store = openStore(home, { limits: { ...LIMITS, storeBytes: 100 } })
-  await store.create(pageInput({ html: '' }))
-  placeArtifact(home, 'aaaaaaaaaaaaaaaa', textOf(26))
-  placeArtifact(home, 'bbbbbbbbbbbbbbbb', '{"format": 2}')
+  fs.mkdirSync(rootOf(home), { mode: 0o700 })
+  place(home)
   // 26 + 4 and 13 + 4 bytes are taken.
-  await assertRefused(home, 'store-full', () => store.create(pageInput({ html: textOf(54) })))
-  assert.equal((await store.create(pageInput({ html: textOf(53) }))).ok, true)
+  assert.deepEqual((await openStore(home).list()).rows.map(({ totalBytes }) => totalBytes), [30, 17])
+  await assertRefused(home, 'store-full', () => limited(home, needed - 1).create(pageInput()))
+  assert.equal((await limited(home, needed).create(pageInput())).ok, true)
 })
 
 test('the store holds 1000 artifacts, the unusable ones included', async (t) => {

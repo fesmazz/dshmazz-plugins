@@ -14,34 +14,66 @@ test('the code that ships passes the scan', () => {
 })
 
 test('the file system is refused outside its files', () => {
-  for (const text of [
-    "import fs from 'node:fs'", "import { readFile } from 'fs/promises'", 'import "node:fs"', "export { rm } from 'node:fs'",
-    "const fs = await import('node:fs')", "const fs = require('fs')", "import {\n  rm,\n} from 'node:fs/promises'",
-  ]) {
+  for (const text of ["import fs from 'node:fs'", "import { readFile } from 'fs'", 'import "node:fs"', "export { rm } from 'node:fs'", "const fs = require('fs')", "import {\n  rm,\n} from 'node:fs'", "import fs from /* x */ 'node:fs'"]) {
     assert.ok(isRefused(text), text)
     assert.ok(isRefused(text, 'src/store.js'), text)
     assert.ok(!isRefused(text, 'src/store-fs.js'), text)
   }
-  assert.ok(!isRefused("import fs from 'node:fs'\nfs.readFileSync(x)", 'src/shelf.js'))
-  assert.ok(isRefused("import fs from 'node:fs'\nfs.writeFileSync(x, y)", 'src/shelf.js'))
+})
+
+test('a file that only reads takes only functions that read', () => {
+  for (const text of ["import { readFileSync } from 'node:fs'", "import {\n  readFileSync,\n  readdirSync,\n} from 'node:fs'"]) assert.ok(!isRefused(text, 'src/shelf.js'), text)
+  for (const text of [
+    "import fs from 'node:fs'", "import * as files from 'node:fs'", "import fs, { readFileSync } from 'node:fs'", "import { writeFileSync } from 'node:fs'", "import { readFileSync, promises } from 'node:fs'",
+    "import { writeFileSync as readFileSync } from 'node:fs'", "import 'node:fs'", "const fs = require('node:fs')", "export { rmSync } from 'node:fs'",
+  ]) assert.ok(isRefused(text, 'src/shelf.js'), text)
+})
+
+test('a node module that the list of the file does not name is refused', () => {
+  for (const [file, module] of [
+    ['src/tool.js', 'sqlite'], ['src/tool.js', 'v8'], ['src/tool.js', 'dns'], ['src/tool.js', 'crypto'], ['src/store-fs.js', 'sqlite'], ['src/store-fs.js', 'fs/promises'],
+    ['src/store.js', 'timers/promises'], ['src/proxy.js', 'https'], ['index.js', 'path'], ['client.js', 'path'], ['src/store-fs.js', 'f\\u0073'],
+  ]) assert.ok(isRefused(`import x from 'node:${module}'`, file), `${file} ${module}`)
+  for (const [file, module] of [['src/store-fs.js', 'timers/promises'], ['src/store.js', 'os'], ['src/proxy.js', 'net']]) assert.ok(!isRefused(`import x from 'node:${module}'`, file), `${file} ${module}`)
+})
+
+test('a renamed import from a file or network module is refused', () => {
+  for (const [file, text] of [
+    ['src/store-fs.js', "import { rm as clean } from 'node:fs'"], ['src/store-fs.js', "import * as tools from 'node:fs'"], ['src/store-fs.js', "import { default as tools } from 'node:fs'"],
+    ['src/store-fs.js', "export { rm as clean } from 'node:fs'"], ['src/proxy.js', "import { createServer as start } from 'node:http'"],
+  ]) assert.ok(isRefused(text, file), text)
+  assert.ok(!isRefused("import { setTimeout as sleep } from 'node:timers/promises'", 'src/store-fs.js'))
+  assert.ok(!isRefused("import { rm as clean } from './model.js'"))
 })
 
 test('a listener or a network module is refused outside its files', () => {
-  for (const text of ["import http from 'node:http'", "import net from 'net'", 'server.listen(0)', 'createServer(handler)']) {
+  for (const text of ["import http from 'node:http'", 'server.listen(0)', 'createServer(handler)']) {
     assert.ok(isRefused(text), text)
     assert.ok(!isRefused(text, 'src/proxy.js'), text)
     assert.ok(!isRefused(text, 'src/preview-server.js'), text)
   }
 })
 
-test('programs, workers, packages and hidden loading are refused everywhere', () => {
+test('a network global is refused outside the browser file', () => {
+  for (const text of [
+    "await fetch('https://x')", 'const get = fetch', 'run(fetch)', 'globalThis.fetch(x)', 'globalThis?.fetch(x)', "globalThis['fet' + 'ch'](x)", "new WebSocket('wss://x')", "new EventSource('https://x')", '/* x */ fetch(x)', 'new XMLHttpRequest()',
+  ]) {
+    for (const file of ['src/tool.js', 'src/proxy.js', 'index.js']) assert.ok(isRefused(text, file), `${file}: ${text}`)
+    if (!text.includes('[')) assert.ok(!isRefused(text, 'client.js'), text)
+  }
+  for (const text of ['ctx.connection.fetch.register(route)', 'const route = { path, fetch: answer }', '// fetch the page\n', '/**\n * fetch of a route\n */', "const name = 'fetch'", 'prefetch(x)']) assert.ok(!isRefused(text), text)
+})
+
+test('programs, workers, packages and loading at run time are refused everywhere', () => {
   for (const text of [
     "import { spawn } from 'node:child_process'", "import { Worker } from 'node:worker_threads'", "import vm from 'vm'",
-    "import x from '@deepseek-ai/dsh-tools'", "import x from 'left-pad'", "import x from '/tmp/x.js'",
-    'await import(name)', 'await import(`node:fs`)', "await import('node:' + 'fs')", "process.getBuiltinModule('fs')", 'eval(text)', 'new Function(text)',
+    "import x from '@deepseek-ai/dsh-tools'", "import x from 'left-pad'", "import x from '/tmp/x.js'", "import x from '../../x.js'", "import x from './../../../x.js'",
+    "await import('./model.js')", "await import('node:fs')", 'await import(name)', 'await import /* x */ (name)', 'await import(`node:fs`)', "await import('node:' + 'fs')", 'require(name)', 'const load = require',
+    "process.getBuiltinModule('fs')", "process.binding('fs')", "process.dlopen(m, 'x')", "process['dlopen'](m, 'x')", 'const { dlopen } = process', 'eval(text)', 'new Function(text)',
   ]) for (const file of ['src/store-fs.js', 'src/launcher.js', 'src/proxy.js', 'index.js', 'client.js']) assert.ok(isRefused(text, file), `${file}: ${text}`)
   assert.ok(!isRefused("const react = require('react')", 'client.js'))
   assert.ok(isRefused("const react = require('react')", 'index.js'))
+  assert.ok(!isRefused("import x from '../index.js'"))
 })
 
 test('a problem names its file and line', () => {

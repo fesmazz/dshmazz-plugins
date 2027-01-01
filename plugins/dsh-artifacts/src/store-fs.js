@@ -19,7 +19,7 @@ import fs from 'node:fs'
 import { createHash, randomBytes } from 'node:crypto'
 import { isAbsolute, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { formatMeta, isArtifactId, parseMeta } from './model.js'
+import { artifactBytes, formatMeta, isArtifactId, parseMeta } from './model.js'
 
 const STORE_FOLDER = 'dsh-artifacts'
 const LOCK = 'lock'
@@ -37,6 +37,8 @@ const PARALLEL = 16
 
 const TEMP_IN_STORE_RE = /^\.(?:new|lock|trash-[a-z2-7]{16})-[0-9a-f]{16}$/
 const TEMP_IN_ARTIFACT_RE = /^\.(?:new|meta)-[0-9a-f]{16}$/
+/** A version folder that a cleanup has taken out of `v/`, with its number. */
+const TAKEN_VERSION_RE = /^\.old-([1-9]\d{0,8})-[0-9a-f]{16}$/
 const VERSION_FOLDER_RE = /^[1-9]\d{0,8}$/
 
 /** Ends an operation with a code; `details` fill the message. */
@@ -166,27 +168,37 @@ export function createStoreFiles({ dataRoot, backend = fs, lockWaitMs = LOCK_WAI
 
   /**
    * The state of one artifact.
-   * @returns {Promise<{state: 'ok', meta: object}|{state: 'damaged'|'newer'}|undefined>}
-   *   undefined when there is none.
+   * @returns {Promise<{state: 'ok', meta: object, metaBytes: number}|{state: 'damaged'|'newer'}|undefined>}
+   *   undefined when there is none; `metaBytes` is the size of the file `meta.json`.
    */
   async function readArtifact(root, id) {
     const folder = join(root, id)
-    let text
+    let data
     try {
-      if (await isFolder(folder)) text = (await readRegular(join(folder, META), MAX_META_BYTES))?.toString('utf8')
+      if (await isFolder(folder)) data = await readRegular(join(folder, META), MAX_META_BYTES)
     } catch {
-      text = undefined
+      data = undefined
     }
-    if (text !== undefined) return parseMeta(text, id)
+    if (data !== undefined) {
+      const parsed = parseMeta(data.toString('utf8'), id)
+      return parsed.state === 'ok' ? { ...parsed, metaBytes: data.length } : parsed
+    }
     // Nothing to read: deleted meanwhile, or a folder (or link) without a usable file.
     return await ifPresent(api.lstat(folder)) === undefined ? undefined : { state: 'damaged' }
   }
 
-  /** All artifacts by id. Names that are no ids are skipped (ST-12). */
-  async function readAll(root) {
+  /**
+   * All artifacts. Names that are no ids are skipped (ST-12).
+   * @param {(id: string, artifact: object) => any} pick - gives what to keep of each, or
+   *   undefined; a thousand whole `meta.json` can be too much for the memory.
+   */
+  async function readAll(root, pick) {
     const ids = (await api.readdir(root)).filter(isArtifactId)
-    const found = await mapSome(ids, (id) => readArtifact(root, id))
-    return new Map(ids.map((id, index) => [id, found[index]]).filter(([, artifact]) => artifact !== undefined))
+    const found = await mapSome(ids, async (id) => {
+      const artifact = await readArtifact(root, id)
+      return artifact === undefined ? undefined : pick(id, artifact)
+    })
+    return found.filter((item) => item !== undefined)
   }
 
   /** The bytes of all files below a path. Links count as they are and are not followed. */
@@ -197,6 +209,11 @@ export function createStoreFiles({ dataRoot, backend = fs, lockWaitMs = LOCK_WAI
     let sum = 0
     for (const name of await api.readdir(path).catch(() => [])) sum += await treeBytes(join(path, name))
     return sum
+  }
+
+  /** What an artifact takes in the store (ST-11). */
+  async function bytesOf(root, id, { state, meta, metaBytes }) {
+    return state === 'ok' ? artifactBytes(meta) + metaBytes : treeBytes(join(root, id))
   }
 
   /**
@@ -217,7 +234,7 @@ export function createStoreFiles({ dataRoot, backend = fs, lockWaitMs = LOCK_WAI
       data = undefined
     }
     if (data !== undefined && data.length === expected.bytes && sha256(data) === expected.sha256) return data
-    throw new Refusal(await ifPresent(api.lstat(folders[0])) === undefined ? 'not-found' : 'damaged')
+    throw new Refusal(await ifPresent(api.lstat(folders[0])) === undefined ? 'not-found' : 'damaged', { version: n })
   }
 
   // ---- writing ----
@@ -401,37 +418,89 @@ export function createStoreFiles({ dataRoot, backend = fs, lockWaitMs = LOCK_WAI
     }
   }
 
+  // ---- cleanup ----
+
+  const namesIn = (folder) => api.readdir(folder).catch(() => [])
+
+  /**
+   * Remove a temporary name. It is renamed first: a late writer then finds all of it or
+   * nothing, and can never commit a folder that is half removed.
+   */
+  async function removeLeft(folder, name, assertHeld) {
+    await assertHeld()
+    const aside = join(folder, `.new-${randomEnd()}`)
+    await api.rename(join(folder, name), aside).then(() => removeTree(aside)).catch(() => {})
+  }
+
+  /**
+   * Decide about version folder `n` that was taken out of `v/`: remove it, or put it
+   * back when `meta.json` lists it or the lock is no longer ours.
+   */
+  async function settleTaken(root, id, name, assertHeld) {
+    const taken = join(root, id, name)
+    const n = Number(TAKEN_VERSION_RE.exec(name)[1])
+    const place = join(root, id, 'v', String(n))
+    const lost = await assertHeld().then(() => undefined, (error) => error)
+    const now = await readArtifact(root, id)
+    if (lost === undefined && now?.state === 'ok' && now.meta.versions.length < n) return tryRemove(taken)
+    // This fails when a folder with files is there; then that one counts.
+    await api.rename(taken, place).catch(() => {})
+    if (lost !== undefined) throw lost
+    if (await isFolder(place)) await tryRemove(taken)
+  }
+
+  /** Clean one artifact and give its state after that, or undefined when it is gone. */
+  async function cleanArtifact(root, id, assertHeld) {
+    const folder = join(root, id)
+    // The names come before `meta.json`. A late writer that is not seen here has either
+    // committed, and `meta.json` shows it, or it will find that its lock is gone.
+    const names = await isFolder(folder) ? await namesIn(folder) : []
+    const temps = names.filter((name) => TEMP_IN_ARTIFACT_RE.test(name))
+    const artifact = await readArtifact(root, id)
+    if (artifact?.state !== 'ok') return artifact
+    for (const name of temps) await removeLeft(folder, name, assertHeld)
+    const now = temps.length === 0 ? artifact : await readArtifact(root, id)
+    const versions = join(folder, 'v')
+    if (now?.state !== 'ok' || !await isFolder(versions)) return now
+    for (const name of names) if (TAKEN_VERSION_RE.test(name)) await settleTaken(root, id, name, assertHeld)
+    for (const name of await namesIn(versions)) {
+      if (!VERSION_FOLDER_RE.test(name) || Number(name) <= now.meta.versions.length) continue
+      const aside = `.old-${name}-${randomEnd()}`
+      await assertHeld()
+      // What cannot be moved stays. A version folder that nobody lists does no harm.
+      if (await api.rename(join(versions, name), join(folder, aside)).then(() => true, () => false)) await settleTaken(root, id, aside, assertHeld)
+    }
+    return now
+  }
+
   /**
    * Remove what stopped writes left (ST-7, ST-14). Only under the lock, and never
    * inside an artifact that is damaged or of a newer format. What cannot be removed
    * stays for the next time.
    *
-   * Temporary names go first. A writer that lost its lock while it was suspended can
-   * then commit no more; if it was faster, `meta.json` is read again and its version counts.
-   * @param {Map<string, object>} artifacts - of `readAll`, read under the same lock.
-   * @returns {Promise<Map<string, object>>} the artifacts as they are after that.
+   * A process can be suspended between any two steps and lose its lock meanwhile, and no
+   * file system call says "only if the lock is still mine". So:
+   * - a late writer: its temporary names go first and `meta.json` is read after that. It
+   *   has then committed, and its version counts, or it can commit no more;
+   * - a late cleanup: it never removes a version folder in place. It takes it out of
+   *   `v/`, looks at the lock and at `meta.json` again, and removes it or puts it back.
+   *
+   * One window is left. If this process is suspended right before it takes version `n`
+   * out, and another one writes a real version `n` in that time, readers find version `n`
+   * damaged from the move until it is put back. If this process ends in between, the next
+   * cleanup puts it back. The version is not lost.
+   * @returns {Promise<Map<string, number>>} the bytes that each artifact takes after that.
    */
-  async function cleanUp(root, artifacts, assertHeld) {
-    const removeAll = async (paths) => {
-      for (const path of paths) {
-        await assertHeld()
-        await tryRemove(path)
-      }
-    }
-    const namesIn = (folder, isLeft) => api.readdir(folder).then((names) => names.filter(isLeft).map((name) => join(folder, name)), () => [])
-    await removeAll(await namesIn(root, (name) => TEMP_IN_STORE_RE.test(name)))
-    const current = await mapSome([...artifacts], async ([id, artifact]) => {
-      if (artifact.state !== 'ok') return [id, artifact]
-      const folder = join(root, id)
-      const temps = await namesIn(folder, (name) => TEMP_IN_ARTIFACT_RE.test(name))
-      await removeAll(temps)
-      const now = temps.length === 0 ? artifact : await readArtifact(root, id)
-      const versions = join(folder, 'v')
-      if (now?.state === 'ok' && await isFolder(versions)) await removeAll(await namesIn(versions, (name) => VERSION_FOLDER_RE.test(name) && Number(name) > now.meta.versions.length))
-      return [id, now]
+  async function cleanUp(root, assertHeld) {
+    for (const name of await api.readdir(root)) if (TEMP_IN_STORE_RE.test(name)) await removeLeft(root, name, assertHeld)
+    // Read again: a late writer can have committed a new artifact until now.
+    const ids = (await api.readdir(root)).filter(isArtifactId)
+    const sizes = await mapSome(ids, async (id) => {
+      const artifact = await cleanArtifact(root, id, assertHeld)
+      return artifact === undefined ? undefined : [id, await bytesOf(root, id, artifact)]
     })
-    return new Map(current.filter(([, artifact]) => artifact !== undefined))
+    return new Map(sizes.filter((entry) => entry !== undefined))
   }
 
-  return { openRoot, readArtifact, readAll, treeBytes, readVersionFile, commitArtifact, commitVersion, commitMeta, discard, withLock, cleanUp }
+  return { openRoot, readArtifact, readAll, bytesOf, readVersionFile, commitArtifact, commitVersion, commitMeta, discard, withLock, cleanUp }
 }

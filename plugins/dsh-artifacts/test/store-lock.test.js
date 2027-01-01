@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { ageLock, makeHome, openStore, pageInput, placeLock, rootOf, steppedFs, treeOf } from './helpers/store.js'
+import { ageLock, makeHome, openStore, pageInput, placeLock, rootOf, steppedFs, suspendAt, treeOf } from './helpers/store.js'
 import { startWriter } from './helpers/spawn.js'
 
 const lockOf = (home) => join(rootOf(home), 'lock')
@@ -184,6 +184,8 @@ test('a writer that lost its token stops before the commit', async (t) => {
     assert.equal(fs.readFileSync(lockOf(home), 'utf8'), 'of another process', where)
     const { rows } = await store.list()
     assert.deepEqual(rows.map(({ version }) => version), [2], where)
+    // The lock is checked before the version gets its name, not only before `meta.json`.
+    if (part === '') assert.deepEqual(fs.readdirSync(join(rootOf(home), id, 'v')), ['1', '2'], where)
   }
 })
 
@@ -202,6 +204,7 @@ test('a cleanup that lost its token removes nothing more', async (t) => {
 test('a process that was suspended too long finds its lock gone and does not overwrite', NEEDS_PROC, async (t) => {
   const { home, id, store } = await makeStore(t)
   const { child, done } = startWriter({ home, calls: [['update', { id, baseVersion: 1, html: 'late' }]], pauseAtCommit: true })
+  t.after(() => child.kill('SIGKILL'))
   // The writer is past its last check here, which is the narrowest case: it stands right before the rename.
   await until(() => fs.readdirSync(join(rootOf(home), id)).some((name) => name.startsWith('.meta-')) && isStopped(child.pid))
   ageLock(home)
@@ -217,10 +220,11 @@ test('a process that was suspended too long finds its lock gone and does not ove
 test('a suspended process that commits just before the cleanup keeps its version', NEEDS_PROC, async (t) => {
   const { home, id, store } = await makeStore(t)
   const { child, done } = startWriter({ home, calls: [['update', { id, baseVersion: 1, html: 'late' }]], pauseAtCommit: true })
+  t.after(() => child.kill('SIGKILL'))
   await until(() => fs.readdirSync(join(rootOf(home), id)).some((name) => name.startsWith('.meta-')) && isStopped(child.pid))
   ageLock(home)
   const backend = steppedFs(async ({ name, path }) => {
-    if (name !== 'rm' || !path.includes('.meta-')) return
+    if (name !== 'rename' || !path.includes('.meta-')) return
     child.kill('SIGCONT')
     await done
   })
@@ -228,6 +232,138 @@ test('a suspended process that commits just before the cleanup keeps its version
   assert.equal((await openStore(home, { backend }).update({ id, baseVersion: 1, html: 'in time' })).code, 'version-conflict')
   assert.equal((await done).answers[0].version, 2)
   assert.equal((await store.read({ id })).html, 'late')
+})
+
+test('the lock is a private file that holds a token', async (t) => {
+  const { home } = await makeStore(t)
+  let seen
+  const backend = steppedFs(({ name }) => {
+    if (name === 'mkdir') seen ??= { mode: fs.statSync(lockOf(home)).mode & 0o777, text: fs.readFileSync(lockOf(home), 'utf8') }
+  })
+  // The mode must not depend on the mask of the process.
+  const mask = process.umask(0)
+  try {
+    assert.equal((await openStore(home, { backend }).create(pageInput())).ok, true)
+  } finally {
+    process.umask(mask)
+  }
+  assert.equal(seen.mode, 0o600)
+  assert.match(seen.text, /^[0-9a-f]{32}$/)
+})
+
+const isMetaCommit = ({ name, path }) => name === 'rename' && /\.meta-[0-9a-f]{16}$/.test(path)
+
+test('a late writer that commits between any two reads of a cleanup keeps its version', async (t) => {
+  // The late writer stands right before its commit and goes on before or after read `at` of the other process.
+  for (const action of ['create', 'update', 'cleanUp']) {
+    for (const when of ['before', 'after']) {
+      for (let at = 1, isDone = false; !isDone; at++) {
+        const where = `${action}, ${when} read ${at}`
+        const { home, id, store } = await makeStore(t)
+        const late = suspendAt(isMetaCommit)
+        const call = openStore(home, { backend: late.backend }).update({ id, baseVersion: 1, html: 'late' })
+        await late.reached
+        ageLock(home)
+        let reads = 0
+        const letGo = async () => { late.goOn(); await call }
+        const reading = (name) => async (path, ...more) => {
+          const isCounted = String(path).startsWith(join(rootOf(home), id)) || path === rootOf(home)
+          const isNow = isCounted && ++reads === at
+          if (isNow && when === 'before') await letGo()
+          const value = await fs.promises[name](path, ...more)
+          if (isNow && when === 'after') await letGo()
+          return value
+        }
+        let movedListed = false
+        const watch = ({ name, path }) => { if (name === 'rename' && path.endsWith('/v/2')) movedListed ||= JSON.parse(fs.readFileSync(join(rootOf(home), id, 'meta.json'), 'utf8')).versions.length === 2 }
+        const other = openStore(home, { backend: steppedFs(watch, { readdir: reading('readdir'), open: reading('open') }) })
+        const answer = await other[action](action === 'create' ? pageInput({ title: 'Other' }) : { id, baseVersion: 1, html: 'other' })
+        isDone = reads < at
+        await letGo()
+        const wasLate = (await call).ok
+        assert.equal(movedListed, false, `${where}: a committed version was taken out, if only for a moment`)
+        // Exactly one of the two versions 2 exists, and the other writer knows that it has none.
+        if (action === 'update') assert.deepEqual([answer.ok, answer.code], wasLate ? [false, 'version-conflict'] : [true, undefined], where)
+        else assert.equal(answer.ok, true, where)
+        const read = await store.read({ id })
+        assert.deepEqual([read.ok, read.html], [true, wasLate ? 'late' : action === 'update' ? 'other' : '<h1>one</h1>'], where)
+        assert.equal((await store.update({ id, baseVersion: read.latest, html: 'next' })).ok, true, where)
+      }
+    }
+  }
+})
+
+test('a late create is committed whole or not at all', async (t) => {
+  const { home, store } = await makeStore(t)
+  const late = suspendAt(({ name, path, target }) => name === 'rename' && /\.new-[0-9a-f]{16}$/.test(path) && /\/[a-z2-7]{16}$/.test(target))
+  const call = openStore(home, { backend: late.backend }).create(pageInput({ title: 'Late' }))
+  await late.reached
+  ageLock(home)
+  // The cleanup of the other process is in the middle of removing the unfinished folder.
+  const rm = async (path, options) => {
+    if (path.includes('.new-')) {
+      fs.rmSync(join(path, 'v'), { recursive: true })
+      late.goOn()
+      await call
+    }
+    return fs.promises.rm(path, options)
+  }
+  assert.equal((await openStore(home, { backend: steppedFs(() => {}, { rm }) }).cleanUp()).cleaned, true)
+  assert.equal((await call).ok, false)
+  assert.deepEqual((await store.list()).rows.map(({ title, damaged }) => [title, damaged]), [['A page', undefined]])
+})
+
+test('a cleanup that is suspended before any of its steps removes no version of another writer', async (t) => {
+  for (let at = 1, isDone = false; !isDone; at++) {
+    const { home, id, store, addLeftovers } = await makeStore(t)
+    addLeftovers()
+    const slow = suspendAt(({ index }) => index === at)
+    const call = openStore(home, { backend: slow.backend }).cleanUp()
+    isDone = await Promise.race([slow.reached.then(() => false), call.then(() => true)])
+    ageLock(home)
+    assert.equal((await store.update({ id, baseVersion: 1, html: 'real' })).version, 2, `step ${at}`)
+    slow.goOn()
+    assert.equal((await call).ok, true)
+    assert.equal((await store.read({ id })).html, 'real', `step ${at}`)
+    assert.deepEqual(fs.readdirSync(join(rootOf(home), id)).sort(), ['meta.json', 'v'], `step ${at}`)
+  }
+})
+
+test('a version that a late cleanup has taken out is put back, by it or by the next one', async (t) => {
+  for (const isStopped of [false, true]) {
+    const { home, id, store, addLeftovers } = await makeStore(t)
+    addLeftovers()
+    // The cleanup stands before it takes `v/2` out. Another writer makes the real `v/2` and stands before its commit.
+    const slow = suspendAt(({ name, path }) => name === 'rename' && path.endsWith('/v/2'))
+    const removals = []
+    const backend = { ...slow.backend, promises: { ...slow.backend.promises, rename: async (from, to) => {
+      if (isStopped && to.endsWith('/v/2')) throw new Error('this process has ended')
+      return slow.backend.promises.rename(from, to)
+    }, rm: async (path, options) => { removals.push(path); return slow.backend.promises.rm(path, options) } } }
+    const cleanup = openStore(home, { backend }).cleanUp()
+    await slow.reached
+    ageLock(home)
+    const writer = suspendAt(isMetaCommit)
+    const call = openStore(home, { backend: writer.backend }).update({ id, baseVersion: 1, html: 'real' })
+    await writer.reached
+    slow.goOn()
+    assert.deepEqual(await cleanup, { ok: true, cleaned: false })
+    assert.ok(!removals.some((path) => path.includes('.old-')))
+    writer.goOn()
+    assert.equal((await call).version, 2)
+    assert.equal((await store.read({ id })).code, isStopped ? 'damaged' : undefined)
+    assert.equal((await store.cleanUp()).cleaned, true)
+    assert.equal((await store.read({ id })).html, 'real')
+    assert.deepEqual(fs.readdirSync(join(rootOf(home), id)).sort(), ['meta.json', 'v'])
+  }
+})
+
+test('a version folder that was taken out and is not listed is removed by the next cleanup', async (t) => {
+  const { home, id, store } = await makeStore(t)
+  for (const name of ['.old-2-0123456789abcdef', '.old-1-0123456789abcdef']) fs.mkdirSync(join(rootOf(home), id, name))
+  assert.equal((await store.cleanUp()).cleaned, true)
+  assert.deepEqual(fs.readdirSync(join(rootOf(home), id)).sort(), ['meta.json', 'v'])
+  assert.equal((await store.read({ id })).ok, true)
 })
 
 /** True when the system shows the process as stopped. */

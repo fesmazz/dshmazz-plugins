@@ -46,6 +46,33 @@ for (const version of DSH_VERSIONS) {
     assert.equal(stopped.error.info.code, 'ABORTED')
   })
 
+  test(`${version}: a value that does not fit the output schema is an error, and a schema DSH does not take throws`, async () => {
+    const run = async (schema, value) => {
+      const { ctx, call } = createDsh(version)
+      ctx.tools.register(echo({ output: { schema, render: () => [] }, execute: async () => value }))
+      return call('artifact', {})
+    }
+    const text = { type: 'string' }
+    const row = { type: 'object', properties: { id: text, n: { type: 'integer' } }, required: ['id'], additionalProperties: false }
+    const either = { oneOf: [row, { type: 'array', items: row }] }
+    for (const [schema, good, bad] of [
+      [row, [{ id: 'a' }, { id: 'a', n: 1 }], [{}, { id: 1 }, { id: 'a', n: 1.5 }, { id: 'a', more: 1 }, [], null, 'x']],
+      [either, [{ id: 'a' }, [], [{ id: 'a' }]], [[{ id: 'a' }, {}], 'x']],
+      [{ oneOf: [text, { type: 'string', const: 'a' }] }, ['b'], ['a', 1]],
+      [{ type: 'string', enum: ['a', 'b'] }, ['a'], ['c', 1]],
+      [{ type: 'boolean', const: true }, [true], [false]],
+      [{ type: 'null', description: 'x' }, [null], [0]],
+      [{}, ['x', null, [1]], []],
+    ]) {
+      for (const value of good) assert.equal((await run(schema, value)).isError, false, JSON.stringify(value))
+      for (const value of bad) assert.equal((await run(schema, value)).error?.info.code, 'INVALID_TOOL_OUTPUT', JSON.stringify(value))
+    }
+    for (const schema of [undefined, null, [], { type: ['string', 'null'] }, { type: 'text' }, { type: 'string', maxLength: 5 }, { type: 'object', required: ['a'] }, { type: 'object', additionalProperties: text }, { type: 'array', items: { anyOf: [] } },
+      { type: 'object', properties: { a: { type: 'string', pattern: 'x' } } }, { oneOf: [text] }, { type: 'string', oneOf: [text, row] }, { enum: ['a'] }, { type: 'string', enum: [] }, { type: 'string', const: 1 }]) {
+      assert.throws(() => createDsh(version).ctx.tools.register(echo({ output: { schema, render: () => [] } })), TypeError, JSON.stringify(schema))
+    }
+  })
+
   test(`${version}: a guard denies before the tool runs`, async () => {
     const { ctx, call } = createDsh(version)
     let runs = 0
@@ -67,6 +94,10 @@ for (const version of DSH_VERSIONS) {
     assert.equal(await status('/api/dsh-artifacts/status/more'), 404)
     assert.equal(await status('/api/dsh-artifacts/status', { headers: { origin: 'http://other.test' } }), 403)
     assert.equal(await status('/api/dsh-artifacts/status', { headers: { origin: 'http://dsh.test' } }), 200)
+    for (const origin of ['null', 'ftp://dsh.test']) assert.equal(await status('/api/dsh-artifacts/status', { headers: { origin } }), 403, origin)
+    // The mark of a foreign page is refused before the login, also beside an own `Origin`.
+    for (const isSignedIn of [true, false]) assert.equal(await status('/api/dsh-artifacts/status', { isSignedIn, headers: { origin: 'http://dsh.test', 'sec-fetch-site': 'cross-site' } }), 403)
+    for (const mark of ['same-origin', 'same-site', 'none']) assert.equal(await status('/api/dsh-artifacts/status', { headers: { 'sec-fetch-site': mark } }), 200, mark)
     assert.throws(() => ctx.connection.fetch.register(route()), /already registered/)
     for (const wrong of [{ path: '/other' }, { path: '/api/a/../b' }, { path: '/api/a/:id' }, { methods: [] }, { methods: ['GET', 'GET'] }]) assert.throws(() => ctx.connection.fetch.register(route({ path: '/api/new', ...wrong })))
     ctx.connection.fetch.register(route({ path: '/api/no-mode', requestBody: undefined }))

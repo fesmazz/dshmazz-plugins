@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { dataRootOf } from '../src/store.js'
-import { image, makeHome, openStore, pageInput, placeArtifact, rootOf, steppedFs, treeOf, WORKSPACE } from './helpers/store.js'
+import { image, makeHome, metaBytes, openStore, pageInput, placeArtifact, rootOf, steppedFs, treeOf, WORKSPACE } from './helpers/store.js'
 
 const TIME = Date.parse('2027-01-01T10:00:00.000Z')
 
@@ -18,7 +18,7 @@ test('create makes an artifact with version 1 that can be read and listed', asyn
   assert.deepEqual(await store.read({ id: made.id }), { ok: true, id: made.id, kind: 'page', title: 'A page', version: 1, latest: 1, html, bytes, libraries: [], assets: [] })
   assert.equal(fs.readFileSync(join(rootOf(home), made.id, 'v/1/index.html'), 'utf8'), html)
   const time = new Date(TIME).toISOString()
-  assert.deepEqual(await store.list(), { ok: true, rows: [{ id: made.id, kind: 'page', title: 'A page', version: 1, bytes, workspace: WORKSPACE, sessionId: 'session-1', createdAt: time, updatedAt: time, totalBytes: bytes }] })
+  assert.deepEqual(await store.list(), { ok: true, rows: [{ id: made.id, kind: 'page', title: 'A page', version: 1, bytes, workspace: WORKSPACE, sessionId: 'session-1', createdAt: time, updatedAt: time, totalBytes: bytes + metaBytes(home, made.id) }] })
   const { meta } = await store.meta({ id: made.id })
   assert.deepEqual(meta, JSON.parse(fs.readFileSync(join(rootOf(home), made.id, 'meta.json'), 'utf8')))
   assert.deepEqual(Object.keys(meta), ['format', 'id', 'title', 'kind', 'workspace', 'sessionId', 'createdAt', 'updatedAt', 'versions'])
@@ -93,6 +93,49 @@ test('a write with the same content writes nothing', async (t) => {
   assert.equal(store.revision().revision, revision)
 })
 
+test('a write with the same content makes a new version when the stored one is damaged', async (t) => {
+  for (const spoil of [(folder) => fs.writeFileSync(join(folder, 'index.html'), '<h1>two</h1>'), (folder) => fs.rmSync(join(folder, 'assets/a.png'))]) {
+    const home = makeHome(t)
+    const store = openStore(home)
+    const content = { html: '<h1>one</h1>', assets: [image('a', 'one')] }
+    const { id } = await store.create(pageInput(content))
+    spoil(join(rootOf(home), id, 'v/1'))
+    const before = treeOf(home)
+    // What is not given again cannot be taken from a damaged version.
+    for (const input of [{ libraries: [] }, { html: content.html, title: 'B' }].slice(0, fs.existsSync(join(rootOf(home), id, 'v/1/assets/a.png')) ? 1 : 2)) {
+      const refused = await store.update({ id, baseVersion: 1, ...input })
+      assert.equal(refused.code, 'damaged')
+      assert.match(refused.message, /Version 1 is damaged.*writes a new version/)
+    }
+    assert.equal((await store.restore({ id, version: 1, baseVersion: 1 })).code, 'damaged')
+    assert.deepEqual(treeOf(home), before)
+    assert.equal((await store.update({ id, baseVersion: 1, title: 'Other' })).ok, true)
+    const second = await store.update({ id, baseVersion: 1, ...content })
+    assert.deepEqual([second.version, second.unchanged], [2, undefined])
+    assert.deepEqual([(await store.read({ id })).html, (await store.read({ id })).title], [content.html, 'Other'])
+    assert.equal(fs.readFileSync(join(rootOf(home), id, 'v/2/assets/a.png'), 'utf8'), 'one')
+    assert.equal((await store.update({ id, baseVersion: 2, ...content })).unchanged, true)
+  }
+})
+
+test('the bytes of an image count as they are when the call starts', async (t) => {
+  const home = makeHome(t)
+  const store = openStore(home)
+  const given = image('a', 'abc')
+  const call = store.create(pageInput({ assets: [given] }))
+  given.data.fill(0)
+  const { id } = await call
+  assert.equal(fs.readFileSync(join(rootOf(home), id, 'v/1/assets/a.png'), 'utf8'), 'abc')
+  assert.equal((await store.update({ id, baseVersion: 1, html: 'two' })).version, 2)
+})
+
+test('the name of a new store folder is flushed in the data folder', async (t) => {
+  const home = makeHome(t)
+  const steps = []
+  await openStore(home, { backend: steppedFs(({ name, path }) => { steps.push(`${name} ${path}`) }) }).create(pageInput())
+  assert.deepEqual(steps.slice(0, 3), [`mkdir ${rootOf(home)}`, `sync ${home}`, `open ${join(rootOf(home), 'lock')}`])
+})
+
 test('a changed title alone changes meta.json and adds no version', async (t) => {
   const store = openStore(makeHome(t))
   const { id } = await store.create(pageInput())
@@ -141,7 +184,7 @@ test('the list shows the last change first and can be limited to a workspace', a
   assert.deepEqual(await titles({ workspace: WORKSPACE }), ['a', 'c'])
   assert.deepEqual(await titles({ workspace: '/work' }), [])
   const row = (await store.list()).rows[0]
-  assert.deepEqual([row.version, row.bytes, row.totalBytes], [2, 7, 19])
+  assert.deepEqual([row.version, row.bytes, row.totalBytes], [2, 7, 19 + metaBytes(home, a.id)])
 })
 
 test('each commit and each delete raises the change number by one; a refusal does not', async (t) => {

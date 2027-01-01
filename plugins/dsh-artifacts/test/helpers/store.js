@@ -17,6 +17,9 @@ export function makeHome(t) {
   return home
 }
 
+/** The size of the file `meta.json` of an artifact. */
+export const metaBytes = (home, id) => fs.statSync(join(rootOf(home), id, 'meta.json')).size
+
 export const rootOf = (home) => join(home, 'dsh-artifacts')
 
 export function openStore(home, options = {}) {
@@ -105,4 +108,22 @@ export function steppedFs(onStep, replace = {}) {
     }
   }
   return { promises, constants: fs.constants }
+}
+
+/**
+ * A backend that stops its store at one step until `goOn` is called, as when its process
+ * is suspended there.
+ * @param {(step: object) => boolean} isThere - the first step for which it is true.
+ */
+export function suspendAt(isThere) {
+  const reached = Promise.withResolvers()
+  const gate = Promise.withResolvers()
+  let isUsed = false
+  const backend = steppedFs(async (step) => {
+    if (isUsed || !isThere(step)) return
+    isUsed = true
+    reached.resolve()
+    await gate.promise
+  })
+  return { backend, reached: reached.promise, goOn: gate.resolve }
 }

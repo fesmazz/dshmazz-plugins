@@ -133,7 +133,7 @@ export function versionBytes({ bytes, assets }) {
   return assets.reduce((sum, image) => sum + image.bytes, bytes)
 }
 
-/** All versions of an artifact (ST-11). */
+/** The pages and images of all versions. The store adds the size of `meta.json` (ST-11). */
 export function artifactBytes({ versions }) {
   return versions.reduce((sum, version) => sum + versionBytes(version), 0)
 }

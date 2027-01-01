@@ -85,7 +85,7 @@ test('a link in the place of any part is not followed', async (t) => {
     const read = await store.read({ id })
     assertQuiet(read, home)
     assert.equal(read.code, 'damaged', part)
-    assert.equal((await store.restore({ id, version: 1, baseVersion: 1 })).code, part === '' || part === 'meta.json' ? 'damaged' : undefined)
+    assert.equal((await store.restore({ id, version: 1, baseVersion: 1 })).code, 'damaged', part)
     const update = await store.update({ id, baseVersion: 1, html: 'changed' })
     // With a whole meta.json and a real folder `v`, a new version can still be added.
     assert.equal(update.code, part === 'v/1' || part === 'v/1/index.html' ? undefined : 'damaged', part)
@@ -162,6 +162,30 @@ async function assertRefusedEverywhere({ home, store, id }, what) {
   }
   assert.deepEqual(treeOf(home), before, what)
 }
+
+test('a data folder that another user owns is refused, one of the system is not', async (t) => {
+  const { home, id } = await makeStore(t)
+  /** The data folder as it looks when that user owns it. */
+  const storeOwnedBy = (uid) => openStore(home, { backend: steppedFs(() => {}, { stat: async (path) => Object.assign(await fs.promises.stat(path), { uid }) }) })
+  assert.equal((await storeOwnedBy(0).list()).ok, true)
+  await assertRefusedEverywhere({ home, id, store: storeOwnedBy(process.getuid() + 1) }, 'foreign data folder')
+})
+
+test('a data folder that all can change is taken when its sticky bit is set', async (t) => {
+  const { home, store } = await makeStore(t)
+  fs.chmodSync(home, 0o1777)
+  assert.equal((await store.create(pageInput())).ok, true)
+  assert.equal((await store.list()).rows.length, 2)
+})
+
+test('the size of a damaged artifact does not follow links', async (t) => {
+  const { home, outside, store } = await makeStore(t)
+  fs.writeFileSync(join(outside, 'large'), 'x'.repeat(5000))
+  const folder = placeArtifact(home, ID, '{')
+  for (const [name, target] of [['to-file', 'large'], ['to-folder', '.']]) fs.symlinkSync(join(outside, target), join(folder, name))
+  const links = ['to-file', 'to-folder'].reduce((sum, name) => sum + fs.lstatSync(join(folder, name)).size, 0)
+  assert.equal((await store.list()).rows.at(-1).totalBytes, 1 + 4 + links)
+})
 
 test('a store folder of another user is refused', async (t) => {
   const { home, id } = await makeStore(t)

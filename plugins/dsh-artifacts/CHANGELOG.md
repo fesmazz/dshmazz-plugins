@@ -12,4 +12,4 @@ First version, 0.1.0, in development. The plugin adds nothing to DSH yet. Plan a
 
 - **Package.** Bundle files, checks of the documents and of the code (only named files may use the file system or open a port, and none may start a program).
 - **Contracts.** Settings with their ranges, error codes, the shape of a stored artifact, and stand-ins of the DSH services of 0.2.2-rc.5 and 0.4.0-rc.2 for tests. The browser and computer parts are off by default.
-- **Store.** Artifacts and their versions as private files in the DSH data folder: create, update on a base version, restore, delete, read and list. A stop in the middle of a write leaves the old version or no artifact. Two DSH processes share one write lock. A full store refuses and deletes nothing.
+- **Store.** Artifacts and their versions as private files in the DSH data folder: create, update on a base version, restore, delete, read and list. A stop in the middle of a write leaves the old version or no artifact. Two DSH processes share one write lock, and a write or cleanup that was suspended and lost it can neither overwrite nor remove a version of the other one. A full store refuses and deletes nothing.

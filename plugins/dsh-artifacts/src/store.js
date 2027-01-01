@@ -11,7 +11,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { failure } from './codes.js'
 import {
-  artifactBytes, FORMAT, IMAGE_TYPES, isArtifactId, isImageName, isLibraryList, isSameContent, isSessionId, isStorableText, isTitle, isWorkspace, KINDS, versionBytes,
+  artifactBytes, FORMAT, formatMeta, IMAGE_TYPES, isArtifactId, isImageName, isLibraryList, isSameContent, isSessionId, isStorableText, isTitle, isWorkspace, KINDS, versionBytes,
 } from './model.js'
 import { ok } from './result.js'
 import { createStoreFiles, Refusal, sha256 } from './store-fs.js'
@@ -65,7 +65,9 @@ function readContent({ html, libraries, assets }) {
   assertField(assets === undefined || Array.isArray(assets), 'assets', 'a list of images')
   const images = (assets ?? []).map((image) => {
     assertField(isImageName(image?.name) && IMAGE_TYPES.includes(image.type) && image.data instanceof Uint8Array, 'assets', 'a list of images with name, type and data')
-    return { name: image.name, type: image.type, bytes: image.data.byteLength, sha256: sha256(image.data), data: image.data }
+    // A copy: the caller can change its bytes while the call waits for the lock.
+    const data = Buffer.from(image.data)
+    return { name: image.name, type: image.type, bytes: data.length, sha256: sha256(data), data }
   })
   assertField(new Set(images.map(({ name }) => name)).size === images.length, 'assets', 'a list in which each name is used once')
   return { page: html === undefined ? undefined : Buffer.from(html, 'utf8'), libraries: libraries?.map(({ name, version }) => ({ name, version })), images }
@@ -101,18 +103,19 @@ export function createStore({ dataRoot, limits, now = Date.now, backend, lockWai
   const look = (work) => answer(work, 'damaged')
 
   /**
-   * Run a change: take the lock, look at the store as it is now, clean up, then `work`.
+   * Run a change: take the lock, clean up, then `work` with the bytes of each artifact.
+   * No other writer can commit after the cleanup, so what `work` reads then is the latest.
    * `assertGoOn` is for the moment before a commit: the lock is still ours and the
    * caller has not stopped the call.
    */
   async function change(root, signal, work) {
     return files.withLock(root, async (assertHeld) => {
-      const artifacts = await files.cleanUp(root, await files.readAll(root), assertHeld)
+      const sizes = await files.cleanUp(root, assertHeld)
       const assertGoOn = async () => {
         await assertHeld()
         if (signal?.aborted) throw new Refusal('cancelled')
       }
-      return work(artifacts, assertGoOn)
+      return work(sizes, assertGoOn)
     }, { signal })
   }
 
@@ -130,13 +133,13 @@ export function createStore({ dataRoot, limits, now = Date.now, backend, lockWai
     return root
   }
 
-  const sizeOf = (root, id, { state, meta }) => (state === 'ok' ? artifactBytes(meta) : files.treeBytes(join(root, id)))
-
-  /** ST-10, ST-11: refuse what would not fit. */
-  async function assertRoom(root, artifacts, added) {
-    let used = 0
-    for (const [id, artifact] of artifacts) used += await sizeOf(root, id, artifact)
-    if (used + added > limits.storeBytes) throw new Refusal('store-full', { what: `at most ${limits.storeBytes} bytes` })
+  /** ST-10, ST-11: refuse a change after which `meta` is the state, if it would not fit. */
+  function assertRoom(sizes, meta) {
+    const before = sizes.get(meta.id) ?? 0
+    const after = artifactBytes(meta) + Buffer.byteLength(formatMeta(meta))
+    let used = after - before
+    for (const bytes of sizes.values()) used += bytes
+    if (after > before && used > limits.storeBytes) throw new Refusal('store-full', { what: `at most ${limits.storeBytes} bytes` })
   }
 
   function assertVersionSize(version) {
@@ -150,23 +153,42 @@ export function createStore({ dataRoot, limits, now = Date.now, backend, lockWai
     return { id: meta.id, kind: meta.kind, title: meta.title, version: latest.n, bytes: versionBytes(latest) }
   }
 
+  /** The bytes of an image that a version already has. */
+  const loadImage = async (root, id, n, image) => ({ file: fileOf(image), data: await files.readVersionFile(root, id, n, image, fileOf(image)) })
+  const loadPage = (root, id, { n, bytes, sha256: hash }) => files.readVersionFile(root, id, n, { bytes, sha256: hash })
+
+  /** True when the page and all images of a version are on the disk as `meta.json` says. */
+  async function isIntact(root, id, version) {
+    try {
+      await loadPage(root, id, version)
+      for (const image of version.assets) await loadImage(root, id, version.n, image)
+      return true
+    } catch (error) {
+      if (error instanceof Refusal && error.code === 'damaged') return false
+      throw error
+    }
+  }
+
   /**
-   * Add `next` as the latest version of `meta`, unless it equals the latest one (ST-16).
+   * Add `next` as the latest version of `meta`, unless it equals the latest one (ST-16)
+   * and that one is whole. Without `next` only the title changes.
    * `load` gives the bytes of the page and the images and runs only when they are needed.
    */
-  async function addVersion(root, artifacts, meta, { next, title = meta.title, load }, assertGoOn) {
-    const isUnchanged = isSameContent(next, meta.versions.at(-1))
-    if (isUnchanged && title === meta.title) return { ...describe(meta), unchanged: true }
+  async function addVersion(root, sizes, meta, { next, title = meta.title, load }, assertGoOn) {
+    const latest = meta.versions.at(-1)
+    const isNew = next !== undefined && !(isSameContent(next, latest) && await isIntact(root, meta.id, latest))
+    if (!isNew && title === meta.title) return { ...describe(meta), unchanged: true }
     const time = new Date(now()).toISOString()
     const changed = { ...meta, title, updatedAt: time }
-    if (isUnchanged) {
-      await files.commitMeta(root, changed, assertGoOn)
-    } else {
+    if (isNew) {
       assertVersionSize(next)
       if (meta.versions.length >= limits.versions) throw new Refusal('too-many-versions', { limit: limits.versions })
-      await assertRoom(root, artifacts, versionBytes(next))
       changed.versions = [...meta.versions, { n: meta.versions.length + 1, ...next, createdAt: time }]
+      assertRoom(sizes, changed)
       await files.commitVersion(root, changed, await load(), assertGoOn)
+    } else {
+      assertRoom(sizes, changed)
+      await files.commitMeta(root, changed, assertGoOn)
     }
     changes += 1
     return describe(changed)
@@ -176,10 +198,6 @@ export function createStore({ dataRoot, limits, now = Date.now, backend, lockWai
     const latest = meta.versions.length
     if (baseVersion !== latest) throw new Refusal('version-conflict', { latest })
   }
-
-  /** The bytes of an image that a version already has. */
-  const loadImage = async (root, id, n, image) => ({ file: fileOf(image), data: await files.readVersionFile(root, id, n, image, fileOf(image)) })
-  const loadPage = (root, id, { n, bytes, sha256: hash }) => files.readVersionFile(root, id, n, { bytes, sha256: hash })
 
   return {
     /**
@@ -202,11 +220,11 @@ export function createStore({ dataRoot, limits, now = Date.now, backend, lockWai
         const version = { n: 1, bytes: page.length, sha256: sha256(page), by: 'agent', libraries, assets: images.map(entryOf) }
         assertVersionSize(version)
         const root = await files.openRoot({ create: true })
-        return change(root, signal, async (artifacts, assertGoOn) => {
-          if (artifacts.size >= limits.artifacts) throw new Refusal('store-full', { what: `at most ${limits.artifacts} artifacts` })
-          await assertRoom(root, artifacts, versionBytes(version))
+        return change(root, signal, async (sizes, assertGoOn) => {
+          if (sizes.size >= limits.artifacts) throw new Refusal('store-full', { what: `at most ${limits.artifacts} artifacts` })
           const time = new Date(now()).toISOString()
           const meta = { format: FORMAT, id: newId(), title, kind, workspace, sessionId, createdAt: time, updatedAt: time, versions: [{ ...version, createdAt: time }] }
+          assertRoom(sizes, meta)
           await files.commitArtifact(root, meta, { page, images: images.map((image) => ({ file: fileOf(image), data: image.data })) }, assertGoOn)
           changes += 1
           return describe(meta)
@@ -232,8 +250,8 @@ export function createStore({ dataRoot, limits, now = Date.now, backend, lockWai
         assertField([title, html, libraries, assets].some((value) => value !== undefined), 'html', 'given, or a title, libraries or images')
         const given = readContent(input)
         const root = await existingRoot()
-        return change(root, signal, async (artifacts, assertGoOn) => {
-          const meta = usable(artifacts.get(id))
+        return change(root, signal, async (sizes, assertGoOn) => {
+          const meta = usable(await files.readArtifact(root, id))
           assertBase(meta, baseVersion)
           const base = meta.versions.at(-1)
           const kept = base.assets.filter(({ name }) => !given.images.some((image) => image.name === name))
@@ -243,7 +261,8 @@ export function createStore({ dataRoot, limits, now = Date.now, backend, lockWai
             page: given.page ?? await loadPage(root, id, base),
             images: [...await Promise.all(kept.map((image) => loadImage(root, id, base.n, image))), ...given.images.map((image) => ({ file: fileOf(image), data: image.data }))],
           })
-          return addVersion(root, artifacts, meta, { next, title, load }, assertGoOn)
+          const isTitleOnly = [html, libraries, assets].every((value) => value === undefined)
+          return addVersion(root, sizes, meta, { next: isTitleOnly ? undefined : next, title, load }, assertGoOn)
         })
       })
     },
@@ -261,14 +280,14 @@ export function createStore({ dataRoot, limits, now = Date.now, backend, lockWai
         assertField(typeof version === 'number', 'version', 'the number of a version')
         assertField(typeof baseVersion === 'number', 'baseVersion', 'the number of the latest version')
         const root = await existingRoot()
-        return change(root, signal, async (artifacts, assertGoOn) => {
-          const meta = usable(artifacts.get(id))
+        return change(root, signal, async (sizes, assertGoOn) => {
+          const meta = usable(await files.readArtifact(root, id))
           assertBase(meta, baseVersion)
           const old = meta.versions.find(({ n }) => n === version)
           if (old === undefined) throw new Refusal('not-found')
           const next = { bytes: old.bytes, sha256: old.sha256, by: 'user', restoredFrom: old.n, libraries: old.libraries, assets: old.assets }
           const load = async () => ({ page: await loadPage(root, id, old), images: await Promise.all(old.assets.map((image) => loadImage(root, id, old.n, image))) })
-          return addVersion(root, artifacts, meta, { next, load }, assertGoOn)
+          return addVersion(root, sizes, meta, { next, load }, assertGoOn)
         })
       })
     },
@@ -280,8 +299,8 @@ export function createStore({ dataRoot, limits, now = Date.now, backend, lockWai
         const { id } = input
         assertId(id)
         const root = await existingRoot()
-        return change(root, signal, async (artifacts, assertGoOn) => {
-          const artifact = artifacts.get(id)
+        return change(root, signal, async (sizes, assertGoOn) => {
+          const artifact = await files.readArtifact(root, id)
           if (artifact?.state !== 'damaged') usable(artifact)
           await files.discard(root, id, assertGoOn)
           changes += 1
@@ -325,7 +344,7 @@ export function createStore({ dataRoot, limits, now = Date.now, backend, lockWai
      * @param {{workspace?: string}} [input] - only this workspace; a damaged artifact and
      *   one of a newer format have no known workspace and are left out then.
      * @returns {Promise<object>} `rows`: `id`, `kind`, `title`, `workspace`, `sessionId`,
-     *   `createdAt`, `updatedAt`, `version` (the latest), `bytes` of it and `totalBytes`; or
+     *   `createdAt`, `updatedAt`, `version` (the latest), `bytes` of it and `totalBytes` with `meta.json`; or
      *   `id`, `totalBytes` and `damaged: true` or `newerFormat: true`.
      */
     list(input = {}) {
@@ -334,18 +353,17 @@ export function createStore({ dataRoot, limits, now = Date.now, backend, lockWai
         const { workspace } = input
         assertField(workspace === undefined || isWorkspace(workspace), 'workspace', 'the full path of a folder')
         const root = await files.openRoot()
-        const artifacts = root === undefined ? [] : [...await files.readAll(root)]
-        const good = artifacts.filter(([, { state, meta }]) => state === 'ok' && (workspace === undefined || meta.workspace === workspace))
-          .map(([, { meta }]) => {
-            const { sessionId, createdAt, updatedAt } = meta
-            return { ...describe(meta), workspace: meta.workspace, sessionId, createdAt, updatedAt, totalBytes: artifactBytes(meta) }
-          })
-          .sort((a, b) => (a.updatedAt === b.updatedAt ? (a.id < b.id ? -1 : 1) : (a.updatedAt > b.updatedAt ? -1 : 1)))
-        const bad = []
-        for (const [id, artifact] of workspace === undefined ? artifacts : []) {
-          if (artifact.state !== 'ok') bad.push({ id, totalBytes: await sizeOf(root, id, artifact), [artifact.state === 'newer' ? 'newerFormat' : 'damaged']: true })
-        }
-        return { rows: [...good, ...bad.sort((a, b) => (a.id < b.id ? -1 : 1))] }
+        const rows = root === undefined ? [] : await files.readAll(root, async (id, artifact) => {
+          const { state, meta } = artifact
+          if (workspace !== undefined && meta?.workspace !== workspace) return undefined
+          const totalBytes = await files.bytesOf(root, id, artifact)
+          if (state !== 'ok') return { id, totalBytes, [state === 'newer' ? 'newerFormat' : 'damaged']: true }
+          const { sessionId, createdAt, updatedAt } = meta
+          return { ...describe(meta), workspace: meta.workspace, sessionId, createdAt, updatedAt, totalBytes }
+        })
+        // A row that cannot be used has no time and comes last.
+        const rank = ({ updatedAt = '' }) => updatedAt
+        return { rows: rows.sort((a, b) => (rank(a) === rank(b) ? (a.id < b.id ? -1 : 1) : (rank(a) > rank(b) ? -1 : 1))) }
       }, 'store-place-unsafe')
     },
 
@@ -361,7 +379,7 @@ export function createStore({ dataRoot, limits, now = Date.now, backend, lockWai
       const result = await write(async () => {
         const root = await files.openRoot()
         if (root === undefined) return { cleaned: false }
-        await files.withLock(root, async (assertHeld) => files.cleanUp(root, await files.readAll(root), assertHeld), { waitMs: 0 })
+        await files.withLock(root, (assertHeld) => files.cleanUp(root, assertHeld), { waitMs: 0 })
         return { cleaned: true }
       })
       return result.code === 'store-busy' ? ok({ cleaned: false }) : result

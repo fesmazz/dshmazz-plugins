@@ -21,7 +21,9 @@ const MESSAGES = Object.freeze({
   'store-full': ({ what = 'space' } = {}) => `The store has no more room (${what}). Only the user can delete artifacts, in the tab.`,
   'store-busy': () => 'Another write is running. Try again.',
   'store-place-unsafe': ({ fix = 'it cannot be read' }) => `The artifact folder cannot be used: ${fix}.`,
-  damaged: () => 'This artifact is damaged. The user can delete it in the tab.',
+  damaged: ({ version } = {}) => (version === undefined
+    ? 'This artifact is damaged. The user can delete it in the tab.'
+    : `Version ${version} is damaged: its files are not the ones that were saved. Other versions may be readable. An update that gives the page and the images again writes a new version.`),
   'newer-format': () => 'A newer version of the plugin made this artifact. Update the plugin; the files are untouched.',
   'write-failed': () => 'The disk did not take the change. What was there before is still there.',
   cancelled: () => 'The call was stopped. Nothing was written.',

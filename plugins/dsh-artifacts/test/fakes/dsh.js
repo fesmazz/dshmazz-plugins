@@ -1,8 +1,9 @@
 /**
  * Stand-ins for the DSH services that this plugin uses, for both DSH versions.
  *
- * They follow the sources of 0.2.2-rc.5 and 0.4.0-rc.2: `packages/core/tools`,
- * `packages/client/connection` (`rpc-host.ts`, `http-bridge.ts`), `packages/skill/skill`,
+ * They follow the sources of 0.2.2-rc.5 and 0.4.0-rc.2: `packages/core/tools`
+ * (`pipeline.ts`, `json-schema.ts`),
+ * `packages/client/connection` (`rpc-host.ts`, `http-bridge.ts`, `api-request-trust.ts`), `packages/skill/skill`,
  * `packages/client/ui-sidebar-right` (`tab-registry.ts`) and `packages/client/ui-slots`.
  * They hold what the plugin can meet there, and say where they are stricter.
  *
@@ -37,6 +38,60 @@ function add(list, item) {
   return () => { if (list.includes(item)) list.splice(list.indexOf(item), 1) }
 }
 
+// ---- output schema ----
+
+const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
+/** What DSH takes for each `type`. The values come from `snapshot`, so a number is finite. */
+const TYPES = {
+  object: isRecord, array: Array.isArray, string: (value) => typeof value === 'string', number: (value) => typeof value === 'number',
+  integer: Number.isInteger, boolean: (value) => typeof value === 'boolean', null: (value) => value === null,
+}
+const SCALAR_WORDS = ['enum', 'const']
+const WORDS_OF = { object: ['properties', 'required', 'additionalProperties'], array: ['items'] }
+const NOTES = ['description', 'title', 'default', 'examples']
+
+/** What is wrong with a schema: DSH takes a small part of JSON Schema and refuses the rest. */
+function schemaProblems(node, path = 'schema') {
+  if (!isRecord(node)) return [`${path} must be a schema object`]
+  const { type, oneOf } = node
+  const hasType = Object.hasOwn(node, 'type')
+  if (hasType && !Object.hasOwn(TYPES, type)) return [`${path}.type must be one of ${Object.keys(TYPES).join('/')}`]
+  const allowed = [...NOTES, ...(hasType ? ['type', ...(WORDS_OF[type] ?? SCALAR_WORDS)] : ['oneOf'])]
+  const problems = Object.keys(node).filter((key) => !allowed.includes(key)).map((key) => `${path}.${key} is not supported here`)
+  if (oneOf !== undefined) {
+    if (!Array.isArray(oneOf) || oneOf.length < 2) problems.push(`${path}.oneOf must be an array of at least two schemas`)
+    else problems.push(...oneOf.flatMap((branch, index) => schemaProblems(branch, `${path}.oneOf[${index}]`)))
+  }
+  for (const [key, child] of Object.entries(node.properties ?? {})) problems.push(...schemaProblems(child, `${path}.properties.${key}`))
+  for (const key of node.required ?? []) if (!Object.hasOwn(node.properties ?? {}, key)) problems.push(`${path}.required names "${key}" which is not in properties`)
+  if (node.additionalProperties !== undefined && typeof node.additionalProperties !== 'boolean') problems.push(`${path}.additionalProperties must be a boolean`)
+  if (node.items !== undefined) problems.push(...schemaProblems(node.items, `${path}.items`))
+  if (node.enum !== undefined && !(Array.isArray(node.enum) && node.enum.length > 0 && node.enum.every(TYPES[type]))) problems.push(`${path}.enum must be a non-empty array of ${type} values`)
+  if (Object.hasOwn(node, 'const') && !TYPES[type](node.const)) problems.push(`${path}.const must be a ${type} value`)
+  return problems
+}
+
+/** Where a value does not fit a schema that `schemaProblems` has passed. */
+function valueProblems(node, value, path = 'value') {
+  if (node.oneOf !== undefined) {
+    const matches = node.oneOf.filter((branch) => valueProblems(branch, value, path).length === 0).length
+    return matches === 1 ? [] : [`"${path}" must match exactly one oneOf branch (matched ${matches})`]
+  }
+  if (node.type === undefined) return []
+  if (!TYPES[node.type](value)) return [`"${path}" must be of type ${node.type}`]
+  if (node.type === 'array') return node.items === undefined ? [] : value.flatMap((item, index) => valueProblems(node.items, item, `${path}[${index}]`))
+  if (node.type === 'object') {
+    const { properties = {}, required = [], additionalProperties } = node
+    return [
+      ...required.filter((key) => !Object.hasOwn(value, key)).map((key) => `missing required property "${path}.${key}"`),
+      ...Object.entries(properties).flatMap(([key, child]) => (Object.hasOwn(value, key) ? valueProblems(child, value[key], `${path}.${key}`) : [])),
+      ...Object.keys(value).filter((key) => additionalProperties === false && !Object.hasOwn(properties, key)).map((key) => `"${path}.${key}" is not a declared property (additionalProperties: false)`),
+    ]
+  }
+  if (node.enum !== undefined && !node.enum.includes(value)) return [`"${path}" must be one of ${JSON.stringify(node.enum)}`]
+  return Object.hasOwn(node, 'const') && node.const !== value ? [`"${path}" must be ${JSON.stringify(node.const)}`] : []
+}
+
 // ---- tools ----
 
 const errorResult = (message, info) => ({ isError: true, error: { message, ...(info && { info }) }, content: [{ type: 'text', text: `Error: ${message}` }] })
@@ -52,7 +107,8 @@ function createTools(version, effect) {
         || (output.presentationMeta !== undefined && typeof output.presentationMeta !== 'function')) {
         throw new TypeError(`tool "${name}" must declare output { schema, render, presentationMeta? }`)
       }
-      if (output.schema === null || typeof output.schema !== 'object') throw new TypeError(`tool "${name}" has no output schema`)
+      const problems = schemaProblems(output.schema)
+      if (problems.length > 0) throw new TypeError(`unsupported JSON schema: ${problems.join('; ')}`)
       if (timeoutMs !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs <= 0)) throw new TypeError(`tool "${name}" timeoutMs must be a positive finite number`)
       if (name === 'run_code') throw new Error('tool name "run_code" is reserved')
       if (find(name) !== undefined) throw new Error(`tool "${name}" is already registered`)
@@ -85,6 +141,8 @@ function createTools(version, effect) {
       if (denial !== undefined) return errorResult(denial.reason, denial.info)
       if (signal.aborted) return errorResult('the call was aborted', { name: 'AbortError', code: 'ABORTED_BEFORE_DISPATCH' })
       const value = snapshot(await definition.execute(exec.arguments, exec), 'tool value')
+      const problems = valueProblems(definition.output.schema, value)
+      if (problems.length > 0) throw Object.assign(new Error(`tool "${name}" returned invalid output: ${problems.join('; ')}`), { name: 'ToolOutputError', code: 'INVALID_TOOL_OUTPUT' })
       const content = snapshot(definition.output.render(exec.arguments, value), 'rendered content')
       const meta = definition.output.presentationMeta === undefined ? undefined : snapshot(definition.output.presentationMeta(exec.arguments, value), 'presentationMeta')
       // A call that was stopped is an error for DSH, whatever its body answered.
@@ -118,12 +176,14 @@ function createConnection(effect) {
 
   /**
    * A browser request. Without `isSignedIn` there is no DSH cookie: 401. DSH refuses a
-   * foreign `Origin` itself but lets a missing one pass, so the plugin has to ask for it.
+   * foreign `Origin` and the mark `cross-site` itself but lets a request without them
+   * pass, so the plugin has to ask for an `Origin`.
    */
   async function request(path, { method = 'GET', headers = {}, body, isSignedIn = true, host = 'dsh.test' } = {}) {
     const sent = new Headers({ host, ...headers })
     const origin = sent.get('origin')
-    if (origin !== null && (!URL.canParse(origin) || new URL(origin).host !== host)) return new Response('forbidden', { status: 403 })
+    const isSameOrigin = () => URL.canParse(origin) && /^https?:$/.test(new URL(origin).protocol) && new URL(origin).host === host
+    if (sent.get('sec-fetch-site') === 'cross-site' || (origin !== null && !isSameOrigin())) return new Response('forbidden', { status: 403 })
     if (!isSignedIn) return new Response('unauthorized', { status: 401 })
     const url = new URL(path, `http://${host}`)
     const route = routes.get(url.pathname)
