@@ -29,9 +29,10 @@ const GUIDE_ORDER = 4000
 
 const success = (...lines) => ({ kind: 'success', text: lines.join('\n') })
 
-/** An error with its code and one line that says what to do. */
+/** An error with its code and one line that says what to do, unless its message says that already. */
 function failure(result) {
-  const copy = copyOf(result.code)
+  // The way out differs between an import and a restore, so each message names its own.
+  const copy = result.code === 'stale-preview' ? undefined : copyOf(result.code)
   return { kind: 'error', text: copy === undefined ? errorText(result) : `${errorText(result)}\n${copy.recovery}` }
 }
 

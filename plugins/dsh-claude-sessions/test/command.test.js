@@ -166,7 +166,8 @@ test('a transcript that changed after the preview is not imported', async (t) =>
   touch(files[0])
   allow()
   const refused = await type('import #1 --yes')
-  assert.match(refused.text, /^Failed \(stale-preview\)[^]*\nPreview the session again/)
+  // Its message names the way out, so the general line of the code is not added: it is false for a restore.
+  assert.match(refused.text, /^Failed \(stale-preview\)[^\n]*Preview again with the options you want[^\n]*$/)
   assert.equal(stored.size, 0)
 })
 
