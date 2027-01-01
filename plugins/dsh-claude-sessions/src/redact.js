@@ -244,7 +244,7 @@ function isSeen(text, i, length) {
  * The end of a value: at a space, at the closing quote or behind 256 characters. Only
  * the seen ones count, and one of two units counts once. Otherwise hidden characters,
  * or the two units of a mathematical letter, would use the length up and leave the rest
- * of a short password in view. -1 for a value that is too short.
+ * of a short password in view.
  */
 function valueRunEnd(text, from, quote) {
   let i = from
@@ -254,7 +254,12 @@ function valueRunEnd(text, from, quote) {
     if (isSeen(text, i, length)) seen++
     i += length
   }
-  return i - from < MIN_VALUE ? -1 : i
+  return i
+}
+
+/** True when 8 or more units stand before the end of the value. */
+function isLongEnough(text, from, quote) {
+  return runEnd(text, from, from + MIN_VALUE, (c) => !isSpace(c) && c !== quote?.charCodeAt(0)) - from === MIN_VALUE
 }
 
 /**
@@ -262,10 +267,13 @@ function valueRunEnd(text, from, quote) {
  * or `:`, an optional quote, then 8..256 non-space characters (`valueRunEnd`). Only the
  * value is masked. Each keyword is a separate matcher so the per-keyword `indexOf`
  * cursor stays linear even on "TOKEN without =" inputs.
- * @param {(text: string, start: number, quote?: string) => number} valueEnd - the end of
- *   the value, or -1 when there is no secret.
+ *
+ * The match has `endOf` in the place of `end`. A value can hold any number of hidden
+ * characters, and several keywords can stand before the same ones, so its end is looked
+ * for only when the match is taken: then no part of the text is read twice.
+ * @param {{isValue: Function, endOf: Function}} value - both of `(text, start, quote)`.
  */
-function assignmentMatcher(keyword, cls, valueEnd) {
+function assignmentMatcher(keyword, cls, { isValue, endOf }) {
   return function match(text, lower, from) {
     while (true) {
       const p = lower.indexOf(keyword, from)
@@ -276,9 +284,8 @@ function assignmentMatcher(keyword, cls, valueEnd) {
       const opening = text[after + 1]
       const quote = opening === '"' || opening === "'" ? opening : undefined
       const vStart = quote === undefined ? after + 1 : after + 2
-      const end = valueEnd(text, vStart, quote)
-      if (end === -1) { from = p + 1; continue }
-      return { start: vStart, end, class: cls }
+      if (!isValue(text, vStart, quote)) { from = p + 1; continue }
+      return { start: vStart, endOf: () => endOf(text, vStart, quote), class: cls }
     }
   }
 }
@@ -334,9 +341,9 @@ const TOKEN_PATTERNS = [
   { class: 'bearer', maxForward: 2048, match: bearerMatcher },
   { class: 'url-credentials', maxForward: 4096, match: urlCredentialsMatcher },
 ]
-const assignments = (valueEnd = valueRunEnd) => ASSIGNMENT_KEYWORDS.map((kw) => ({ class: 'assignment', maxForward: MAX_VALUE, match: assignmentMatcher(kw, 'assignment', valueEnd) }))
-const PATTERNS = [...TOKEN_PATTERNS, ...assignments()]
-const FOLDED_ASSIGNMENTS = assignments(foldedValueEnd)
+const assignments = (value) => ASSIGNMENT_KEYWORDS.map((kw) => ({ class: 'assignment', maxForward: MAX_VALUE, match: assignmentMatcher(kw, 'assignment', value) }))
+const PATTERNS = [...TOKEN_PATTERNS, ...assignments({ isValue: isLongEnough, endOf: valueRunEnd })]
+const FOLDED_ASSIGNMENTS = assignments({ isValue: (...at) => foldedValueEnd(...at) !== -1, endOf: foldedValueEnd })
 /** For a text without an open secret: what only its shown form can have. */
 const SPLIT_PATTERNS = [...TOKEN_PATTERNS, ...FOLDED_ASSIGNMENTS]
 
@@ -429,13 +436,14 @@ function redactWith(patterns, text, mode, options) {
       if (cand !== null && cand.start >= scan && (best === null || cand.start < best.start)) best = cand
     }
     if (best === null) break
+    const end = best.end ?? best.endOf()
 
     if (mask) {
       out += text.slice(lastOut, best.start) + `[redacted:${best.class}]`
-      lastOut = best.end
+      lastOut = end
     }
     counts.set(best.class, (counts.get(best.class) ?? 0) + 1)
-    scan = best.end
+    scan = end
   }
 
   if (timedOut) counts.set(TIME_BUDGET, 1)

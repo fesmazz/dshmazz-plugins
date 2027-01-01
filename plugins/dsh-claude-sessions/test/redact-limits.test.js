@@ -172,6 +172,17 @@ test('a shown form that is many times as long as its text is not searched, and n
   for (const long of [lineOf('\u2026'), lineOf('\u00BD'), '\uFDFA '.repeat(3000)]) assert.equal(redactShown(long, 'mask').text === long, true)
 })
 
+test('hidden characters behind many keywords are read once', () => {
+  const words = ['token=', 'secret=', 'passwd=', 'password=', 'apikey=', 'api_key=', 'api-key='].join('')
+  const stop = startWork(2000)
+  for (const sign of ['\u061C', ZERO_WIDTH]) {
+    // The password of the URL covers all keywords, so that their values are never taken.
+    const { text, counts } = redactShown(`://:${words}a@${sign.repeat(6900)}`.repeat(300), 'mask')
+    assert.deepEqual([[...counts], text.includes('token=')], [[['url-credentials', 300]], false])
+  }
+  stop()
+})
+
 test('a pass ends after 100,000 secrets, and the rest is replaced', () => {
   const secrets = (count, sign = '') => `${sign}${'token=abcdefgh1 '.repeat(count)}`
   for (const sign of ['', '\u00E9']) {
