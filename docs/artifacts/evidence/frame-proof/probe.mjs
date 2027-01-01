@@ -207,7 +207,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const i = process.argv.indexOf('--host')
     const host = process.argv.includes('--phone') ? homeAddress() : i > 0 ? process.argv[i + 1] : '127.0.0.1'
     if (!host) { console.error('No home network found. Connect this computer to the Wi-Fi of the phone and try again.'); process.exit(1) }
-    const s = await start({ host })
+    // A fixed port, so that a browser remembers that pop-ups are allowed here.
+    const s = await start({ host, port: 47111 }).catch(e => { console.error(e.code === 'EADDRINUSE' ? 'The program is already running in another window. Stop it there with Ctrl+C first.' : e.message); process.exit(1) })
     console.log(`Open in each browser: http://${s.t.host}:${s.t.ports.web}/\nReport: http://${s.t.host}:${s.t.ports.web}/report\nRestart this program for each browser. Ctrl+C stops it.`)
   }
 }
