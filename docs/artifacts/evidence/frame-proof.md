@@ -38,7 +38,7 @@ node probe.mjs
 
 First allow pop-ups for this address (on an iPhone, switch off Block Pop-ups in the Safari settings); otherwise `window-open` gives no proof.
 
-Open the printed address in Chrome and wait about a minute. Restart the program for Firefox, and again for Safari. For a phone on the same trusted network, start it with `--host` and the address of the computer. It listens only on the address given and stops with Ctrl+C.
+Open the printed address in Chrome and wait about a minute. Restart the program for Firefox, and again for Safari. For a phone on the same trusted network, start it with `--phone`, which finds the address of the computer in the home network, or with `--host` and an address. It listens only on the address given and stops with Ctrl+C.
 
 The page shows one line for each way out:
 

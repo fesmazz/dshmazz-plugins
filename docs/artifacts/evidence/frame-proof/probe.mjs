@@ -3,7 +3,8 @@
 // Throw-away measuring tool, no dependencies, Node 22 or newer. Not part of the plugin.
 //
 //   node probe.mjs                     open the printed address in each browser
-//   node probe.mjs --host 192.168.1.5  also reachable from a phone on the same network
+//   node probe.mjs --phone             for a phone on the same home network; finds the address itself
+//   node probe.mjs --host 192.168.1.5  the same with an address you give
 //   node probe.mjs --self-test         checks the counters without a browser
 //
 // It serves test pages on one port and counts what reaches other ports. Connections that
@@ -13,6 +14,7 @@
 // not reach the listener proves nothing and is reported as "no proof".
 import http from 'node:http'
 import net from 'node:net'
+import os from 'node:os'
 import dgram from 'node:dgram'
 import { createHash, randomBytes } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
@@ -151,8 +153,16 @@ export async function start({ host = '127.0.0.1', port = 0 } = {}) {
   return { t, report, close: () => { for (const s of [sink, ...tcp, web]) { s.close(); s.closeAllConnections?.() } udp.forEach(s => s.close()) } }
 }
 
+/** The address of this computer in a home network; virtual private networks are left out. */
+export const homeAddress = (all = os.networkInterfaces()) => Object.entries(all)
+  .filter(([name]) => !/^(utun|tun|tap|wg|tailscale|docker|br-|bridge|veth|vmnet)/.test(name)).flatMap(([, list]) => list)
+  .find(a => !a.internal && a.family === 'IPv4' && /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(a.address))?.address
+
 async function selfTest() {
   const { default: assert } = await import('node:assert/strict')
+  const entry = address => [{ address, family: 'IPv4', internal: address === '127.0.0.1' }]
+  assert.equal(homeAddress({ lo0: entry('127.0.0.1'), utun3: entry('10.0.0.9'), utun4: entry('100.64.0.1'), en0: entry('192.168.1.5') }), '192.168.1.5')
+  assert.equal(homeAddress({ lo0: entry('127.0.0.1') }), undefined)
   const s = await start(); const { t } = s; const base = `http://127.0.0.1:${t.ports.web}`
   const post = p => fetch(base + p, { method: 'POST' })
   const wait = ms => new Promise(r => setTimeout(r, ms))
@@ -194,7 +204,10 @@ async function selfTest() {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   if (process.argv.includes('--self-test')) await selfTest()
   else {
-    const i = process.argv.indexOf('--host'); const s = await start({ host: i > 0 ? process.argv[i + 1] : '127.0.0.1' })
+    const i = process.argv.indexOf('--host')
+    const host = process.argv.includes('--phone') ? homeAddress() : i > 0 ? process.argv[i + 1] : '127.0.0.1'
+    if (!host) { console.error('No home network found. Connect this computer to the Wi-Fi of the phone and try again.'); process.exit(1) }
+    const s = await start({ host })
     console.log(`Open in each browser: http://${s.t.host}:${s.t.ports.web}/\nReport: http://${s.t.host}:${s.t.ports.web}/report\nRestart this program for each browser. Ctrl+C stops it.`)
   }
 }
