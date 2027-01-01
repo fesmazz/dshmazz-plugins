@@ -194,7 +194,7 @@ function jwtMatcher(text, lower, from) {
     if (isJwtPart(end3 - end2 - 1)) {
       // The first `eyJ` from which the first part is short enough.
       const start = text.indexOf('eyJ', Math.max(p, end1 - JWT_PART_MAX))
-      if (start !== -1 && start < end1 && isJwtPart(end1 - start)) return { start, end: end3, class: 'jwt' }
+      if (start !== -1 && start < end1 && isJwtPart(end1 - start)) return { start, end: end3, class: 'jwt', next: end2 + 1 }
     }
     from = end1
   }
@@ -423,6 +423,8 @@ function redactWith(patterns, text, mode, options) {
   let lastOut = 0
   let scan = 0
   let timedOut = false
+  const find = (k, from) => patterns[k].match(text, lower, from, state)
+  const count = (cls) => counts.set(cls, (counts.get(cls) ?? 0) + 1)
 
   for (let matches = 0; scan < len; matches++) {
     if (matches === MAX_MATCHES || (matches % MATCHES_PER_LOOK === 0 && now() > deadline)) { timedOut = true; break }
@@ -431,18 +433,18 @@ function redactWith(patterns, text, mode, options) {
     for (let k = 0; k < patterns.length; k++) {
       let cand = cursors[k]
       if (cand === undefined || (cand !== null && cand.start < scan)) {
-        cand = cursors[k] = patterns[k].match(text, lower, scan, state)
+        cand = cursors[k] = find(k, scan)
       }
       if (cand !== null && cand.start >= scan && (best === null || cand.start < best.start)) best = cand
     }
     if (best === null) break
-    const end = best.end ?? best.endOf()
+    count(best.class)
+    const end = endWithTokens(patterns, cursors, best.end ?? best.endOf(), find, count)
 
     if (mask) {
       out += text.slice(lastOut, best.start) + `[redacted:${best.class}]`
       lastOut = end
     }
-    counts.set(best.class, (counts.get(best.class) ?? 0) + 1)
     scan = end
   }
 
@@ -456,6 +458,39 @@ function redactWith(patterns, text, mode, options) {
     return { text: out, counts }
   }
   return { text, counts }
+}
+
+/** No anchor is longer. */
+const MAX_ANCHOR = 12
+/**
+ * Where the next token of the same class can start that ends behind this one. Its anchor
+ * is at the end of the match, where the run of this one stopped, as in `ghp_...ghp_...`.
+ * A JWT names the place itself (`next`). To look from `start` would read long runs again.
+ */
+const nextStart = ({ start, end, next = end - MAX_ANCHOR }) => Math.max(start + 1, next)
+
+/**
+ * The end of a match, moved on by every token that starts inside it and ends behind it.
+ * The value of `secret=b"-----BEGIN RSA PRIVATE KEY-----` ends at the first space, and
+ * without this the rest of the key would stay in view. An assignment moves nothing: its
+ * value is cut at a length in any case. The cursors only go on, so every token is
+ * read once or twice.
+ * @param {(cls: string) => void} count - called with the class of each such token.
+ */
+function endWithTokens(patterns, cursors, end, find, count) {
+  for (let k = 0; k < patterns.length; k++) {
+    if (patterns[k].class === 'assignment') continue
+    while (cursors[k] !== null && cursors[k].start < end) {
+      if (cursors[k].end > end) {
+        end = cursors[k].end
+        count(patterns[k].class)
+        k = -1 // The new part can hold the start of a token of any class.
+        break
+      }
+      cursors[k] = find(k, nextStart(cursors[k]))
+    }
+  }
+  return end
 }
 
 /** Only these characters are the same in every form of a text. */
