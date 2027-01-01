@@ -392,7 +392,7 @@ window.__ModuleLoader__.load({
       const tiers = data.catalog.tiers
 
       function update(index, patch) {
-        setRows((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, ...patch, peak: undefined } : row))
+        setRows((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, ...patch } : row))
       }
 
       function addRow() {
@@ -515,7 +515,7 @@ window.__ModuleLoader__.load({
       function update(index, patch) {
         setCard((current) => ({
           ...current,
-          models: current.models.map((row, rowIndex) => rowIndex === index ? { ...row, ...patch } : row),
+          models: current.models.map((row, rowIndex) => rowIndex === index ? { ...row, ...patch, peak: undefined } : row),
         }))
       }
 

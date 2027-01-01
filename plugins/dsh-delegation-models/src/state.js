@@ -5,7 +5,7 @@
  * none is known, so tests and the headless host never require a writable home. Writes are atomic (temp file + rename).
  */
 
-import { copyFileSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { BUNDLED_RATES, isOldSnapshot } from './rates.js'
 
@@ -81,7 +81,7 @@ export function createStateStore(directory) {
       return next
     }
     mkdirSync(join(path, '..'), { recursive: true })
-    if (isUnreadable) copyFileSync(path, `${path}.unreadable`)
+    if (isUnreadable) renameSync(path, `${path}.unreadable`)
     const temporary = `${path}.tmp`
     writeFileSync(temporary, `${JSON.stringify(next, null, 2)}\n`, 'utf8')
     renameSync(temporary, path)
