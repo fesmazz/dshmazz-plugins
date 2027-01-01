@@ -861,24 +861,42 @@ function matchesPath(specifier, call, ctx, meter) {
 // Matching: hosts and names
 // ---------------------------------------------------------------------------
 
+/** A host name has at most 253 characters; the rest leaves room for a user name and a port. */
+const MAX_AUTHORITY_CHARS = 1024
+// `http:host` has no slashes and still names a host.
+const AUTHORITY_RE = /^[^:/\\?#]*:?[/\\\s]*([^/\\?#]*)/
+/** Arguments of a call to its host: parsing costs more than comparing, and every rule asks again. */
+const hostCache = new WeakMap()
+
+/** The host of a URL, or null when it has none or is not worth parsing: `URL` needs more than linear time on a long host. */
 function hostOf(url) {
+  const text = String(url)
+  if (AUTHORITY_RE.exec(text)[1].length > MAX_AUTHORITY_CHARS) return null
   try {
-    return new URL(url).hostname.replace(/\.$/, '')
+    return new URL(text).hostname.replace(/\.$/, '')
   } catch {
     return null
   }
 }
 
+function hostOfCall(args) {
+  if (!hostCache.has(args)) hostCache.set(args, hostOf(args.url))
+  return hostCache.get(args)
+}
+
 function matchesHost(specifier, call, ctx, meter) {
-  const { url } = call.arguments
-  if (!spend(meter, (specifier.length + String(url).length) * LEX_UNITS)) return true
+  const read = hostCache.has(call.arguments) ? 0 : String(call.arguments.url).length
+  if (!spend(meter, TEXT_UNITS + (specifier.length + read) * LEX_UNITS)) return true
   const domain = /^domain:(?:\*\.)?([^*]+)$/.exec(specifier.replace(/\s+/g, ''))
-  const host = hostOf(url)
+  const host = hostOfCall(call.arguments)
   // A specifier of another form, or a URL that does not parse, cannot be excluded.
   if (domain === null || host === null) return true
   const wanted = hostOf(`http://${domain[1]}`) ?? domain[1].toLowerCase()
   return host === wanted || host.endsWith(`.${wanted}`)
 }
+
+/** What normalizing one character costs at worst, as in Cyrillic or Hangul text. */
+const NORMALIZE_UNITS = 8
 
 function matchesArgument(keys, normalize = (text) => normalizeText(text.trim()).toLowerCase()) {
   return (specifier, call, ctx, meter) => {
@@ -886,7 +904,7 @@ function matchesArgument(keys, normalize = (text) => normalizeText(text.trim()).
     return keys.some((key) => {
       const value = call.arguments[key]
       if (typeof value !== 'string') return false
-      if (!spend(meter, TEXT_UNITS + specifier.length + value.length * 2) || hasLongMarkRun(value)) return true
+      if (!spend(meter, TEXT_UNITS + specifier.length + value.length * NORMALIZE_UNITS) || hasLongMarkRun(value)) return true
       return normalize(value) === wanted
     })
   }
