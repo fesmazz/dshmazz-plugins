@@ -10,6 +10,7 @@ the `@fesmazz/` scope.
 |---|---|---|
 | Token & Balance | `@fesmazz/dsh-token-balance` | Shows DeepSeek balance, a 6/12/24/48-hour session-vs-all hover comparison and a right-Sidebar usage panel. [Details](docs/token-balance.md). |
 | Delegation Models | `@fesmazz/dsh-delegation-models` | Routes subagent delegations through named model profiles so a requested model is applied instead of inherited. [Configuration](docs/delegation-models.md). |
+| Claude Sessions | `@fesmazz/dsh-claude-sessions` | Continues a Claude Code session in DSH from its transcript, after a preview and your approval. Not released yet. [User guide](docs/claude-sessions.md). |
 
 ## Install
 
@@ -32,6 +33,8 @@ load its client module.
 - `docs/delegation-models.md` — profiles and routing for the delegation plugin.
 - `docs/token-balance.md` — the 24-hour usage model, rate table and limits of the
   Token & Balance plugin.
+- `docs/claude-sessions.md` — user guide of the Claude Sessions plugin; its design
+  documents are in `docs/claude-sessions/`.
 - `docs/mockups/` — UI proposals awaiting owner review (V1.1/V1.2).
 - `AGENTS.md` — rules for agents working in this repository.
 - `pnpm-workspace.yaml` — workspace listing (`plugins/*`).

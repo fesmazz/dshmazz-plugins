@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" role="img" aria-label="Claude Sessions">
+  <defs>
+    <linearGradient id="dsh-claude-sessions-bubble" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#3aa0ff"/>
+      <stop offset="1" stop-color="#1c5fd6"/>
+    </linearGradient>
+  </defs>
+  <path d="M11 7 H25 A4.5 4.5 0 0 1 29.5 11.5 V20.5 A4.5 4.5 0 0 1 25 25 H17.5 L12 30 V25 H11 A4.5 4.5 0 0 1 6.5 20.5 V11.5 A4.5 4.5 0 0 1 11 7 Z" fill="url(#dsh-claude-sessions-bubble)"/>
+  <path d="M12.5 16 H23 M18.8 11.8 L23 16 L18.8 20.2" fill="none" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
