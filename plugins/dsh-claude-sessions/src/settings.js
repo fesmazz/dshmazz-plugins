@@ -203,7 +203,8 @@ export async function loadSettings(gate) {
  */
 const WORK_BUDGET = 16 * 1024 * 1024
 
-const createMeter = () => ({ left: WORK_BUDGET })
+/** A new budget; a caller that asks for several packs of rules passes the same one to each. */
+export const createMeter = () => ({ left: WORK_BUDGET })
 
 /** Take `units` from the budget; false when it is spent. */
 function spend(meter, units) {
@@ -836,6 +837,16 @@ function patchPaths(input) {
   return paths.length > 0 ? paths : null
 }
 
+/** Arguments of a call to the paths of its patch: every source of rules, and the guard, ask again. */
+const patchNames = new WeakMap()
+
+function patchPathsOf(args) {
+  const { input } = args
+  let entry = patchNames.get(args)
+  if (entry === undefined || entry.input !== input) patchNames.set(args, entry = { input, paths: patchPaths(input) })
+  return entry.paths
+}
+
 const PATH_KEYS = ['file_path', 'path']
 const hasPath = (call) => PATH_KEYS.some((key) => call.arguments[key] !== undefined && call.arguments[key] !== '')
 
@@ -847,7 +858,7 @@ const hasPath = (call) => PATH_KEYS.some((key) => call.arguments[key] !== undefi
  */
 export function pathArguments(call) {
   const args = isRecord(call.arguments) ? call.arguments : {}
-  if (call.name === 'apply_patch') return patchPaths(args.input)
+  if (call.name === 'apply_patch') return patchPathsOf(args)
   const values = PATH_KEYS.map((key) => args[key]).filter((value) => value !== undefined && value !== '')
   return values.every((value) => typeof value === 'string') ? values : null
 }
@@ -874,7 +885,7 @@ function absolutePatchPaths(call, cwd) {
   const { input } = call.arguments
   let entry = patchCache.get(call)
   if (entry === undefined || entry.input !== input || entry.cwd !== cwd) {
-    const named = patchPaths(input)
+    const named = patchPathsOf(call.arguments)
     entry = { input, cwd, paths: named === null ? [null] : named.map((path) => absolutePath(path, cwd)) }
     patchCache.set(call, entry)
   }
@@ -977,12 +988,19 @@ const ALSO_COVERED = new Map([
   ...['edit', 'write'].map((tool) => [tool, ['apply_patch', 'str_replace_editor']]),
   ...['subagent', 'subagent_fork'].map((tool) => [tool, ['workflow']]),
 ])
+/**
+ * `run_code` runs a script, which can do the work of these tools. Only a rule without a
+ * specifier covers it: what the script will do is not known, and a rule on one command
+ * or folder would forbid every script.
+ */
+const COVERED_BY_SCRIPT = new Set(['bash', 'read', 'edit', 'write', 'subagent', 'subagent_fork'])
 /** Tools whose arguments do not show what will run: text sent in pieces, and a script that starts agents. */
 const OPAQUE_TOOLS = new Set(['terminal_send', 'workflow'])
 
 /** True when the rule is about the called tool; a read rule also covers a search in a given path. */
 function isAboutTool(rule, call) {
   if (rule.tool === call.name || ALSO_COVERED.get(rule.tool)?.includes(call.name)) return true
+  if (call.name === 'run_code') return rule.specifier === null && COVERED_BY_SCRIPT.has(rule.tool)
   return rule.tool === 'read' && (call.name === 'grep' || call.name === 'glob') && hasPath(call)
 }
 
@@ -1017,8 +1035,7 @@ export function matchRule(rule, call, ctx) {
  * @returns {{decision: 'deny'|'ask', number: number, rule: object} | null}
  *   `number` is the 1-based position in the list, the only part a message may show.
  */
-export function matchPermissions({ deny, ask }, call, ctx) {
-  const meter = createMeter()
+export function matchPermissions({ deny, ask }, call, ctx, meter = createMeter()) {
   for (const [decision, rules] of [['deny', deny], ['ask', ask]]) {
     const index = rules.findIndex((rule) => applies(rule, call, ctx, meter))
     if (index !== -1) return { decision, number: index + 1, rule: rules[index] }

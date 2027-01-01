@@ -253,6 +253,15 @@ test('a rule covers the other DSH tools that do the same work', () => {
   }
 })
 
+test('a bare rule covers a script, and a rule with a specifier does not', () => {
+  const script = { name: 'run_code', arguments: { code: 'rm x' } }
+  for (const tool of ['Bash', 'Read', 'Edit', 'Write', 'Task', 'Agent']) {
+    for (const raw of [tool, `${tool}()`, `${tool}(*)`]) assert.equal(matches(raw, script), true, raw)
+    assert.equal(matches(`${tool}(x)`, script), false, tool)
+  }
+  for (const raw of ['Glob', 'Grep', 'WebFetch', 'WebSearch']) assert.equal(matches(raw, script), false, raw)
+})
+
 test('a patch is matched by every path it names, and always when it cannot be read', () => {
   const patch = (...lines) => ({ name: 'apply_patch', arguments: { input: ['*** Begin Patch', ...lines, '*** End Patch'].join('\n') } })
   for (const raw of ['Edit(./secrets/**)', 'Write(./secrets/**)']) {
@@ -361,6 +370,14 @@ test('one work budget covers a decision; when it is spent the rule matches', () 
   assert.equal(matchPermissions(lists, { ...call, resolvedPaths: Array(2).fill(`/w/app/pkg/${'some/dir/'.repeat(10)}file.txt`) }, CTX), null)
   const commands = { deny: Array.from({ length: 1000 }, (_, i) => rulesOf(`Bash(tool${i} * --force *)`)[0]), ask: Array.from({ length: 1000 }, (_, i) => rulesOf(`Bash(tool${i}:*)`)[0]) }
   assert.equal(matchPermissions(commands, bash(`cat > notes.md <<'EOF'\n${'some words of a longer note.\n'.repeat(400)}EOF\nls`), CTX), null)
+})
+
+test('the length of the directories counts in the work of every path rule', () => {
+  const long = `/${'d'.repeat(4000)}`
+  const rules = { deny: Array.from({ length: 1000 }, (_, i) => rulesOf(`Edit(//q${i}/x)`)[0]), ask: [] }
+  const decide = (ctx) => matchPermissions(rules, { name: 'edit', arguments: { file_path: '/a' }, resolvedPaths: ['/a'] }, { ...CTX, cwd: '/w', projectRoot: '/w', ...ctx })
+  assert.equal(decide({}), null)
+  for (const ctx of [{ cwd: long }, { projectRoot: long }]) assert.equal(decide(ctx)?.decision, 'deny', Object.keys(ctx)[0])
 })
 
 test('text that is not a simple command matches when it holds the command word', () => {

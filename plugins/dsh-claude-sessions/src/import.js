@@ -10,7 +10,8 @@
  *     2. read the model, decide the working directory, load the project pack
  *     3. store the images, build the seed, check its size and its rules
  *     4. let DSH validate the seed on a Session that is not stored
- *     5. create, append, flush, close                    the first Session write
+ *     5. look at the transcripts once more, then create, append, flush, close
+ *                                                        the first Session write
  *     6. warm the cache, attach to the Workspace, record the continuation
  *
  * A failure before step 5 leaves no Session. An existing Session is never opened
@@ -123,23 +124,16 @@ function workspaceOf(workspaces, sessionId) {
 }
 
 /**
- * Answer for a transcript that has a Session. Only a missing Workspace
- * membership is repaired, and only when the marker proves whose Session it is:
- * the header of an unknown Session must not choose a directory.
+ * Answer for a transcript that has a Session. It changes nothing: a Session that is
+ * in no Workspace may have been taken out by the user, and nobody was asked here.
  */
-async function answerExisting({ persistence, workspaces }, transcriptId, { sessionId, existing }, signal) {
+async function answerExisting({ persistence, workspaces }, transcriptId, sessionId, signal) {
   const marker = await storedMarker(persistence, sessionId, signal)
   if (signal?.aborted) return aborted()
   const verified = marker?.transcript === transcriptId && marker.role === 'root'
-  let workspacePath = workspaceOf(workspaces, sessionId)?.path ?? null
-  if (verified && workspacePath === null) {
-    const attached = await attach(workspaces, sessionId, existing.header.cwd)
-    if (isErr(attached)) return attached
-    workspacePath = attached.value
-  }
   return ok({
     sessionId,
-    workspacePath,
+    workspacePath: workspaceOf(workspaces, sessionId)?.path ?? null,
     title: null,
     counts: verified ? { entries: marker.entries, dropped: marker.dropped } : {},
     warnings: [],
@@ -248,7 +242,7 @@ function checkWithDsh({ sessions }, { header, events }) {
 
 /** Everything that can fail without a trace. The model is released on return. */
 async function buildSeed(services, request, sessionId, { signal, confirmed }) {
-  const { config, seam, home, toolInfo, loadPack = loadProjectPack, now = Date.now } = services
+  const { config, seam, home, toolInfo, gates, loadPack = loadProjectPack, now = Date.now } = services
   const read = await readValidModel(services, request.ref, signal)
   if (isErr(read)) return read
   const model = read.value
@@ -262,7 +256,7 @@ async function buildSeed(services, request, sessionId, { signal, confirmed }) {
   const linked = confirmed.linked ?? {}
   const seed = toSeed(model, {
     sessionId, cwdLocal: cwd.value, pack: pack.value, toolInfo, images, nowMs: now(), config,
-    rules: request.rules, linked, skills: confirmed.skills,
+    rules: request.rules, gates, linked, skills: confirmed.skills,
   })
   for (const check of [() => checkSize(seed, config), () => checkSeed(seed, linked), () => checkWithDsh(services, seed)]) {
     const checked = check()
@@ -331,7 +325,7 @@ async function attach(workspaces, sessionId, cwd) {
     await workspace.attachSession(sessionId)
     return ok(workspace.path)
   } catch {
-    return withSession(err('attach-failed', 'The Session is stored but is not in its Workspace. Import again to add it.'), sessionId)
+    return withSession(err('attach-failed', 'The Session is stored but is not in its Workspace. Another import does not add it; preview again with `reimport` to make a second Session.'), sessionId)
   }
 }
 
@@ -350,12 +344,14 @@ async function runImport(services, request, { signal, confirmed = {} }) {
   const target = await findTarget(services, request, signal)
   if (isErr(target)) return target
   const { sessionId } = target.value
-  if (target.value.existing !== undefined) return answerExisting(services, request.ref.transcriptId, target.value, signal)
+  if (target.value.existing !== undefined) return answerExisting(services, request.ref.transcriptId, sessionId, signal)
 
   const built = await buildSeed(services, request, sessionId, { signal, confirmed })
   if (isErr(built)) return built
   const { seed, lastAtMs, warnings } = built.value
   const { header, events, stats } = seed
+  // The lines were read after the approval was compared, so the files are compared again.
+  if (services.isUnchanged !== undefined && !await services.isUnchanged()) return err('stale-preview', 'A transcript or a file beside it changed while it was read. Nothing was written. Run the preview again.')
   const written = await writeSession(services, seed, signal)
   if (isErr(written)) return written
 
@@ -386,6 +382,20 @@ const hasServices = ({ persistence, sessions, workspaces }) => [
 ].every((method) => typeof method === 'function')
 
 /**
+ * The answer for a transcript that has a Session already, or null. It reads no
+ * transcript, so it can be given before the user is asked anything.
+ * @param {object} services - `persistence` and `workspaces` of `importSession`.
+ * @param {{folderKey: string, transcriptId: string}} ref
+ * @param {{signal?: AbortSignal}} [options]
+ * @returns {Promise<object>} Result of the value of `importSession`, or of null.
+ */
+export async function earlierImport(services, ref, { signal } = {}) {
+  const target = await findTarget(services, { ref }, signal)
+  if (isErr(target)) return target
+  return target.value.existing === undefined ? ok(null) : answerExisting(services, ref.transcriptId, target.value.sessionId, signal)
+}
+
+/**
  * Import one root transcript as a stored Session, or answer for the Session an
  * earlier import wrote. Restored children do not come through here: DSH's
  * subagent manager writes them.
@@ -403,6 +413,9 @@ const hasServices = ({ persistence, sessions, workspaces }) => [
  * @param {object} services.config - the normalized configuration.
  * @param {{available?: Set<string>|null}} [services.toolInfo] - see `toSeed`.
  * @param {Function} [services.loadPack] - default `loadPack` of instructions.js.
+ * @param {Record<string, string>} [services.gates] - see `noticeText`.
+ * @param {() => Promise<boolean>} [services.isUnchanged] - asked just before the Session
+ *   is created; false when a confirmed transcript or a file beside it is not the file it was.
  * @param {(entry: object) => unknown} [services.recordContinuation] - that of
  *   `createLedger`; it gets the `LedgerEntry` `ledgerEntryOf(marker, sessionId)`
  *   with the marker of the seed notice. A throw or a failed `Result` is a warning.

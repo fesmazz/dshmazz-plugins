@@ -19,9 +19,10 @@
 
 import { registerCodes } from './codes.js'
 import { SOURCE_KIND, checkLinked, cleanSkillEntries, markerOf, readLinked, readMarker, readSkillEntries } from './continuation.js'
+import { plainTitle } from './display.js'
 import { noticeMessage, noticeSummary, noticeText, resultNoteMessage, summaryText } from './notice-template.js'
 import { err, ok } from './result.js'
-import { normalizeTitle, utf8ByteLength } from './text.js'
+import { utf8ByteLength } from './text.js'
 import { classify, displayName, mapCall, mapResult } from './toolmap.js'
 
 registerCodes('seed', {
@@ -91,7 +92,7 @@ export function keptImages(model) {
 /** The pinned title (3.5). A session without a title gets one with its date. */
 function titleOf({ title, lastAtMs }, nowMs, prefix) {
   const time = isCount(lastAtMs) && lastAtMs <= MAX_DATE_MS ? lastAtMs : nowMs
-  return normalizeTitle(prefix + (normalizeTitle(title) ?? `Claude session ${new Date(time).toISOString().slice(0, 10)}`))
+  return plainTitle(prefix + (plainTitle(title) ?? `Claude session ${new Date(time).toISOString().slice(0, 10)}`))
 }
 
 /**
@@ -349,7 +350,9 @@ class Conversion {
  *   block (`keptImages`); used only when `import.keepImages` is on.
  * @param {number} options.nowMs - the import time.
  * @param {object} options.config - the normalized configuration.
- * @param {'on'|'off'} [options.rules] - default `policy.enforceProjectRules`.
+ * @param {'on'|'off'} [options.rules] - default `on`. It is `off` whenever
+ *   `policy.enforceProjectRules` is false, because then nothing enforces them.
+ * @param {Record<string, 'off'|'on'|'refused'>} [options.gates] - see `noticeText`; default all off.
  * @param {'root'|'child'} [options.role]
  * @param {string|null} [options.root] - root transcript id of a child.
  * @param {object} [options.linked] - the confirmed child list by `local_<id>`.
@@ -362,19 +365,20 @@ class Conversion {
  */
 export function toSeed(model, {
   sessionId, cwdLocal, pack, toolInfo, images, nowMs, config,
-  rules = config['policy.enforceProjectRules'] === false ? 'off' : 'on', role = 'root', root = null, linked = {}, skills = [],
+  rules = 'on', gates, role = 'root', root = null, linked = {}, skills = [],
 }) {
   const available = toolInfo?.available ?? null
   const maxChildren = config['links.maxChildren']
   const confirmed = checkLinked(linked, maxChildren)
   const { mappings, lastPlan } = mapCalls(model, { config: toolMapConfig(config), linked: confirmed.linked, available })
   const notice = noticeText(model, {
-    marker: markerOf(model, { importedAtMs: nowMs, rules, role, root }),
+    marker: markerOf(model, { importedAtMs: nowMs, rules: config['policy.enforceProjectRules'] === false ? 'off' : rules, role, root }),
     skills: config['skills.expose'] === 'imported' ? cleanSkillEntries(skills) : [],
     linked: confirmed.linked,
     available,
     lastPlan,
     ignored: pack?.ignored,
+    gates,
     config,
   })
 

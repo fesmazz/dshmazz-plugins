@@ -425,14 +425,26 @@ export function createSeam({ store, userClaude, toolResults = false, fs: backend
     return ok(handle)
   }
 
+  /**
+   * True when `path` lies in a fixed root. A root that does not exist contains
+   * nothing, and it is looked up again the next time, because it can appear later.
+   * One that exists and cannot be resolved could contain the path.
+   */
+  async function isInFixedRoot(root, path) {
+    try {
+      return isInside(await realRoot(root), path)
+    } catch (error) {
+      realRoots.delete(root)
+      return mapFsError(error).code !== 'not-found'
+    }
+  }
+
   async function isAlwaysRefused(realProject) {
     if (dirname(realProject) === realProject) return true // the filesystem root
     const home = await getHomeReal()
     if (home !== null && realProject === home) return true // the home directory itself
-    const [storeReal, userClaudeReal] = await Promise.all([realRoot('store'), realRoot('userClaude')])
-    if (isInside(storeReal, realProject)) return true
-    if (isInside(userClaudeReal, realProject)) return true
-    return false
+    const found = await Promise.all(['store', 'userClaude'].map((root) => isInFixedRoot(root, realProject)))
+    return found.includes(true)
   }
 
   const candidate = {

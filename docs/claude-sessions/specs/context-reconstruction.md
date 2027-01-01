@@ -158,7 +158,7 @@ A transcript with no compaction and 400 MB of history imports as the newest whol
 
 ### 5a. Secret masking (`redact.js`, OD-2)
 
-The transcript can hold secrets the owner pasted or a tool printed; importing sends them to whichever provider DSH is configured for. `redact` is best effort, never a guarantee, and is applied to **every** string that reaches an entry: prompts, assistant text, tool-result text, `tool_use` input string values, the summary and notices (not titles, not ids).
+The transcript can hold secrets the owner pasted or a tool printed; importing sends them to whichever provider DSH is configured for. `redact` is best effort, never a guarantee, and is applied to **every** string that reaches an entry: prompts, assistant text, tool-result text, `tool_use` input string values, the summary and notices (not ids; titles and the agent name have their own rule in section 6).
 
 - **Mode** `redact.mode`: `mask` (default) replaces each match; `warn` leaves the text unchanged and only counts. Both record counts, never the matched text, in `diagnostics.warnings` as `secret-masked:<class>` or `secret-found:<class>`; the matched text is never logged or put in an error.
 - **Fixed pattern table** (a constant in `redact.js`; no pattern is built from input; every quantifier is bounded; the **time bounds below** make the whole pass linear in the input length):
@@ -200,6 +200,7 @@ Derived from `tree.latest` and the sidecar, never from the chain:
 - **Title** (`identity.title`, 80 UTF-8 bytes): the sidecar `custom-title.json` key `customTitle` if present and valid (`titleSource` `custom-title`), else the last `custom-title` line's `customTitle` (same label), else the last `agent-name` line's `agentName` (`agent-name`),
   else the last `last-prompt` line's `lastPrompt` text (`last-prompt`), else null (`none`). Key names are observed in one orchestrator session. `Verify`: the order between the sidecar and the line when both exist (they carry the same fact), and whether DSH's own title generation should stay on for `none`.
   `normalizeTitle` (`src/text.js`, the one definition; used by the reader, here, session-import and the ui): strip ESC, CSI and OSC sequences, control and bidi characters; collapse whitespace; trim; truncate to 80 bytes on a code-point boundary (the same rules as DSH, D-S 6).
+- **Secrets in titles and `agentName`** are always masked, whatever `redact.mode` says: hidden characters are removed first, then secret shapes are masked, then the text is cut, so no part of a split or cut secret is left.
 - **`agentName`**: last `agent-name` value, normalized as a title, else null.
 - **`last-prompt`** is used only as the title fallback. It is not added to the context (the actual last prompt is in the chain).
 - **Mode:** `identity.mode` (model 1.1) is the last `mode` line's value (`normal` observed) when it matches `^[a-zA-Z-]{1,32}$`, else null. The last `permission-mode` line (`bypassPermissions` and `auto` observed) has no model field: it is recorded as the diagnostic code `permission-mode:<value>` under the same pattern. Both are informational: they never grant or change any DSH permission, and Claude's permission modes, including bypass, are never applied (architecture D6).

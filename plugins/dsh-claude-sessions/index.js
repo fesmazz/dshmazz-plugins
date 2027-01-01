@@ -1,23 +1,76 @@
 /**
  * Host half of the Claude Sessions plugin.
  *
- * Wave W1 scaffold: the bundle resolves and activates but registers nothing
- * yet. Tools, the slash command, the context provider and the service are
- * added by later work packages. The plugin never runs the `claude` binary,
- * never reads Claude credentials and never writes into a Claude folder.
+ * `apply` registers the tools, the delivery of project instructions to continued
+ * Sessions and, when configured, a skill provider. The plugin never runs the
+ * `claude` binary, never reads Claude credentials and never writes into a Claude
+ * folder.
  */
+
+import { homedir } from 'node:os'
+import { createSkillExposure } from './src/agents-skills.js'
+import { normalizeConfig } from './src/config.js'
+import { governedBy, registerDelivery, rootIdOf } from './src/deliver.js'
+import { registerHooks } from './src/hooks.js'
+import { isSupportedHost, serviceOf } from './src/host.js'
+import { openProject } from './src/instructions.js'
+import { createService } from './src/service.js'
+import { createSeam } from './src/store-fs.js'
+import { toolDefinitions } from './src/tools.js'
 
 /** Cordis plugin name. */
 export const name = 'claude-sessions'
 
-/** Services this plugin uses; added as the packages that need them land. */
-export const inject = []
+/** Services this plugin cannot work without. The others are looked up on use. */
+export const inject = ['tools', 'systemPrompt', 'sessionPersistence', 'workspaceRegistry', 'sessions', 'attachments']
 
 /**
- * Register plugin resources here. Empty in W1: later packages add tools, a
- * slash command and the marker-gated context provider inside this function.
+ * Register everything the plugin adds to DSH. All registrations are effects of
+ * `ctx`, so they end with the plugin.
  * @param {object} ctx - the Cordis context the plugin activates on.
+ * @param {unknown} [rawConfig] - the plugin row's configuration (ui.md 5).
  */
-export function apply(ctx) {
-  ctx.effect(() => () => {}, 'claude-sessions: placeholder')
+export function apply(ctx, rawConfig) {
+  const home = homedir()
+  const warn = (text) => ctx.logger?.warn?.(`claude-sessions: ${text}`)
+  const { config, warnings } = normalizeConfig(rawConfig, { home })
+  for (const warning of warnings) warn(warning)
+  const seam = createSeam({ store: config['store.dir'], userClaude: config['instructions.userClaudeDir'], toolResults: config['reader.readSidecars'] })
+
+  // A service that DSH may lack, load after the plugin or load again: it is looked up
+  // on each call and never kept. Without it a method gives undefined.
+  const optional = (service, ...methods) => Object.fromEntries(methods.map((method) => [method, (...args) => serviceOf(ctx, service)?.[method](...args)]))
+  const subagents = optional('subagents', 'rootOf')
+  const agents = optional('agents', 'list', 'turnBoundaryOf')
+
+  // Rules and instructions first: they protect Sessions that were imported before,
+  // also on a DSH version that this plugin cannot import into.
+  const exposure = createSkillExposure({ config, openProject: (cwdLocal) => openProject({ cwdLocal, config, home }, seam) })
+  registerDelivery(ctx, {
+    config, seam, home,
+    sessions: serviceOf(ctx, 'sessions'),
+    persistence: serviceOf(ctx, 'sessionPersistence'),
+    tools: serviceOf(ctx, 'tools'),
+    agents,
+    subagents,
+    exposeSkills: exposure.exposeSkills,
+  })
+
+  // The raw row is passed too: normalizing replaces an invalid gate setting with its
+  // default, and a gate that was asked for but is invalid must fail closed.
+  const hooks = registerHooks(ctx, {
+    config, rowConfig: rawConfig, governedBy, rootIdOf, seam, home, subagents, agents,
+    workingDirectory: optional('workingDirectory', 'get'),
+  })
+
+  if (config['skills.expose'] === 'always') {
+    ctx.inject(['skills'], (scope) => { scope.skills.registerProvider(() => exposure.provider) })
+  }
+
+  const unload = new AbortController()
+  ctx.effect(() => () => unload.abort(), 'claude-sessions: stop running work')
+  const isSupported = isSupportedHost(ctx)
+  if (!isSupported) warn('unsupported-dsh')
+  const service = createService(ctx, config, { isSupported, seam, home, unload: unload.signal, gates: hooks.gates })
+  for (const definition of toolDefinitions(service)) ctx.tools.register(definition)
 }

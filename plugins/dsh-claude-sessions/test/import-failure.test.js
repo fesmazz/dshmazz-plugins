@@ -172,21 +172,19 @@ test('a failure after create closes the handle once and reports the Session', as
   }
 })
 
-test('an attach failure reports the Session, and a retry only attaches', async (t) => {
+test('an attach failure reports the Session, and a retry changes nothing', async (t) => {
   for (const step of ['createWorkspace', 'attachSession']) {
     const { run, journal, stored, failures, recorded, ctx } = makeImport(t, { fail: { [step]: true } })
     assertFailure(await run(), 'attach-failed', SESSION)
     assert.equal(recorded.length, 1, 'the stored Session is recorded')
     const before = structuredClone(stored.get(SESSION))
-    assertFailure(await run(), 'attach-failed', SESSION)
-
     delete failures[step]
     journal.length = 0
     const again = await run()
-    assert.deepEqual([again.value.alreadyImported, again.value.verified], [true, true])
-    assert.deepEqual(journal, ['stat', 'open', 'read', 'close', 'createWorkspace', 'attachSession'])
+    assert.deepEqual([again.value.alreadyImported, again.value.verified, again.value.workspacePath], [true, true, null])
+    assert.deepEqual(journal, ['stat', 'open', 'read', 'close'])
     assert.deepEqual(stored.get(SESSION), before)
-    assert.deepEqual(ctx.workspaceRegistry.list()[0].sessionIds, [SESSION])
+    assert.deepEqual(ctx.workspaceRegistry.list().flatMap(({ sessionIds }) => sessionIds), [])
   }
 })
 
@@ -307,8 +305,8 @@ test('warnings of the model, the pack and the seed are joined by code', async (t
   assert.match(value.continuation, /still changing when read\.$/)
 })
 
-test('project rules follow the request, then the configuration', async (t) => {
-  for (const [request, config, rules] of [[{}, {}, 'on'], [{ rules: 'off' }, {}, 'off'], [{}, { 'policy.enforceProjectRules': false }, 'off'], [{ rules: 'on' }, { 'policy.enforceProjectRules': false }, 'on'], [{ rules: 'OFF' }, {}, 'on']]) {
+test('project rules follow the request, unless the configuration switches them off', async (t) => {
+  for (const [request, config, rules] of [[{}, {}, 'on'], [{ rules: 'off' }, {}, 'off'], [{}, { 'policy.enforceProjectRules': false }, 'off'], [{ rules: 'on' }, { 'policy.enforceProjectRules': false }, 'off'], [{ rules: 'OFF' }, {}, 'on']]) {
     const { run, recorded } = makeImport(t, { config })
     assert.equal((await run(request)).ok, true)
     assert.equal(recorded[0].rules, rules)
