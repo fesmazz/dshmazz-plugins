@@ -32,7 +32,7 @@ that produces or amends the document. Review state: the specification has had tw
 | [threat-model.md](threat-model.md) | Trust boundaries, threats, mitigations mapped to tests, invariants, per-release checklist, residual risks | P2c | Approved |
 | [decisions.md](decisions.md) | Decision records DR-01 to DR-14, adopted from architecture.md section 13 | P1 (drafted), maintainer (adopts) | Approved |
 | [plan.md](plan.md) | Implementation plan in waves, work packages, dependency chart, milestones (contracts first, as in architecture.md section 12) | Implementation planner | Approved |
-| [retrospectives/](retrospectives/wave-1.md) | What each wave taught: [W1](retrospectives/wave-1.md), [W2](retrospectives/wave-2.md), [W3](retrospectives/wave-3.md), [W4](retrospectives/wave-4.md), [W5](retrospectives/wave-5.md) | Orchestrator | Implemented, one for each finished wave |
+| [retrospectives/](retrospectives/wave-1.md) | What each wave taught: [W1](retrospectives/wave-1.md), [W2](retrospectives/wave-2.md), [W3](retrospectives/wave-3.md), [W4](retrospectives/wave-4.md), [W5](retrospectives/wave-5.md), [W6](retrospectives/wave-6.md) | Orchestrator | Implemented, one for each finished wave |
 | [diagrams/src/](diagrams/src/) | PlantUML sources and SVG renders (light and dark) listed below | P1 and the owning spec of each diagram | Approved with the documents that show them |
 
 Diagrams (each has a `.puml` source in `diagrams/src/` and a light and a dark SVG in `diagrams/svg/`):
