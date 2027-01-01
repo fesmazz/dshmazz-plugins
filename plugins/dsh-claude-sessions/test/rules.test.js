@@ -137,6 +137,25 @@ test('a WebFetch domain covers the host and its subdomains', () => {
   check('WebFetch(https://example.org/*)', fetch, { yes: ['https://other.net'] })
 })
 
+test('a long host ends in a match in a short time, and a long path is still compared', () => {
+  const rules = (count) => ({ deny: Array.from({ length: count }, (_, i) => rulesOf(`WebFetch(domain:d${i}.org)`)[0]), ask: [] })
+  const decide = (url, count) => matchPermissions(rules(count), { name: 'web_fetch', arguments: { url } }, CTX)
+  const distinct = (length) => Array.from({ length }, (_, i) => String.fromCodePoint(0x4E00 + (i % 20000))).join('')
+  const marks = (length) => `a${'\u0301\u0316'.repeat(length / 2)}`
+  const started = performance.now()
+  for (const [host, count] of [[marks(1 << 20), 1], [marks(1 << 18), 1], [distinct(1 << 20), 1], [distinct(1 << 14), 20], [distinct(1 << 12), 500], [distinct(1000), 500]]) {
+    for (const url of [`http://${host}/x`, `\thttp:\\\\${host}`, `http:${host}`]) {
+      if (host.length > 1024) assert.equal(decide(url, count)?.decision, 'deny')
+      else decide(url, count)
+    }
+  }
+  assert.ok(performance.now() - started < 1000, `${Math.round(performance.now() - started)} ms`)
+  for (const tail of ['a', '\u4e2d']) {
+    assert.equal(decide(`https://other.net/${tail.repeat(20_000)}`, 500), null)
+    assert.equal(decide(`https://x.d7.org/?q=${tail.repeat(20_000)}`, 500)?.number, 8)
+  }
+})
+
 test('an Agent or Skill specifier names one agent or skill', () => {
   const agent = (args) => ({ name: 'subagent_fork', arguments: args })
   check('Agent(reviewer)', agent, { yes: [{ name: 'reviewer' }, { description: ' Reviewer ' }], no: [{ name: 'other', description: 'x' }, {}] })
