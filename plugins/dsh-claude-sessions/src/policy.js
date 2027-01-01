@@ -27,7 +27,7 @@ import { posix } from 'node:path'
 import { registerCodes } from './codes.js'
 import { denial } from './denial.js'
 import { isOk } from './result.js'
-import { MAX_PATHS, absolutePath, createMeter, matchPermissions, pathArguments } from './settings.js'
+import { absolutePath, createMeter, matchPermissions, pathArguments } from './settings.js'
 
 registerCodes('policy', {
   'rule-ask': 'info',
@@ -50,7 +50,7 @@ const TEXTS = Object.freeze({
 /**
  * The real path, or null when it is not known. A file that does not exist yet has
  * the real path of the directory above it. A link to a missing target is unknown:
- * a write through it would create the target.
+ * a write through it would create the target, and so is `..` after a missing directory.
  */
 async function realPathOf(path, { realpath, lstat }) {
   let missing = ''
@@ -61,17 +61,31 @@ async function realPathOf(path, { realpath, lstat }) {
     if (real.code !== 'not-found') return null
     const itself = await lstat(current)
     if (isOk(itself) || itself.code !== 'not-found') return null
+    if (posix.basename(current) === '..') return null
     missing = posix.join(posix.basename(current), missing)
     current = posix.dirname(current)
   }
   return null
 }
 
-/** The lexical absolute paths a call names, `null` for what cannot be read. */
-function lexicalPaths(call, bases) {
+/**
+ * The absolute paths a call names, `null` for what cannot be read: `lexical` without dot
+ * segments, and `spellings` to look up. The system follows a link before it takes `..`,
+ * so the real path of `link/../key` is not that of `key`.
+ */
+function namedPaths(call, bases) {
   const named = pathArguments(call)
-  if (named === null || named.length > MAX_PATHS) return [null]
-  return [...new Set(named.flatMap((path) => bases.map((base) => absolutePath(path, base))))]
+  if (named === null) return [null]
+  const found = new Map()
+  for (const path of named) {
+    for (const base of bases) {
+      const lexical = absolutePath(path, base)
+      if (lexical === null) return [null]
+      if (!found.has(lexical)) found.set(lexical, new Set([lexical]))
+      if (path.includes('..')) found.get(lexical).add(path.startsWith('/') ? path : `${base}/${path}`)
+    }
+  }
+  return [...found].map(([lexical, spellings]) => ({ lexical, spellings: [...spellings] }))
 }
 
 // ---- the question to the user ----
@@ -138,8 +152,7 @@ export function createRulePolicy({ governedBy, seam, home, workingDirectory, rep
 
   async function resolve(exec, sources) {
     realHome ??= seam.candidate.realpath(home).then((real) => (isOk(real) ? real.value : home))
-    const paths = new Set(sources.flatMap((source) => lexicalPaths(exec, basesOf(exec, source))))
-    paths.delete(null)
+    const paths = new Set(sources.flatMap((source) => namedPaths(exec, basesOf(exec, source)).flatMap((path) => path?.spellings ?? [])))
     const reals = new Map()
     for (const path of paths) reals.set(path, await realPathOf(path, seam.candidate))
     return { reals, home: await realHome }
@@ -158,11 +171,11 @@ export function createRulePolicy({ governedBy, seam, home, workingDirectory, rep
     // One budget for all packs: a tree of Sessions must not multiply the work.
     const meter = createMeter()
     for (const source of sources) {
-      const resolvedPaths = lexicalPaths(exec, basesOf(exec, source)).flatMap((path) => {
+      const resolvedPaths = namedPaths(exec, basesOf(exec, source)).flatMap((path) => {
         if (path === null) return [null]
-        const isLeftOut = !isStrict && !reals.has(path)
-        isPartial ||= isLeftOut
-        return isLeftOut ? [path] : [path, reals.get(path) ?? null]
+        const known = isStrict ? path.spellings : path.spellings.filter((spelling) => reals.has(spelling))
+        isPartial ||= known.length < path.spellings.length
+        return [path.lexical, ...known.map((spelling) => reals.get(spelling) ?? null)]
       })
       const call = { name: exec.name, arguments: exec.arguments, resolvedPaths }
       const found = matchPermissions(source.rules, call, { cwd: source.cwdLocal, projectRoot: source.projectRoot, home: base }, meter)
