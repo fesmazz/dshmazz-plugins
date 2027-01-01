@@ -593,6 +593,13 @@ export function openTurn(session) {
   return session
 }
 
+/** Close the open turn of a Session: the agent is idle, as it mostly is when a command is typed. */
+export function closeTurn(session) {
+  const { events } = session
+  if (isTurnOpen(session)) events.push({ type: 'turn/end', seq: events.length, time: events.at(-1).time, data: { turn: events.findLast(({ type }) => type === 'turn/start').data.turn, reason: { kind: 'completed' } } })
+  return session
+}
+
 // ---------------------------------------------------------------------------
 // systemPrompt (sections, contexts, and the DSH interpolation rule)
 // ---------------------------------------------------------------------------
@@ -627,8 +634,8 @@ export function createSystemPrompt() {
       if (contexts.some(({ name }) => name === entry.name)) throw new Error(`prompt context "${entry.name}" is already registered`)
       return record(contexts, entry)
     },
-    render({ variables = {} } = {}) {
-      return sections.map((entry) => renderText(entry, variables)).filter((text) => text.length > 0).join('\n\n')
+    render({ variables = {}, ...assemble } = {}) {
+      return sections.map((entry) => renderText(entry, variables, 'section', assemble)).filter((text) => text.length > 0).join('\n\n')
     },
     renderContexts({ variables = {}, ...assemble } = {}) {
       return contexts.toSorted((a, b) => a.order - b.order)
@@ -926,7 +933,10 @@ export function createAgents() {
     remove(agent) { if (live.get(agent.session.id) === agent) live.delete(agent.session.id) },
     get: (id) => live.get(id),
     list: () => [...live.values()],
-    turnBoundaryOf: (session) => ({ lastTurn: session.snapshotEvents().filter(({ type }) => type === 'turn/start').length }),
+    turnBoundaryOf: (session) => ({
+      lastTurn: session.snapshotEvents().filter(({ type }) => type === 'turn/start').length,
+      openTurnStartSeq: isTurnOpen(session) ? session.events.findLast(({ type }) => type === 'turn/start').seq : null,
+    }),
   }
 }
 
@@ -972,6 +982,17 @@ export function createFakeCtx(options = {}) {
   const commands = {
     registrations: [],
     register(definition) { commands.registrations.push(definition) },
+    /**
+     * `dsh-commands/src/index.ts`, `execute`: a public method. The handler gets these
+     * five fields and none of them names the caller.
+     */
+    async execute(agent, line, attachments = [], signal = new AbortController().signal) {
+      const match = /^\/([a-z][a-z0-9_-]*)(?=$|[\t\n\r ])/u.exec(line)
+      const definition = commands.registrations.find(({ name }) => name === match?.[1])
+      if (definition === undefined) return undefined
+      const commandId = 'cmd-1'
+      return { commandId, result: await definition.handler(Object.freeze({ commandId, agent, rawInput: line.slice(match[0].length), attachments, signal })) }
+    },
   }
 
   const listeners = new Map() // event -> [handler]

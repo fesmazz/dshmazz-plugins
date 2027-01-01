@@ -1,16 +1,17 @@
 /**
  * Host half of the Claude Sessions plugin.
  *
- * `apply` registers the tools, the delivery of project instructions to continued
- * Sessions and, when configured, a skill provider. The plugin never runs the
+ * `apply` registers the tools, the slash command, the delivery of project
+ * instructions to continued Sessions and, when configured, a skill provider. The plugin never runs the
  * `claude` binary, never reads Claude credentials and never writes into a Claude
  * folder.
  */
 
 import { homedir } from 'node:os'
 import { createSkillExposure } from './src/agents-skills.js'
+import { commandDefinition, guideSection } from './src/commands.js'
 import { normalizeConfig } from './src/config.js'
-import { ancestryOf, governedBy, registerDelivery, rootIdOf } from './src/deliver.js'
+import { ancestryOf, governedBy, refreshContinuation, registerDelivery, rootIdOf } from './src/deliver.js'
 import { registerHooks } from './src/hooks.js'
 import { isSupportedHost, serviceOf } from './src/host.js'
 import { openProject } from './src/instructions.js'
@@ -89,5 +90,14 @@ export function apply(ctx, rawConfig) {
   const isSupported = isSupportedHost(ctx)
   if (!isSupported) warn('unsupported-dsh')
   const service = createService(ctx, config, { isSupported, seam, home, unload: unload.signal, gates: hooks.gates, teammates, board })
-  for (const definition of toolDefinitions(service)) ctx.tools.register(definition)
+  const definitions = toolDefinitions(service)
+  for (const definition of definitions) ctx.tools.register(definition)
+  ctx.systemPrompt.section(guideSection(ctx, definitions))
+
+  // The resets lift a limit, so only the command has them and no tool.
+  const command = commandDefinition({
+    name: config['ui.command'], service, refresh: refreshContinuation, resetStopGate: hooks.resetStopGate, resetMessages: messages.reset,
+    isEnforcing: config['policy.enforceProjectRules'],
+  })
+  ctx.inject(['commands'], (scope) => { scope.commands.register(command) })
 }

@@ -28,10 +28,50 @@ test('the inventory of registrations is complete', (t) => {
   assert.deepEqual(ctx.tools.registrations.map(({ name }) => name), TOOLS)
   assert.deepEqual([...ctx.listeners].filter(([, handlers]) => handlers.length > 0).map(([event, handlers]) => [event, handlers.length]), [['agent/created', 2], ['tools/pre-execute', 2], ['agent/pre-step', 1]])
   assert.deepEqual(ctx.systemPrompt.contexts.map(({ name, interpolate }) => [name, interpolate]), [['claude-sessions:continuation', false]])
-  assert.deepEqual([ctx.systemPrompt.sections, ctx.commands.registrations, ctx.tools.restrictions, [...ctx.subagents.providers.keys()]], [[], [], [], ['claude-import']])
+  assert.deepEqual(ctx.systemPrompt.sections.map(({ name, interpolate }) => [name, interpolate]), [['claude-sessions:guide', false]])
+  assert.deepEqual(ctx.commands.registrations.map(({ name }) => name), ['claude-sessions'])
+  assert.deepEqual([ctx.tools.restrictions, [...ctx.subagents.providers.keys()]], [[], ['claude-import']])
   assert.equal(ctx.tools.guards.length, 3, 'those of the project rules, of the restored children and of their messages; every gate is off by default')
   assert.deepEqual(ctx.effects.map(({ label }) => label), ['claude-sessions: stop running work'])
   assert.deepEqual(logged, [])
+})
+
+test('each enabled gate adds its guard, and only the stop gate adds listeners', (t) => {
+  const listening = ({ ctx }, event) => ctx.listeners.get(event)?.length ?? 0
+  const cases = { stopGate: [1, 1], costJustification: [0, 0], modelPolicy: [0, 0] }
+  for (const [gate, expected] of Object.entries(cases)) {
+    const extra = gate === 'modelPolicy' ? { 'hooks.modelPolicy.lightModels': ['small'] } : {}
+    const on = applied(t, { config: { [`hooks.${gate}.enabled`]: true, ...extra } })
+    assert.equal(on.ctx.tools.guards.length, 4, gate)
+    assert.deepEqual([listening(on, 'tools/post-execute'), listening(on, 'agent/turn-stopping')], expected, gate)
+    assert.equal(listening(on, 'tools/pre-execute'), 2, 'those of the project rules and of the messages')
+    assert.deepEqual(on.ctx.tools.registrations.map(({ name }) => name), TOOLS, gate)
+  }
+})
+
+test('no listener asks for the approval of an import or a restore', async (t) => {
+  const { ctx } = applied(t)
+  const agent = { session: { id: 's', header: {}, events: [], snapshotEvents: () => [] } }
+  for (const name of ['claude_sessions_import', 'claude_sessions_restore_links']) {
+    const exec = { name, agent, arguments: {}, signal: new AbortController().signal }
+    assert.deepEqual(await ctx.waterfall('tools/pre-execute', [exec], { kind: 'allow' }), { kind: 'allow' }, name)
+  }
+  assert.equal(ctx.approval.requests.length, 0)
+})
+
+test('the command is registered when its service comes, also later and under another name', (t) => {
+  const ctx = makeCtx()
+  const waiting = []
+  const { inject } = ctx
+  const { commands } = ctx
+  ctx.commands = undefined
+  ctx.inject = (names, use) => (names.includes('commands') ? waiting.push(use) : inject(names, use))
+  applied(t, { ctx, config: { 'ui.command': 'cc' } })
+  assert.equal(waiting.length, 1)
+  waiting[0]({ commands })
+  const [{ name, description, input }] = commands.registrations
+  assert.equal(name, 'cc')
+  assert.ok(description.length > 0 && input.hint.length > 0)
 })
 
 test('the plugin names the services it cannot work without', () => {

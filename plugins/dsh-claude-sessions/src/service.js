@@ -17,7 +17,7 @@ import { MAX_IMPORTS, NOTICE_WINDOW, createLedger, noticeTextOf, readLinked, ses
 import { isContinued, rootIdOf } from './deliver.js'
 import { cleanPath, cleanTitle, cleanWarnings, isoTime } from './display.js'
 import { createGate, readCharge } from './gate.js'
-import { availableTools, routeOf, routeOfAgent, serviceOf } from './host.js'
+import { availableTools, isTurnOpen, routeOf, routeOfAgent, serviceOf } from './host.js'
 import { earlierImport, importSession } from './import.js'
 import * as ledgerFiles from './ledger-fs.js'
 import { createReadBudget, quotedBytes, readPage, searchLinked } from './links-read.js'
@@ -40,12 +40,17 @@ const IMPORT_ARGUMENTS = { names: [...PREVIEW_ARGUMENTS.names, 'previewToken'], 
 const LINKS_ARGUMENTS = { names: ['session', 'map'] }
 const RESTORE_ARGUMENTS = { names: ['linkedIds'] }
 
+const REBUILD_ARGUMENTS = { names: [] }
+
 /** Tools of one preview that are returned by name. */
 const MAX_TOOLS = 100
 
 const unsupported = () => err('unsupported-dsh', 'This DSH version lacks a service or uses another Session format. Update the plugin.')
 const notOnList = (message) => err('not-on-list', message)
 const noSession = () => err('caller-not-allowed', 'This call has no agent Session, so it can use no listing.')
+
+/** DSH refuses a question outside a turn. The command is mostly typed there, so its preview stays valid. */
+const noTurn = () => err('approval-denied', 'Nothing was written. DSH can ask for your approval only while the agent works on a message. Repeat this command during a turn, or ask the agent to do it.')
 
 const stalePreview = () => err('stale-preview', 'A transcript, a directory, the project rules, the skills, the model or an option is not what the preview showed. Preview again with the options you want and show it to the user.')
 
@@ -120,10 +125,11 @@ const namesOf = (children) => children.map(({ localId, name }) => ({ localId, na
  *   links report found out, for the text of the instruction provider.
  *   The other parts (`seam`, `store`, `ledger`, `now`, `random`, `newId`,
  *   `deadline`, `home`, `env`, `loadPack`) have defaults.
- * @returns {{list: Function, preview: Function, import: Function, links: Function, restore: Function, read: Function}}
+ * @returns {{list: Function, preview: Function, import: Function, links: Function, restore: Function, read: Function, findPreview: Function, rebuild: Function}}
  *   each takes one request `{agent, channel, args, signal}` and returns a `Result`.
  *   `channel` is `tool` (default) or `command`; `args` are the unchecked arguments.
  *   `import` and `restore` also take `toolName` and `callId`, for the question to the user.
+ *   `findPreview` and `rebuild` are for the command only: no tool may offer them.
  */
 export function createService(ctx, config, { isSupported = true, unload, gates = GATES_OFF, teammates, board, ...deps } = {}) {
   const parts = isSupported ? partsOf(config, deps) : undefined
@@ -249,6 +255,27 @@ export function createService(ctx, config, { isSupported = true, unload, gates =
     })
   })
 
+  /**
+   * The token of a preview that this Session saw in the same channel for the same
+   * transcript and options, or null. The command has it in place of a token that
+   * the user would have to type.
+   */
+  const findPreview = method(PREVIEW_ARGUMENTS, async ({ session, channel, args }) => {
+    const found = listings.resolve(session, channel, args.session)
+    if (isErr(found)) return found
+    const options = optionsOf(args, config)
+    const seen = previews.newest({ sessionId: session.id, channel }, (preview) => sameOptions(preview.ref, found.value) && sameOptions(preview.options, options))
+    return ok({ previewToken: seen?.token ?? null, warnings: [] })
+  })
+
+  /** Write the ledger anew from the markers of the stored Sessions. */
+  const rebuild = method(REBUILD_ARGUMENTS, async ({ session, channel, signal: own }) => {
+    if (channel !== 'command' || !isOwnSession(session)) return err('caller-not-allowed', 'Only the slash command of the user can rebuild the ledger.')
+    const signal = AbortSignal.any([own, unload].filter((one) => one !== undefined && one !== null))
+    const rebuilt = await ledger.rebuildLedger({ persistence: persistence() }, { signal })
+    return isErr(rebuilt) ? rebuilt : ok({ ...rebuilt.value, warnings: cleanWarnings(rebuilt.value.warnings.map((code) => ({ code, count: 1 }))) })
+  })
+
   /** The services of DSH that write a Session. */
   const writingServices = () => ({
     ...services,
@@ -333,6 +360,7 @@ export function createService(ctx, config, { isSupported = true, unload, gates =
         previews.drop(owner)
         return earlier
       }
+      if (isTurnOpen(ctx, session) === false) return noTurn()
       const route = routeOf(ctx)
       const answer = await askApproval(ctx, { agent, toolName, callId, text: approvalText(approved.value, route), signal })
       if (isErr(answer)) {
@@ -402,19 +430,30 @@ export function createService(ctx, config, { isSupported = true, unload, gates =
 
   /**
    * Restore a linked session that was not confirmed at the import: preview it, ask
-   * the user about it alone, and look at the files again after the answer.
+   * the user about it alone, and look at the files again after the answer. The
+   * command first gives the text of the question and does nothing. It goes on when
+   * it is called with `isConfirmed` while nothing has changed since.
    */
-  async function restoreUnlisted({ agent, session, signal, toolName, callId }, { marker, linked }, localId) {
+  async function restoreUnlisted({ agent, session, channel, signal, toolName, callId, isConfirmed = false }, { marker, linked }, localId) {
     const shown = await previewUnlisted({ agent, session, signal }, marker, localId)
     if (isErr(shown)) return shown
     const { ref, options, token, row, children } = shown.value
     const entry = shown.value.linked[localId]
     if (Object.values(linked).some(({ name }) => name === entry.name)) return err('child-failed', 'A confirmed linked session has the same teammate name.')
     if (asked.has(entry.uuid)) return err('busy', 'The user is being asked about this transcript now.')
+    const route = routeOfAgent(agent)
+    const text = restoreApprovalText(row, route, options.rules === 'on')
+    if (channel === 'command') {
+      const owner = { sessionId: session.id, channel, token }
+      if (!isConfirmed || previews.find(owner) === undefined) {
+        previews.add(owner, { token })
+        return ok({ unconfirmed: { localId, name: entry.name, text }, warnings: [] })
+      }
+      if (isTurnOpen(ctx, session) === false) return noTurn()
+      previews.drop(owner)
+    }
     asked.add(entry.uuid)
     try {
-      const route = routeOfAgent(agent)
-      const text = restoreApprovalText(row, route, options.rules === 'on')
       const answer = await askApproval(ctx, { agent, toolName, callId, text, signal })
       if (isErr(answer)) return answer
       return await gate.run({ signal }, async (admission) => {
@@ -492,5 +531,5 @@ export function createService(ctx, config, { isSupported = true, unload, gates =
     return isErr(taken) ? taken : ok({ ...(query === undefined ? { linkedId, name: entry.name } : { query }), ...found.value, warnings: [] })
   })
 
-  return Object.freeze({ list, preview, import: importOne, links, restore, read })
+  return Object.freeze({ list, preview, import: importOne, links, restore, read, findPreview, rebuild })
 }

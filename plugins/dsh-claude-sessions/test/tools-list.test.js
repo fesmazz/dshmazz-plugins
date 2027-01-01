@@ -206,3 +206,16 @@ test('a title shows no hidden character and no part of a cut or split secret', a
     assert.match(shown, /\[redacted/)
   }
 })
+
+test('the typed rebuild repairs a missing and a damaged ledger', async (t) => {
+  for (const prepare of [() => {}, (setup) => writeLedger(setup, 'not json')]) {
+    const setup = makeService(t)
+    const { session } = await continueIn(setup, 0)
+    prepare(setup)
+    assert.deepEqual((await setup.call('list')).candidates[0].continued, [])
+    const rebuilt = await setup.service.rebuild({ agent: setup.agent, channel: 'command', args: {} })
+    assert.deepEqual([rebuilt.ok, rebuilt.value.entries], [true, 1])
+    const listed = await setup.call('list')
+    assert.deepEqual([listed.ledger.state, listed.candidates[0].continued.map((row) => row.session)], ['ok', [session]])
+  }
+})

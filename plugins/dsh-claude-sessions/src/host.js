@@ -78,6 +78,19 @@ export function routeOfAgent(agent) {
   }
 }
 
+/**
+ * Whether a turn is open in a Session. DSH's approval service can ask only then.
+ * Undefined when it cannot be read.
+ */
+export function isTurnOpen(ctx, session) {
+  try {
+    const { openTurnStartSeq } = serviceOf(ctx, 'agents').turnBoundaryOf(session)
+    return openTurnStartSeq === undefined ? undefined : openTurnStartSeq !== null
+  } catch {
+    return undefined
+  }
+}
+
 /** The DSH tools that history may name and the agent can see; null when unknown. */
 export function availableTools(ctx, agent) {
   try {

@@ -3,8 +3,9 @@
  *
  * A transcript is named only by a reference that a listing of this plugin gave
  * to the same Session in the same channel. Each listing has its own id, so a
- * later one cannot renumber it. Both caches live in memory and hold ids, numbers
- * and cleaned titles only.
+ * later one cannot renumber it. A bare `#n` is for the command channel only, where
+ * it means the newest listing that the command printed. Both caches live in memory
+ * and hold ids, numbers and cleaned titles only.
  */
 
 import { registerCodes } from './codes.js'
@@ -24,8 +25,10 @@ const MAX_PREVIEWS = 16
 
 const REFERENCE_RE = /^(L[1-9][0-9]{0,8}-[0-9a-f]{4})#([1-9][0-9]{0,2})$/
 
+const SHORT_RE = /^#([1-9][0-9]{0,2})$/
+
 /** True for a text that can be a reference; it says nothing about the caches. */
-export const isReference = (value) => typeof value === 'string' && (REFERENCE_RE.test(value) || isValidId(value))
+export const isReference = (value) => typeof value === 'string' && (REFERENCE_RE.test(value) || SHORT_RE.test(value) || isValidId(value))
 
 const stale = () => err('stale-list', 'This row is not in a current listing. Run the list again and use a reference from it.')
 
@@ -54,9 +57,15 @@ export function createListings({ now, random }) {
     return id
   }
 
-  /** The `{folderKey, transcriptId}` behind `L<k>#<n>` or a listed uuid. */
+  /** The `{folderKey, transcriptId}` behind `L<k>#<n>`, a listed uuid or, for the command, `#<n>`. */
   function resolve(session, channel, reference) {
     const listings = liveListings(session, channel)
+    const [, short] = SHORT_RE.exec(reference) ?? []
+    if (short !== undefined) {
+      if (channel !== 'command') return err('bad-arguments', 'A row number alone works only in the slash command. Use the whole reference, such as "L1-ab12#2".')
+      const newest = [...listings.keys()].at(-1)
+      return newest === undefined ? stale() : resolve(session, channel, `${newest}#${short}`)
+    }
     const [, id, row] = REFERENCE_RE.exec(reference) ?? []
     if (id !== undefined) {
       const ref = listings.get(id)?.refs[Number(row) - 1]
@@ -94,6 +103,9 @@ export function createPreviews({ now, ttlMs }) {
       return expiresAtMs
     },
     find: (owner) => entries.find((entry) => isSame(owner)(entry) && now() < entry.expiresAtMs)?.preview,
+    /** The newest preview of one Session and channel that `isWanted` accepts. */
+    newest: ({ sessionId, channel }, isWanted) => entries
+      .findLast((entry) => entry.sessionId === sessionId && entry.channel === channel && now() < entry.expiresAtMs && isWanted(entry.preview))?.preview,
     drop,
   })
 }

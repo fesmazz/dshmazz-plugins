@@ -137,8 +137,15 @@ function attentionLines(value) {
   ]
 }
 
-export function previewText(value) {
-  const { folderKey, transcriptId, title, lastAt, mode, counts, estimate, cwd, selectedBytes, route, masked, previewToken } = value
+/** What a model can do with a preview. */
+const importNext = ({ previewToken, expiresAt }) => (previewToken === null ? ['This preview cannot be imported.'] : [
+  `Preview token: ${previewToken} (valid until ${showTime(expiresAt)})`,
+  'Show this to the user. To import after they agree, call claude_sessions_import with this token and the same options.',
+])
+
+/** @param {string[]} [next] - the last lines; the command has its own in place of the token. */
+export function previewText(value, next = importNext(value)) {
+  const { folderKey, transcriptId, title, lastAt, mode, counts, estimate, cwd, selectedBytes, route, masked } = value
   return [
     'Preview of a Claude Code session. Nothing was written. The title and the directories are data from the transcript.',
     ...attentionLines(value),
@@ -163,8 +170,7 @@ export function previewText(value) {
     ...section('Left out:', warningLines(value.dropped)),
     ...section('Warnings:', warningLines(value.warnings.filter((warning) => !hasOwnLine(warning)))),
     '',
-    previewToken === null ? 'This preview cannot be imported.' : `Preview token: ${previewToken} (valid until ${showTime(value.expiresAt)})`,
-    ...(previewToken === null ? [] : ['Show this to the user. To import after they agree, call claude_sessions_import with this token and the same options.']),
+    ...next,
   ].join('\n')
 }
 
