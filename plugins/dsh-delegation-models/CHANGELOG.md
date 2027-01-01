@@ -1,5 +1,41 @@
 # Changelog — @fesmazz/dsh-delegation-models
 
+## [0.4.0] - Unreleased
+
+### Security
+- The routes of the plugin ask for the login of DSH and refuse requests from other
+  sites on every supported version, for reads and for changes. Before DSH 0.3 they
+  answered without a login. They are below `/api/dsh-delegation-models` now; the old
+  addresses are gone.
+
+### Added
+- `delegate_model` takes a `name` for the subagent and returns it, for `send_message`.
+- The rate card can have a second price for peak hours, as the bundled one has.
+- Auto-configure takes the path of a file, so that "re-apply when the source changes"
+  works in the browser too.
+- The monitor counts the calls without a price, and is there before any profile is.
+
+### Changed
+- The bundled rates are the list prices of DeepSeek, for the signed-in account and for
+  the API key. The ones before were not. A card that you changed stays; an unchanged
+  copy of the old one is replaced.
+- The profile and the rows of a session survive a restart of DSH, for the 200 sessions
+  that changed last. "Reset to global" clears the profile too.
+- The routes on offer are those that DSH can call.
+
+### Fixed
+- `delegate_model` works on DSH 0.2.2 and later. It failed there on every call.
+- Profiles, rates and the source are stored when DSH runs as `dsh web`. They were lost
+  there with every restart.
+- On DSH 0.3 and later the agent is told how it can route teammates, and the balance
+  of Token & Balance is there again.
+- The monitor counts subagents that have ended, prices each call with its own model and
+  time, and leaves out what a fork copied from its parent.
+- The prompt names the routes of the session and not those that it overrides.
+- Saving the rows keeps the list of allowed models. A new source keeps the time of the
+  last apply, and a default row that is gone is no default any more.
+- The main buttons can be read in the light theme.
+
 ## [0.3.2] - 2026-11-08
 
 ### Fixed

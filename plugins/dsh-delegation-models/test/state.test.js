@@ -4,7 +4,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { createStateStore, defaultState, STATE_VERSION } from '../src/state.js'
+import { BUNDLED_RATES } from '../src/rates.js'
+import { createStateStore, defaultState, defaultStateDirectory, STATE_VERSION } from '../src/state.js'
 
 function withDirectory(run) {
   const directory = mkdtempSync(join(tmpdir(), 'dsh-delegation-models-'))
@@ -32,7 +33,7 @@ test('a directory store persists and merges writes', () => {
     const state = reopened.read()
     assert.equal(state.defaultProfile, 'lead::orchestration')
     assert.equal(state.profiles['lead::orchestration'].model, 'm')
-    assert.equal(state.rates.models.length, 2)
+    assert.equal(state.rates.models.length, BUNDLED_RATES.models.length)
   })
 })
 
@@ -52,4 +53,31 @@ test('clear removes the persisted document', () => {
     store.clear()
     assert.equal(store.read().defaultProfile, undefined)
   })
+})
+
+test('a stored copy of the old snapshot gives way to the new one, a card of the user does not', () => {
+  withDirectory((directory) => {
+    const store = createStateStore(directory)
+    const old = [
+      { provider: 'deepseek-account', model: 'deepseek-flash', input: 0.28, cacheRead: 0.028, cacheWrite: 0.28, output: 1.1 },
+      { provider: 'deepseek-account', model: 'deepseek-v4-pro', input: 0.55, cacheRead: 0.055, cacheWrite: 0.55, output: 2.2 },
+    ]
+    store.write({ rates: { ...BUNDLED_RATES, models: old } })
+    assert.deepEqual(createStateStore(directory).read().rates, BUNDLED_RATES)
+    store.write({ rates: { ...BUNDLED_RATES, models: old.slice(1) } })
+    assert.equal(createStateStore(directory).read().rates.models.length, 1)
+  })
+})
+
+test('the state is in the profile that DSH runs, also when only its service names it', () => {
+  const before = process.env.DSH_PROFILE_DIR
+  try {
+    process.env.DSH_PROFILE_DIR = '/from-env'
+    assert.equal(defaultStateDirectory({ dir: '/from-service' }), '/from-env')
+    delete process.env.DSH_PROFILE_DIR
+    assert.equal(defaultStateDirectory({ dir: '/from-service' }), '/from-service')
+    assert.equal(defaultStateDirectory(undefined), undefined)
+  } finally {
+    if (before !== undefined) process.env.DSH_PROFILE_DIR = before
+  }
 })

@@ -1,14 +1,13 @@
 /**
  * Small JSON state store for profiles, rates and the auto-configure source.
  *
- * The store lives under the active profile directory (`DSH_PROFILE_DIR`) when
- * one is present, and falls back to memory otherwise, so tests and the headless
- * host never require a writable home. Writes are atomic (temp file + rename).
+ * The store lives under the active profile directory and falls back to memory when
+ * none is known, so tests and the headless host never require a writable home. Writes are atomic (temp file + rename).
  */
 
 import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { BUNDLED_RATES } from './rates.js'
+import { BUNDLED_RATES, isOldSnapshot } from './rates.js'
 
 /** Current state document version. */
 export const STATE_VERSION = 1
@@ -22,11 +21,17 @@ export function defaultState() {
     allowedModels: [],
     rates: BUNDLED_RATES,
     source: null,
+    /** Session id to `{profile, rows}`, the one that changed last at the end. */
+    sessions: {},
   }
 }
 
-/** Resolve the default state directory from the harness environment. */
-export function defaultStateDirectory() {
+/**
+ * Resolve the default state directory from the harness environment.
+ * @param profileContext - the service of DSH that describes the running profile. `dsh web`
+ *   tells the directory only there.
+ */
+export function defaultStateDirectory(profileContext) {
   const profile = process.env.DSH_PROFILE_DIR
   if (profile !== undefined && profile.length > 0) return profile
   // The desktop host passes its profile directory as an argv entry rather than
@@ -40,7 +45,7 @@ export function defaultStateDirectory() {
       // Not the profile directory.
     }
   }
-  return undefined
+  return typeof profileContext?.dir === 'string' ? profileContext.dir : undefined
 }
 
 /**
@@ -57,7 +62,7 @@ export function createStateStore(directory) {
     try {
       const parsed = JSON.parse(readFileSync(path, 'utf8'))
       if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return defaultState()
-      return { ...defaultState(), ...parsed }
+      return { ...defaultState(), ...parsed, ...isOldSnapshot(parsed.rates) ? { rates: BUNDLED_RATES } : {} }
     } catch {
       return defaultState()
     }

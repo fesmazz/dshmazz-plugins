@@ -1,39 +1,44 @@
 /**
  * Rate cards for cost estimates.
  *
- * A bundled snapshot copied and generalized from the owner's current guidelines
- * on 2026-11-07 is the default. A custom card may replace it when it passes
- * {@link validateRateCard}. Costs are estimates, never billing.
+ * A bundled snapshot of the list prices of DeepSeek is the default. A custom card
+ * may replace it when it passes {@link validateRateCard}. A row has one price, and
+ * may have another one in `peak` for the peak hours of the card. Costs are
+ * estimates, never billing.
  */
 
 /** Unit the numeric fields are expressed in. */
 export const RATE_UNIT = 'per_1m_tokens'
+
+/** DeepSeek list prices in USD outside and inside the peak hours. */
+const DEEPSEEK_PRICES = {
+  'deepseek-flash': [{ input: 0.15, cacheRead: 0.003, cacheWrite: 0, output: 0.6 }, { input: 0.3, cacheRead: 0.006, cacheWrite: 0, output: 1.2 }],
+  'deepseek-v4-pro': [{ input: 0.66, cacheRead: 0.022, cacheWrite: 0, output: 1.98 }, { input: 1.32, cacheRead: 0.044, cacheWrite: 0, output: 3.96 }],
+}
+
+/** The signed-in account and the API key are two providers of DSH with the same prices. */
+const DEEPSEEK_PROVIDERS = ['deepseek-account', 'deepseek-official']
 
 /** Bundled snapshot used when no custom card is stored. */
 export const BUNDLED_RATES = Object.freeze({
   version: 1,
   currency: 'USD',
   unit: RATE_UNIT,
-  note: 'Bundled snapshot copied 2026-11-07 from the owner guidelines; estimates only.',
-  models: Object.freeze([
-    Object.freeze({
-      provider: 'deepseek-account',
-      model: 'deepseek-flash',
-      input: 0.28,
-      cacheRead: 0.028,
-      cacheWrite: 0.28,
-      output: 1.1,
-    }),
-    Object.freeze({
-      provider: 'deepseek-account',
-      model: 'deepseek-v4-pro',
-      input: 0.55,
-      cacheRead: 0.055,
-      cacheWrite: 0.55,
-      output: 2.2,
-    }),
-  ]),
+  note: 'List prices of https://api-docs.deepseek.com/quick_start/pricing, copied 2026-10-17 and checked 2026-12-31. Estimates only.',
+  peakHoursUtc: Object.freeze([Object.freeze([1, 4]), Object.freeze([6, 10])]),
+  peakWeekdaysUtc: Object.freeze([1, 2, 3, 4, 5]),
+  models: Object.freeze(DEEPSEEK_PROVIDERS.flatMap((provider) => Object.entries(DEEPSEEK_PRICES)
+    .map(([model, [offPeak, peak]]) => Object.freeze({ provider, model, ...offPeak, peak: Object.freeze(peak) })))),
 })
+
+/** The models of the snapshot before 0.4.0, whose prices were not those of DeepSeek. */
+const OLD_SNAPSHOT = JSON.stringify([
+  { provider: 'deepseek-account', model: 'deepseek-flash', input: 0.28, cacheRead: 0.028, cacheWrite: 0.28, output: 1.1 },
+  { provider: 'deepseek-account', model: 'deepseek-v4-pro', input: 0.55, cacheRead: 0.055, cacheWrite: 0.55, output: 2.2 },
+])
+
+/** True for a stored card that is the old snapshot, which the user never changed. */
+export const isOldSnapshot = (card) => JSON.stringify(card?.models) === OLD_SNAPSHOT
 
 const NUMERIC_FIELDS = ['input', 'cacheRead', 'cacheWrite', 'output']
 
@@ -44,6 +49,11 @@ function isText(value) {
 function isNonNegative(value) {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0
 }
+
+const pricesOf = (entry) => Object.fromEntries(NUMERIC_FIELDS.map((field) => [field, entry[field]]))
+
+const isHourSpan = (span) => Array.isArray(span) && span.length === 2 && span.every((hour) => Number.isInteger(hour) && hour >= 0 && hour <= 24) && span[0] < span[1]
+const isWeekday = (day) => Number.isInteger(day) && day >= 0 && day <= 6
 
 /**
  * Validate a rate card and normalize it to plain numbers.
@@ -62,6 +72,9 @@ export function validateRateCard(value) {
     errors.push('`models` must be a non-empty array')
     return { ok: false, errors }
   }
+  for (const [field, isValid] of [['peakHoursUtc', isHourSpan], ['peakWeekdaysUtc', isWeekday]]) {
+    if (value[field] !== undefined && !(Array.isArray(value[field]) && value[field].every(isValid))) errors.push(`\`${field}\` is not valid`)
+  }
   const seen = new Set()
   const models = []
   value.models.forEach((entry, index) => {
@@ -77,14 +90,13 @@ export function validateRateCard(value) {
     seen.add(key)
     for (const field of NUMERIC_FIELDS) {
       if (!isNonNegative(entry[field])) errors.push(`${path}.${field} must be a non-negative number`)
+      if (entry.peak !== undefined && !isNonNegative(entry.peak?.[field])) errors.push(`${path}.peak.${field} must be a non-negative number`)
     }
     models.push({
       provider: String(entry.provider),
       model: String(entry.model),
-      input: entry.input,
-      cacheRead: entry.cacheRead,
-      cacheWrite: entry.cacheWrite,
-      output: entry.output,
+      ...pricesOf(entry),
+      ...entry.peak === undefined || entry.peak === null ? {} : { peak: pricesOf(entry.peak) },
     })
   })
   if (errors.length > 0) return { ok: false, errors }
@@ -96,6 +108,8 @@ export function validateRateCard(value) {
       currency: value.currency,
       unit: RATE_UNIT,
       ...isText(value.note) ? { note: value.note } : {},
+      ...value.peakHoursUtc === undefined ? {} : { peakHoursUtc: value.peakHoursUtc },
+      ...value.peakWeekdaysUtc === undefined ? {} : { peakWeekdaysUtc: value.peakWeekdaysUtc },
       models,
     },
   }
@@ -112,17 +126,26 @@ export function rateFor(card, provider, model) {
   return card.models.find((entry) => entry.provider === provider && entry.model === model)
 }
 
+/** True when `time` (epoch milliseconds) is in the peak hours of the card. */
+function isPeak({ peakHoursUtc = [], peakWeekdaysUtc = [0, 1, 2, 3, 4, 5, 6] }, time) {
+  if (!Number.isFinite(time)) return false
+  const date = new Date(time)
+  return peakWeekdaysUtc.includes(date.getUTCDay()) && peakHoursUtc.some(([start, end]) => date.getUTCHours() >= start && date.getUTCHours() < end)
+}
+
 /**
  * Estimate cost for one usage record.
  * @param card - a validated or bundled card.
  * @param provider - LLM provider route.
  * @param model - model id.
- * @param usage - token counts with `inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheWriteTokens`.
+ * @param usage - token counts with `inputTokens`, `outputTokens`, `cacheReadTokens`,
+ *   `cacheWriteTokens`, and the `time` of the request for a card with peak hours.
  * @returns cost in the card currency, or undefined when the route has no rate.
  */
 export function costOf(card, provider, model, usage) {
-  const rate = rateFor(card, provider, model)
-  if (rate === undefined) return undefined
+  const row = rateFor(card, provider, model)
+  if (row === undefined) return undefined
+  const rate = row.peak !== undefined && isPeak(card, usage.time) ? row.peak : row
   const input = Number(usage.inputTokens) || 0
   const output = Number(usage.outputTokens) || 0
   const cacheRead = Number(usage.cacheReadTokens) || 0

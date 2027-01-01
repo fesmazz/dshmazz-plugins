@@ -86,3 +86,9 @@ test('pickParseRoute prefers a light or flash row and forces low effort', () => 
   assert.deepEqual(pickParseRoute([], { provider: 'p', model: 'm', reasoningEffort: 'high' }), { provider: 'p', model: 'm', reasoningEffort: 'low' })
   assert.equal(pickParseRoute([], undefined), undefined)
 })
+
+test('a bare deepseek is the provider that this DSH calls', () => {
+  const reply = { profiles: [{ agent_type: 'lead', task_type: 'planning', provider: 'deepseek', model: 'flash' }] }
+  const providerOf = (...args) => normalizeParsed(reply, ...args).profiles['lead::planning'].provider
+  assert.deepEqual([providerOf(), providerOf('deepseek-official')], ['deepseek-account', 'deepseek-official'])
+})

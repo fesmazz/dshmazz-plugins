@@ -1,7 +1,7 @@
 /**
  * Token-usage folding for one agent Session.
  *
- * The Harness records `assistant/message` events whose `data.usage` carries
+ * The Harness records `assistant/message` and `compaction/summary` events whose `data.usage` carries
  * `inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheWriteTokens` and
  * `totalTokens`. Older adapters use snake_case or prompt/completion spellings, so
  * every count resolves through an ordered list of aliases.
@@ -21,31 +21,40 @@ function count(usage, names) {
   return undefined
 }
 
-/**
- * Sum provider-reported token usage from one event list.
- * @param events - committed Session events.
- * @returns totals across every readable `assistant/message` usage record.
- */
-export function sumUsage(events) {
-  const total = emptyUsage()
-  for (const event of events) {
-    if (event === null || typeof event !== 'object' || event.type !== 'assistant/message') continue
-    const usage = event.data === null || typeof event.data !== 'object' ? undefined : event.data.usage
-    if (usage === null || typeof usage !== 'object') continue
-    const input = count(usage, ['inputTokens', 'promptTokens', 'prompt_tokens']) ?? 0
-    const output = count(usage, ['outputTokens', 'completionTokens', 'completion_tokens']) ?? 0
-    const cacheRead = count(usage, ['cacheReadTokens', 'cachedInputTokens', 'cache_read_tokens']) ?? 0
-    const cacheWrite = count(usage, ['cacheWriteTokens', 'cache_write_tokens']) ?? 0
-    const combined = count(usage, ['totalTokens', 'total_tokens'])
-    total.inputTokens += input
-    total.outputTokens += output
-    total.cacheReadTokens += cacheRead
-    total.cacheWriteTokens += cacheWrite
-    total.totalTokens += combined === undefined ? input + output + cacheRead + cacheWrite : combined
-    total.requests += 1
-  }
-  return total
+/** The events that hold the usage of a model call, and where each names its route. */
+const ROUTE_OF = {
+  'assistant/message': (data) => data.message?.source,
+  // The call that writes the summary of a long session.
+  'compaction/summary': (data) => data,
 }
+
+/**
+ * Project events into one record for each model call.
+ * @param events - committed Session events.
+ * @returns `{time, provider, model, inputTokens, ...}` for every readable usage entry.
+ */
+export function usageRecords(events) {
+  const records = []
+  for (const event of events) {
+    if (event === null || typeof event !== 'object' || !Object.hasOwn(ROUTE_OF, event.type)) continue
+    const usage = event.data?.usage
+    if (usage === null || typeof usage !== 'object') continue
+    const { provider, model } = ROUTE_OF[event.type](event.data) ?? {}
+    const inputTokens = count(usage, ['inputTokens', 'promptTokens', 'prompt_tokens']) ?? 0
+    const outputTokens = count(usage, ['outputTokens', 'completionTokens', 'completion_tokens']) ?? 0
+    const cacheReadTokens = count(usage, ['cacheReadTokens', 'cachedInputTokens', 'cache_read_tokens']) ?? 0
+    const cacheWriteTokens = count(usage, ['cacheWriteTokens', 'cache_write_tokens']) ?? 0
+    records.push({
+      time: event.time, provider, model, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens,
+      totalTokens: count(usage, ['totalTokens', 'total_tokens']) ?? inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens,
+      requests: 1,
+    })
+  }
+  return records
+}
+
+/** Sum usage records. */
+export const sumUsage = (records) => records.reduce(addUsage, emptyUsage())
 
 /** Add two usage records. */
 export function addUsage(left, right) {

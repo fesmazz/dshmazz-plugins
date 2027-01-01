@@ -84,9 +84,10 @@ function text(value) {
  * (`rows`, `rules`, `role`, `task`, `route`). Missing tiers default to
  * `capable`; a combined `provider/model` value is split.
  * @param value - parsed JSON.
+ * @param deepseek - the provider that a bare `deepseek` means on this DSH.
  * @returns `{ ok, errors, profiles }` where profiles are keyed by agentType::taskType.
  */
-export function normalizeParsed(value) {
+export function normalizeParsed(value, deepseek = 'deepseek-account') {
   let list
   if (Array.isArray(value)) list = value
   else if (value !== null && typeof value === 'object') {
@@ -126,7 +127,7 @@ export function normalizeParsed(value) {
     }
     rows[`${agentType}::${taskType}`] = {
       tier: text(entry.tier) ?? 'capable',
-      provider: routeProvider === 'deepseek' ? 'deepseek-account' : routeProvider,
+      provider: routeProvider === 'deepseek' ? deepseek : routeProvider,
       model: model === 'flash' ? 'deepseek-flash' : model === 'v4-pro' ? 'deepseek-v4-pro' : model,
       ...text(entry.reasoning_effort) === undefined && text(entry.reasoningEffort) === undefined
         ? {}

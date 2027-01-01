@@ -6,6 +6,13 @@ releases and repository-level changes.
 
 ## Unreleased
 
+### Security
+- `@fesmazz/dsh-delegation-models` 0.4.0 puts its routes behind the login of DSH
+  ([changelog](plugins/dsh-delegation-models/CHANGELOG.md)).
+
+### Fixed
+- `@fesmazz/dsh-delegation-models` 0.4.0: `delegate_model` works on DSH 0.2.2 and later.
+
 ### Added
 - New plugin `@fesmazz/dsh-claude-sessions`, not released yet: continues a Claude Code
   session in DSH from its transcript
