@@ -258,7 +258,7 @@ test('a patch is matched by every path it names, and always when it cannot be re
   for (const raw of ['Edit(./secrets/**)', 'Write(./secrets/**)']) {
     for (const lines of [
       ['*** Add File: secrets/a', '+x'], ['*** Update File: b', '@@', '-x', '+y', '*** Delete File: ./secrets/a'], ['*** Update File: b', '*** Move to: x/../secrets/a'],
-      ['*** Add File: /w/app/pkg/secrets/a'], ['*** Add File: ~/x'], ['***Add File: b'], ['*** Add File:'], ['*** Rename File: b'], ['+*** Add File: b'],
+      ['*** Add File: /w/app/pkg/secrets/a'], ['*** Add File: ~/x'], ['***Add File: b'], ['*** Add File:'], ['*** Add File: '], ['*** Rename File: b'], ['+*** Add File: b'],
     ]) assert.equal(matches(raw, patch(...lines)), true, `${raw} ${lines}`)
     assert.equal(matches(raw, patch('*** Add File: b', '+*** Add File: secrets/a', '*** End of File')), false)
     assert.equal(matches(raw, { ...patch('*** Add File: b'), resolvedPaths: ['/w/app/pkg/b', '/w/app/pkg/secrets/a'] }), true)
@@ -277,13 +277,34 @@ test('a patch with long or many paths is decided in a short time', () => {
   // A path no system can have is not resolved, and neither are too many paths.
   assert.equal(decide(winding(64 * 1024))?.number, 1)
   assert.equal(decide(...Array(257).fill('x'))?.number, 1)
-  assert.equal(decide(...Array(128).fill(winding(8150)))?.decision, 'deny')
+  assert.equal(decide(...Array(33).fill(winding(8150)))?.number, 1)
+  assert.equal(decide(...Array(31).fill(winding(8150))), null)
   const { user, system } = process.cpuUsage(started)
   assert.ok(user + system < 1e6, `${Math.round((user + system) / 1000)} ms`)
   assert.equal(decide(...Array(256).fill('x')), null)
   assert.equal(decide(winding(2000)), null)
   assert.equal(decide('a/../../q7/x')?.number, 8)
   assert.equal(decide(`${winding(2000)}/../../q7/x`)?.number, 8)
+})
+
+test('the headers of a patch are read as the patch tool reads them', () => {
+  const paths = (...lines) => pathArguments({ name: 'apply_patch', arguments: { input: ['*** Begin Patch', '*** Add File: ok', ...lines, '*** End Patch'].join('\n') } })
+  for (const [line, path] of [
+    ['\u0085*** Add File: secret/k', 'secret/k'], [' *** Add File: secret/a\u2028b', 'secret/a\u2028b'], ['\u3000*** Delete File: k\u0085\r', 'k'],
+    ['*** Add File: x\r/../secret/k', 'x\r/../secret/k'], ['*** Add File:  /../secret/k', ' /../secret/k'], ['*** Add File: \uFEFF/../secret/k', '\uFEFF/../secret/k'],
+    ['*** Move to: k\uFEFF', 'k\uFEFF'],
+  ]) assert.deepEqual(paths(line), ['ok', path], JSON.stringify(line))
+  // Only a line feed ends a line.
+  assert.deepEqual(paths('+x\r*** Add File: secret/k'), ['ok'])
+})
+
+test('a changed patch or directory is read again', () => {
+  const call = { name: 'apply_patch', arguments: { input: '*** Add File: b' } }
+  assert.equal(matches('Edit(//w/app/a)', call), false)
+  assert.equal(matches('Edit(//w/app/b)', call, { ...CTX, cwd: '/w/app' }), true)
+  assert.equal(matches('Edit(//w/app/b)', call), false)
+  call.arguments.input = '*** Add File: ../a'
+  assert.equal(matches('Edit(//w/app/a)', call), true)
 })
 
 test('an absolute path without dot segments is that of the system', () => {
