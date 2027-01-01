@@ -29,8 +29,12 @@ registerCodes('reader', {
   'related-cap': 'warning',
 })
 
+/** The file beside a transcript that can hold its title. */
+export const TITLE_SIDECAR = 'custom-title.json'
 const TITLE_SIDECAR_BYTES = 4096
 const RELATED_PER_ID_CAP = 16
+
+const isToolResultName = (name) => typeof name === 'string' && name.endsWith('.txt') && isValidName(name.slice(0, -'.txt'.length))
 
 /** Parse one transcript line object, or null (bad/blank/non-object). */
 function parseLineObject(text) {
@@ -281,7 +285,7 @@ export function createStore({ seam, config, now = Date.now }) {
   async function readCustomTitle(ref) {
     const segments = refSegments(ref)
     if (isErr(segments)) return segments
-    const opened = await seam.open('store', [segments.value[0], ref.transcriptId, 'custom-title.json'])
+    const opened = await seam.open('store', [segments.value[0], ref.transcriptId, TITLE_SIDECAR])
     if (isErr(opened)) return opened.code === 'not-found' ? ok(null) : opened
     try {
       const buffer = Buffer.alloc(TITLE_SIDECAR_BYTES)
@@ -293,11 +297,25 @@ export function createStore({ seam, config, now = Date.now }) {
     }
   }
 
+  /**
+   * What a file beside a transcript is now, without its content: `custom-title.json` or
+   * the `<name>.txt` of a tool result, which is refused as in `readSidecar`.
+   */
+  async function statSidecar(ref, name) {
+    const isTitle = name === TITLE_SIDECAR
+    if (!isTitle && !readSidecars) return err('sidecars-off', 'tool-result sidecars are disabled')
+    if (!isTitle && !isToolResultName(name)) return err('bad-ref', 'bad reference')
+    const segments = refSegments(ref)
+    if (isErr(segments)) return segments
+    const result = await seam.stat('store', [segments.value[0], ref.transcriptId, ...(isTitle ? [name] : ['tool-results', name])])
+    if (isErr(result)) return result
+    const { size, mtimeMs, ctimeMs, dev, ino } = result.value
+    return ok({ size, mtimeMs, ctimeMs, dev, ino })
+  }
+
   async function readSidecar(ref, name, { maxBytes } = {}) {
     if (!readSidecars) return err('sidecars-off', 'tool-result sidecars are disabled')
-    if (typeof name !== 'string' || !name.endsWith('.txt') || !isValidName(name.slice(0, -'.txt'.length))) {
-      return err('bad-ref', 'bad reference')
-    }
+    if (!isToolResultName(name)) return err('bad-ref', 'bad reference')
     const segments = refSegments(ref)
     if (isErr(segments)) return segments
     const cap = Number.isInteger(maxBytes) && maxBytes > 0 ? maxBytes : limits.maxSidecarBytes
@@ -399,6 +417,6 @@ export function createStore({ seam, config, now = Date.now }) {
   }
 
   return Object.freeze({
-    list, resolve, stat, readCustomTitle, readSidecar, scan, readLine, probeHeads, relatedIndex,
+    list, resolve, stat, statSidecar, readCustomTitle, readSidecar, scan, readLine, probeHeads, relatedIndex,
   })
 }

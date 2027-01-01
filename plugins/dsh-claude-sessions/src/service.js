@@ -43,7 +43,7 @@ const MAX_TOOLS = 100
 const unsupported = () => err('unsupported-dsh', 'This DSH version lacks a service or uses another Session format. Update the plugin.')
 const noSession = () => err('caller-not-allowed', 'This call has no agent Session, so it can use no listing.')
 
-const stalePreview = () => err('stale-preview', 'A transcript, a directory, the project rules, the skills, the model or an option is not what the preview showed. Preview again with the options you want and show it to the user.')
+const stalePreview = () => err('stale-preview', 'A transcript or a file beside it, a directory, the project rules, the skills, the model or an option is not what the preview showed. Preview again with the options you want and show it to the user.')
 
 /** Options in one form, whatever the order of their keys was. */
 const sameOptions = (a, b) => JSON.stringify(sortedKeys(a)) === JSON.stringify(sortedKeys(b))
@@ -260,10 +260,10 @@ export function createService(ctx, config, { isSupported = true, unload, gates =
 
   /** Import exactly what was approved, inside the gate. */
   async function importApproved({ agent, approved, route }, admission) {
-    const { ref, options, children, linked, skills } = approved
+    const { ref, options, sidecars, children, linked, skills } = approved
     const locked = admission.lock(ref.transcriptId)
     if (isErr(locked)) return locked
-    const now = await recheckTree(services, { ref, options, children }, admission)
+    const now = await recheckTree(services, { ref, options, sidecars, children }, admission)
     if (isErr(now)) return now
     const { token, scanned, cwd } = now.value
     if (token !== approved.token || !sameOptions(route, routeOf(ctx))) return stalePreview()

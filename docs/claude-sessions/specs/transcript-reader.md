@@ -29,6 +29,7 @@ Store.scan(ref, { signal?, limits?, resume? }) -> Result<TreeIndex>
 Store.readLine(ref, node) -> Result<object>                    parses and checks node.uuid; code stale-index on mismatch
 Store.readCustomTitle(ref) -> Result<string | null>
 Store.readSidecar(ref, name, { maxBytes? }) -> Result<{ text: string, truncated: boolean }>     `tool-results/<name>.txt` only; `sidecars-off` unless `reader.readSidecars` is true
+Store.statSidecar(ref, name) -> Result<{ size, mtimeMs, ctimeMs, dev, ino }>     `custom-title.json`, or a `<name>.txt` under the rule of `readSidecar`; no content
 Store.stat(ref) -> Result<{ size, mtimeMs }>
 Store.probeHeads(refs, { signal? }) -> Result<HeadProbe[]>            head window only, no full scan; the `scanHead` function that the linked-sessions graph builder injects
 Store.relatedIndex({ folderKeys?, signal? }) -> Result<{ byLocalId: Map<string, RelatedEntry[]>, probed: int, truncated: boolean, notes: string[] }>      the reverse index of 2.5

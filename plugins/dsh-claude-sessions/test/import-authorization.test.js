@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { mkdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { quotedPath } from '../src/display.js'
 import { localOf, uuidOf } from './fixtures/make-links.js'
 import { rulesFile } from './helpers/delivery.js'
@@ -184,4 +184,110 @@ test('the question tells an earlier import, none, and one that could not be chec
   unknown.ctx.sessionPersistence.stat = async () => { throw new Error('x') }
   await unknown.import({}, { between: () => { unknown.ctx.sessionPersistence.stat = stat } })
   assert.match(unknown.ctx.approval.requests[0].reason, /^It could not be checked whether this transcript was imported before\.$/m)
+})
+
+// ---- the files beside a transcript ----
+
+/** Write a file beside a transcript; `undefined` removes it. */
+function writeBeside(transcript, name, text) {
+  const path = join(transcript.replace(/\.jsonl$/, ''), name)
+  if (text === undefined) return rmSync(path)
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, text)
+}
+
+const TITLE = 'custom-title.json'
+const OUTPUT = 'tool-results/out.txt'
+const titled = (title) => JSON.stringify({ customTitle: title })
+/** A root with one linked session, each with a result that points to a file. */
+const pointing = (tree) => {
+  const { all } = family(tree.project, 1)
+  for (const one of all) one.call('Bash', { command: 'ls' }, OUTPUT)
+  return all
+}
+const SIDECAR_CHANGES = {
+  'a title that is replaced': [TITLE, titled('shown'), titled('other')],
+  'a title that appears': [TITLE, undefined, titled('other')],
+  'a title that disappears': [TITLE, titled('shown'), undefined],
+  'a title file that holds the same title': [TITLE, titled('shown'), titled('shown')],
+  'a tool result that is replaced': [OUTPUT, 'shown', 'other'],
+  'a tool result that appears': [OUTPUT, undefined, 'other'],
+  'a tool result that disappears': [OUTPUT, 'shown', undefined],
+}
+
+/** One import for each change of a file beside the root or the linked session, at a moment that `hook` sets. */
+async function refusesSidecarChanges(t, hook) {
+  for (const [what, [name, before, after]] of Object.entries(SIDECAR_CHANGES)) {
+    for (const at of [0, 1]) {
+      const setup = makeService(t, { transcripts: pointing, config: { 'reader.readSidecars': true } })
+      if (before !== undefined) writeBeside(setup.files[at], name, before)
+      let changes = 0
+      const between = hook(setup, () => { if (changes++ === 0) writeBeside(setup.files[at], name, after) })
+      const refused = await setup.import({ children: [localOf(1)] }, { between })
+      assert.deepEqual([refused.code, changes > 0, setup.stored.size], ['stale-preview', true, 0], `${what}, session ${at}`)
+    }
+  }
+}
+
+test('a file beside a transcript that changed after the preview makes the approval worthless', async (t) => {
+  await refusesSidecarChanges(t, (setup, change) => change)
+})
+
+test('a file beside a transcript that changed while the question was open makes the approval worthless', async (t) => {
+  await refusesSidecarChanges(t, ({ ctx }, change) => {
+    const { request } = ctx.approval
+    ctx.approval.request = async (...args) => { const answer = await request(...args); change(); return answer }
+  })
+})
+
+test('a file beside a transcript that changed after the last key and before the write stops the import', async (t) => {
+  // DSH checks the finished seed after all lines and files were read.
+  await refusesSidecarChanges(t, ({ ctx }, change) => {
+    const { prepare } = ctx.sessions
+    ctx.sessions.prepare = (...args) => { change(); return prepare(...args) }
+  })
+})
+
+test('a title file that changed while the preview read it cannot be approved', async (t) => {
+  let isArmed = false
+  const setup = makeService(t, { watchStore: (store) => ({ ...store, async readCustomTitle(ref) {
+    const title = await store.readCustomTitle(ref)
+    if (isArmed) writeBeside(setup.files[0], TITLE, titled('other'))
+    isArmed = false
+    return title
+  } }) })
+  writeBeside(setup.files[0], TITLE, titled('shown'))
+  const { reference, title } = await setup.preview()
+  assert.equal(title, 'shown')
+  isArmed = true
+  const shown = await setup.call('preview', { session: reference })
+  setup.ctx.approval.enqueue('allowed-once')
+  const answer = await setup.call('import', { session: reference, previewToken: shown.previewToken })
+  assert.deepEqual([shown.title, answer.code, setup.stored.size], ['shown', 'stale-preview', 0])
+})
+
+test('the time of a file beside a transcript can be put back, and its change time still counts', async (t) => {
+  const setup = makeService(t)
+  const file = join(setup.files[0].replace(/\.jsonl$/, ''), TITLE)
+  writeBeside(setup.files[0], TITLE, titled('shown'))
+  const { atime, mtime } = statSync(file)
+  const refused = await setup.import({}, { between: () => {
+    writeBeside(setup.files[0], TITLE, titled('other'))
+    utimesSync(file, atime, mtime)
+  } })
+  assert.equal(refused.code, 'stale-preview')
+})
+
+test('files beside the transcripts that stay as they were let the import run', async (t) => {
+  const setup = makeService(t, { transcripts: pointing, config: { 'reader.readSidecars': true } })
+  for (const file of setup.files) {
+    writeBeside(file, TITLE, titled('shown'))
+    writeBeside(file, OUTPUT, 'the full output')
+  }
+  const done = await setup.import({ children: [localOf(1)] }, { between: () => {
+    // Files that no reading looks up, and those of a session that was not chosen, are not covered.
+    writeBeside(setup.files[0], 'tool-results/never-named.txt', 'x')
+  } })
+  assert.deepEqual([done.ok, done.title], [true, 'shown'], done.message)
+  assert.ok(JSON.stringify([...setup.stored.values()][0].events).includes('the full output'))
 })

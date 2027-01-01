@@ -37,6 +37,11 @@ registerCodes('policy', {
 
 /** Missing directories above a new file that are followed. */
 const MAX_MISSING_LEVELS = 64
+/**
+ * Lookups in the file system for one call. A patch of `MAX_PATHS` new files in a tree of
+ * nine Sessions needs about 5,000.
+ */
+const MAX_LOOKUPS = 8192
 
 const TEXTS = Object.freeze({
   deny: (number, tool) => `Blocked by project rule #${number} (${tool}) imported from the Claude settings. Imported rules can only restrict. Choose another approach or ask the user.`,
@@ -47,25 +52,55 @@ const TEXTS = Object.freeze({
 
 // ---- paths ----
 
+const MISSING = Symbol('missing')
+
 /**
- * The real path, or null when it is not known. A file that does not exist yet has
- * the real path of the directory above it. A link to a missing target is unknown:
- * a write through it would create the target, and so is `..` after a missing directory.
+ * The lookups of one call. Each name is looked up once in the real directory it is in,
+ * and nothing is looked up below a missing directory, so that the many paths of a patch
+ * share their work. Once `MAX_LOOKUPS` are used, every other name is unknown.
+ * @param {{realpath: Function, lstat: Function}} candidate - of the read seam.
+ * @returns {(path: string) => Promise<string|null>} see `realPathOf`.
  */
-async function realPathOf(path, { realpath, lstat }) {
-  let missing = ''
-  let current = path
-  for (let level = 0; level <= MAX_MISSING_LEVELS; level++) {
-    const real = await realpath(current)
-    if (isOk(real)) return posix.join(real.value, missing)
-    if (real.code !== 'not-found') return null
-    const itself = await lstat(current)
-    if (isOk(itself) || itself.code !== 'not-found') return null
-    if (posix.basename(current) === '..') return null
-    missing = posix.join(posix.basename(current), missing)
-    current = posix.dirname(current)
+function createLookup({ realpath, lstat }) {
+  const places = new Map()
+  let left = MAX_LOOKUPS
+
+  /** The real path of a name, `MISSING`, or null when it is not known. */
+  async function look(path) {
+    if (left-- <= 0) return null
+    const real = await realpath(path)
+    if (isOk(real)) return real.value
+    if (real.code !== 'not-found' || left-- <= 0) return null
+    // A link to a missing target is unknown: a write through it would create the target.
+    const itself = await lstat(path)
+    return !isOk(itself) && itself.code === 'not-found' ? MISSING : null
   }
-  return null
+
+  /**
+   * The real path, or null when it is not known. A file that does not exist yet has the
+   * real path of the directory above it. Links are followed before `..` is taken, as the
+   * system does. DSH refuses a path whose `..` crosses a missing directory; here such a
+   * directory counts as a plain one, which is what it is when it is created later.
+   */
+  return async function realPathOf(path) {
+    let current = '/'
+    let missing = 0
+    for (const name of path.split('/')) {
+      if (name === '' || name === '.') continue
+      if (name === '..') {
+        current = posix.dirname(current)
+        missing = Math.max(0, missing - 1)
+        continue
+      }
+      const next = `${current === '/' ? '' : current}/${name}`
+      if (missing === 0 && !places.has(next)) places.set(next, await look(next))
+      const place = missing === 0 ? places.get(next) : MISSING
+      if (place === null) return null
+      current = place === MISSING ? next : place
+      if (place === MISSING && ++missing > MAX_MISSING_LEVELS) return null
+    }
+    return current
+  }
 }
 
 /**
@@ -153,8 +188,9 @@ export function createRulePolicy({ governedBy, seam, home, workingDirectory, rep
   async function resolve(exec, sources) {
     realHome ??= seam.candidate.realpath(home).then((real) => (isOk(real) ? real.value : home))
     const paths = new Set(sources.flatMap((source) => namedPaths(exec, basesOf(exec, source)).flatMap((path) => path?.spellings ?? [])))
+    const realPathOf = createLookup(seam.candidate)
     const reals = new Map()
-    for (const path of paths) reals.set(path, await realPathOf(path, seam.candidate))
+    for (const path of paths) reals.set(path, await realPathOf(path))
     return { reals, home: await realHome }
   }
 
@@ -177,7 +213,8 @@ export function createRulePolicy({ governedBy, seam, home, workingDirectory, rep
         isPartial ||= known.length < path.spellings.length
         return [path.lexical, ...known.map((spelling) => reals.get(spelling) ?? null)]
       })
-      const call = { name: exec.name, arguments: exec.arguments, resolvedPaths }
+      // The spellings of most paths lead to one place, which is compared once.
+      const call = { name: exec.name, arguments: exec.arguments, resolvedPaths: [...new Set(resolvedPaths)] }
       const found = matchPermissions(source.rules, call, { cwd: source.cwdLocal, projectRoot: source.projectRoot, home: base }, meter)
       if (found?.decision === 'deny') return { found, isPartial }
       ask ??= found

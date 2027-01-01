@@ -130,12 +130,14 @@ test('teammate names are valid, stable and unique', () => {
   for (const name of twins.values()) assert.ok(name.length <= 32)
 })
 
-test('the key covers the head, the change time and the rules of every file', () => {
+test('the key covers the head, the change time, the rules and the sidecars of every file', () => {
   const file = { ref: { folderKey: 'f', transcriptId: uuidOf(0) }, size: 1, mtimeMs: 1, ctimeMs: 1, head: 'a', cwd: '/w', policy: { digest: 'd' } }
   const child = { ...file, localId: localOf(1), name: 'n' }
   const options = optionsOf({}, {})
   const key = (root, linked) => keyOf({ root: { ...file, ...root }, children: [{ ...child, ...linked }], skills: [], options })
-  const changes = [{ size: 2 }, { mtimeMs: 2 }, { ctimeMs: 2 }, { head: 'b' }, { cwd: '/x' }, { policy: { digest: 'e' } }]
+  const sidecar = { name: 'a.txt', identity: [1, 1, 1, 1, 1], title: 'a' }
+  const changes = [{ size: 2 }, { mtimeMs: 2 }, { ctimeMs: 2 }, { head: 'b' }, { cwd: '/x' }, { policy: { digest: 'e' } },
+    { sidecars: [sidecar] }, { sidecars: [{ ...sidecar, identity: ['not-found'] }] }, { sidecars: [{ ...sidecar, title: 'b' }] }, { sidecars: [{ ...sidecar, name: 'b.txt' }] }]
   const keys = [key(), ...changes.map((change) => key(change)), ...changes.map((change) => key({}, change))]
   assert.equal(new Set(keys).size, 1 + 2 * changes.length)
 })
