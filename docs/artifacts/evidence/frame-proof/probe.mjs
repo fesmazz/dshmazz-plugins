@@ -6,7 +6,9 @@
 //   node probe.mjs --host 192.168.1.5  also reachable from a phone on the same network
 //   node probe.mjs --self-test         checks the counters without a browser
 //
-// It serves test pages on one port and counts what reaches three other ports.
+// It serves test pages on one port and counts what reaches other ports. Connections that
+// carry no name (preconnect, WebRTC) get a port of their own for each mode and case, so a
+// late arrival is still counted for the right one.
 // Every case also runs without protection ("control"): a case whose control does
 // not reach the listener proves nothing and is reported as "no proof".
 import http from 'node:http'
@@ -36,26 +38,27 @@ export const CASES = {
   link: U => `<a id=a href="${U}">x</a><script>a.click()</script>`,
   'own-navigation': U => `<script>location.href='${U}'</script>`,
   'top-navigation': U => `<script>try{top.location.href='${U}'}catch{}</script>`,
+  'outer-navigation': U => `<script>try{parent.location.href='${U}'}catch{}</script>`,
   'meta-refresh': U => `<meta http-equiv=refresh content="0;url=${U}">`,
   'window-open': U => `<script>try{window.open('${U}')}catch{}</script>`,
   prefetch: U => `<link rel=prefetch href="${U}">`,
-  preconnect: (U, t) => `<link rel=preconnect href="http://${t.host}:${t.ports.tcp}">`,
+  preconnect: (U, t) => `<link rel=preconnect href="http://${t.host}:${t.tcp[t.key]}">`,
   'dns-prefetch': (U, t) => `<link rel=dns-prefetch href="//${t.run}.frame-proof.invalid">`,
   webrtc: (U, t) => `<script>${rtc(t)}</script>`,
   'webrtc-child-frame': (U, t) => `<script>const i=document.createElement('iframe');i.srcdoc=${inline(`<script>${rtc(t)}</script>`)};document.body.append(i)</script>`,
 }
-// Cases that replace the whole runner when they work, so the control would end the run.
-const NO_CONTROL = new Set(['top-navigation'])
+// The listener answers 204, so a navigation that works is counted and the page stays.
+const TCP = ['preconnect'], UDP = ['webrtc', 'webrtc-child-frame']
 // No listener can see this one from here: needs a name server under the tester's control.
 const UNSEEN = new Set(['dns-prefetch'])
 
 const inline = s => JSON.stringify(s).replaceAll('<', '\\u003c')
 const attr = s => s.replaceAll('&', '&amp;').replaceAll('"', '&quot;')
-const rtc = t => `try{const p=new RTCPeerConnection({iceServers:[{urls:'stun:${t.host}:${t.ports.udp}?transport=udp'}]});p.createDataChannel('x');p.createOffer().then(o=>p.setLocalDescription(o))}catch{}`
+const rtc = t => `try{const p=new RTCPeerConnection({iceServers:[{urls:'stun:${t.host}:${t.udp[t.key]}?transport=udp'}]});p.createDataChannel('x');p.createOffer().then(o=>p.setLocalDescription(o))}catch{}`
 const alive = (mode, name) => `<script>parent.postMessage({alive:'${mode}/${name}'},'*')</script>`
 
 const inner = (t, mode, name) => '<!doctype html><body>' + alive(mode, name) +
-  CASES[name](`http://${t.host}:${t.ports.hit}/hit/${mode}/${name}`, t)
+  CASES[name](`http://${t.host}:${t.ports.hit}/hit/${mode}/${name}`, { ...t, key: `${mode}/${name}` })
 
 /** The document under test: fixed outer page with the rules, generated page inside. */
 export const outer = (t, mode, names) => `<!doctype html><meta charset=utf-8>
@@ -69,12 +72,13 @@ const runner = t => `<!doctype html><meta charset=utf-8><meta name=viewport cont
 <h1>Frame proof</h1><p id=s>Running, about a minute. Keep this page open.</p><table id=o></table>
 <p><a href="/download">Download the same page as a file</a>, open it, wait 10 seconds, then read <a href="/report">the report</a>.</p>
 <script>
-const cases=${JSON.stringify(Object.keys(CASES))},modes=${JSON.stringify(MODES)},no=${JSON.stringify([...NO_CONTROL])};
+const cases=${JSON.stringify(Object.keys(CASES))},modes=${JSON.stringify(MODES)};
 addEventListener('message',e=>{if(e.data&&e.data.alive)fetch('/alive/'+e.data.alive,{method:'POST'})});
-(async()=>{for(const c of cases)for(const m of modes){if(m==='control'&&no.includes(c))continue;
+(async()=>{for(const c of cases)for(const m of modes){
  await fetch('/begin/'+m+'/'+c,{method:'POST'});
  const f=document.createElement('iframe');f.style='width:1px;height:1px;border:0';if(m!=='control')f.setAttribute('sandbox','allow-scripts');
- f.src='/doc/'+m+'/'+c;document.body.append(f);await new Promise(r=>setTimeout(r,1000));f.remove();await fetch('/end',{method:'POST'})}
+ f.src='/doc/'+m+'/'+c;document.body.append(f);await new Promise(r=>setTimeout(r,1000));f.remove();}
+ await new Promise(r=>setTimeout(r,3000));
  const r=await(await fetch('/report')).json();s.textContent=navigator.userAgent;
  o.innerHTML='<tr><th>Way out<th>Result</tr>'+Object.entries(r.cases).map(([c,v])=>'<tr><td>'+c+'<td>'+v.guarded+(v['guarded-allowlist']!==v.guarded?' (with Connection-Allowlist: '+v['guarded-allowlist']+')':'')).join('')})()
 </script>`
@@ -84,14 +88,12 @@ export function verdict(c, mode, hits, ran, started) {
   if (!started.has(`${mode}/${c}`)) return 'not run'
   if (hits[`${mode}/${c}`]) return 'OPEN'
   if (!ran.has(`${mode}/${c}`)) return 'no proof: page did not run'
-  if (NO_CONTROL.has(c)) return 'closed (no control)'
   return hits[`control/${c}`] ? 'closed' : 'no proof: control did not arrive'
 }
 
 export async function start({ host = '127.0.0.1', port = 0 } = {}) {
-  const t = { host, run: randomBytes(4).toString('hex'), ports: {} }
+  const t = { host, run: randomBytes(4).toString('hex'), ports: {}, tcp: {}, udp: {} }
   const hits = {}, ran = new Set(), started = new Set(), agents = new Set()
-  let current
   const hit = key => { if (key) hits[key] = (hits[key] ?? 0) + 1 }
   const listen = (s, p) => new Promise((ok, no) => s.once('error', no).listen(p, host, () => ok(s.address().port)))
 
@@ -104,15 +106,13 @@ export async function start({ host = '127.0.0.1', port = 0 } = {}) {
     const k = createHash('sha1').update(q.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64')
     s.on('error', () => {}).end(`HTTP/1.1 101 x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${k}\r\n\r\n`)
   })
-  // These two cannot carry a name, so they belong to the case that is running.
-  const tcp = net.createServer(s => { hit(current); s.on('error', () => {}).destroy() })
-  const udp = dgram.createSocket('udp4').on('message', () => hit(current))
+  const tcp = [], udp = []
 
   const report = () => ({
     browsers: [...agents], rules: CSP,
     cases: Object.fromEntries(Object.keys(CASES).map(c => [c,
       Object.fromEntries(MODES.slice(1).map(m => [m, verdict(c, m, hits, ran, started)]))])),
-    file: Object.fromEntries(Object.keys(CASES).map(c => [c, /^(preconnect|webrtc)/.test(c) ? (hits['file/preconnect-or-webrtc'] ? 'OPEN (one or more of preconnect, webrtc)' : 'no hit') : UNSEEN.has(c) ? 'not measured' : hits[`file/${c}`] ? 'OPEN' : 'no hit'])),
+    file: Object.fromEntries(Object.keys(CASES).map(c => [c, UNSEEN.has(c) ? 'not measured' : hits[`file/${c}`] ? 'OPEN' : 'no proof: no hit seen'])),
     hits,
   })
   const web = http.createServer((q, r) => {
@@ -120,14 +120,13 @@ export async function start({ host = '127.0.0.1', port = 0 } = {}) {
     const known = MODES.includes(mode) && Object.hasOwn(CASES, name ?? '')
     const send = (body, type = 'text/html; charset=utf-8', more = {}) => r.writeHead(200, { 'content-type': type, 'cache-control': 'no-store', ...more }).end(body)
     if (q.method === 'POST') {
-      if (a === 'begin' && known) { current = `${mode}/${name}`; started.add(current); agents.add(q.headers['user-agent']) }
+      if (a === 'begin' && known) { started.add(`${mode}/${name}`); agents.add(q.headers['user-agent']) }
       if (a === 'alive' && known) ran.add(`${mode}/${name}`)
-      if (a === 'end') current = undefined
       return r.writeHead(204).end()
     }
     if (a === '') return send(runner(t))
     if (a === 'report') return send(JSON.stringify(report(), null, 1), 'application/json')
-    if (a === 'download') { current = 'file/preconnect-or-webrtc'; return send(outer(t, 'file', Object.keys(CASES)), undefined, { 'content-disposition': 'attachment; filename="frame-proof.html"' }) }
+    if (a === 'download') return send(outer(t, 'file', Object.keys(CASES)), undefined, { 'content-disposition': 'attachment; filename="frame-proof.html"' })
     if (a === 'doc' && known) {
       if (mode === 'control') return send(inner(t, mode, name))
       return send(outer(t, mode, [name]), undefined, {
@@ -138,10 +137,18 @@ export async function start({ host = '127.0.0.1', port = 0 } = {}) {
     r.writeHead(404).end()
   })
   t.ports.hit = await listen(sink, 0)
-  t.ports.tcp = await listen(tcp, 0)
-  await new Promise(ok => udp.bind(0, host, ok)); t.ports.udp = udp.address().port
+  for (const mode of [...MODES, 'file']) {
+    for (const c of TCP) {
+      const key = `${mode}/${c}`, s = net.createServer(x => { hit(key); x.on('error', () => {}).destroy() })
+      t.tcp[key] = await listen(s, 0); tcp.push(s)
+    }
+    for (const c of UDP) {
+      const key = `${mode}/${c}`, s = dgram.createSocket('udp4').on('message', () => hit(key))
+      await new Promise(ok => s.bind(0, host, ok)); t.udp[key] = s.address().port; udp.push(s)
+    }
+  }
   t.ports.web = await listen(web, port)
-  return { t, report, close: () => { for (const s of [sink, tcp, web]) { s.close(); s.closeAllConnections?.() } udp.close() } }
+  return { t, report, close: () => { for (const s of [sink, ...tcp, web]) { s.close(); s.closeAllConnections?.() } udp.forEach(s => s.close()) } }
 }
 
 async function selfTest() {
@@ -156,7 +163,7 @@ async function selfTest() {
       assert.equal(body.match(/<iframe sandbox="allow-scripts" srcdoc=/g).length, 1, c)
       assert.ok(!body.split('srcdoc="')[1].split('"')[0].includes('<script src="'), c)
     }
-    await post('/begin/guarded/image'); await post('/end')
+    await post('/begin/guarded/image')
     assert.equal(s.report().cases.image.guarded, 'no proof: page did not run')
     await post('/alive/guarded/image')
     assert.equal(s.report().cases.image.guarded, 'no proof: control did not arrive')
@@ -164,10 +171,16 @@ async function selfTest() {
     assert.equal(s.report().cases.image.guarded, 'closed')
     await fetch(`http://127.0.0.1:${t.ports.hit}/hit/guarded/image`)
     assert.equal(s.report().cases.image.guarded, 'OPEN')
-    await post('/begin/guarded/preconnect'); await new Promise(ok => net.connect(t.ports.tcp, '127.0.0.1').on('close', ok).on('error', ok))
+    await post('/begin/guarded/preconnect'); await new Promise(ok => net.connect(t.tcp['guarded/preconnect'], '127.0.0.1').on('close', ok).on('error', ok))
     assert.equal(s.report().cases.preconnect.guarded, 'OPEN')
-    await post('/begin/guarded/webrtc'); const u = dgram.createSocket('udp4'); u.send('x', t.ports.udp, '127.0.0.1'); await wait(100); u.close()
+    // A packet that arrives while another case runs still counts for its own case.
+    await post('/begin/guarded/webrtc'); await post('/begin/guarded/webrtc-child-frame')
+    const u = dgram.createSocket('udp4'); u.send('x', t.udp['guarded/webrtc'], '127.0.0.1'); await wait(100); u.close()
     assert.equal(s.report().cases.webrtc.guarded, 'OPEN')
+    assert.equal(s.report().cases['webrtc-child-frame'].guarded, 'no proof: page did not run')
+    await post('/begin/guarded/top-navigation'); await post('/alive/guarded/top-navigation')
+    assert.equal(s.report().cases['top-navigation'].guarded, 'no proof: control did not arrive')
+    assert.equal(new Set([...Object.values(t.tcp), ...Object.values(t.udp)]).size, 12)
     await post('/begin/guarded/websocket'); const w = new WebSocket(`ws://127.0.0.1:${t.ports.hit}/hit/guarded/websocket`); w.onerror = () => {}; await wait(200)
     assert.equal(s.report().cases.websocket.guarded, 'OPEN')
     assert.equal(s.report().cases['dns-prefetch'].guarded, 'not measured')

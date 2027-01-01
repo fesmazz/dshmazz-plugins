@@ -1,0 +1,77 @@
+@startuml artifacts-package-dependencies
+!include _style.iuml
+title Work packages: an arrow points to what must be merged first
+
+package "W0 Design and proof" {
+  [WP-00 specs] as P00
+  [WP-02 frame proof] as P02
+  [WP-03 browser proof] as P03
+}
+package "W1 Contracts" {
+  [WP-10 scaffold] as P10
+  [WP-11 contracts] as P11
+  [WP-12 store] as P12
+}
+package "W2 Artifacts in the harness" {
+  [WP-20 page] as P20
+  [WP-21 tool] as P21
+  [WP-22 routes] as P22
+  [WP-23 tab and card] as P23
+}
+package "W3 Feedback" {
+  [WP-30 errors] as P30
+  [WP-31 shelf] as P31
+  [WP-32 images, compare] as P32
+}
+package "W4 Browser testing" {
+  [WP-40 preview server] as P40
+  [WP-41 network filter] as P41
+  [WP-42 launcher, guard] as P42
+  [WP-43 test report] as P43
+}
+package "W5 Computer testing" {
+  [WP-50 desktop trial] as P50
+  [WP-51 desktop setup] as P51
+  [WP-52 desktop lease] as P52
+}
+package "W6 Links and release" {
+  [WP-61 guide, package] as P61
+  [WP-62 acceptance] as P62
+  [WP-63 live check] as P63
+}
+
+P00 --> P02
+P10 --> P00
+P11 --> P10
+P12 --> P11
+P20 --> P02
+P20 --> P11
+P21 --> P12
+P22 --> P12
+P22 --> P20
+P23 --> P22
+P30 --> P23
+P31 --> P30
+P32 --> P31
+P40 --> P12
+P40 --> P20
+P40 --> P22
+P41 --> P03
+P41 --> P11
+P42 --> P03
+P42 --> P23
+P42 --> P40
+P42 --> P41
+P43 --> P32
+P43 --> P40
+P43 --> P42
+P50 --> P42
+P51 --> P50
+P52 --> P23
+P52 --> P42
+P52 --> P51
+P61 --> P23
+P61 --> P43
+P62 --> P61
+P63 --> P62
+@enduml

@@ -1,0 +1,58 @@
+@startuml artifacts-page-sequence
+!include _style.iuml
+title A page, from the agent to the eye and back
+
+actor "User" as U
+participant "Agent" as A
+participant "C2 Tool" as T
+participant "C1 Store" as S
+participant "C5 Tab and card" as C
+participant "C4 Routes" as R
+participant "C3 Page builder" as P
+
+U -> A : ask for a page
+A -> T : create (title, html)
+T -> T : workspace from the Session header
+T -> S : create
+S -> S : lock, limits, whole artifact\nin a temporary folder
+S -> S : rename to the id (commit)
+S --> T : id, version 1
+T --> A : short answer
+T --> C : card with "Open"
+U -> C : press "Open"
+C -> R : list, then page (id, version)
+R -> R : engine passed the proof?
+alt engine passed
+  R -> S : read version
+  R -> P : build document
+  P --> R : outer page, inner frame
+  R --> C : document and policy headers
+  C --> U : page in the frame
+else engine not on the list
+  R --> C : fixed text, no page
+  C --> U : source and download
+end
+
+== later: a change ==
+
+A -> T : update (id, base version, replacements)
+T -> S : update
+alt base version is the latest
+  S -> S : lock, version folder,\nreplace meta.json (commit)
+  S --> T : version 2
+  T --> C : card result, read the list again
+  C --> U : the page on view changes
+else another writer was first
+  S --> T : version-conflict
+  T --> A : read the latest version first
+end
+
+== later: a page error (W3) ==
+
+C --> U : counter
+U -> C : press "Review errors"
+C --> U : the exact text
+U -> C : press "Add to message"
+C --> U : quote in the message box
+U -> A : send the message
+@enduml

@@ -1,0 +1,48 @@
+@startuml artifacts-trust-boundaries
+!include _style.iuml
+title Artifacts plugin: what is trusted and where the checks sit
+
+actor "Author of text\nthe agent read" as X1
+actor "Tested app" as X2
+actor "Other site or port" as X4
+actor "User" as U
+
+node "Viewer's browser" as Viewer {
+  component "DSH page with the tab" <<trusted>> as Tab
+  node "Page frame (no origin)" <<untrusted>> as Frame {
+    artifact "Page written by the agent" as Page
+  }
+}
+node "DSH host process" <<trusted>> as Host {
+  component "Agent" as Agent
+  package "Plugin: dsh-artifacts" <<trust boundary>> {
+    component "B2 Tool" as Tool
+    component "B3 Routes" as Routes
+    component "B1 Page builder" as Builder
+    component "Store" as Store
+    component "B4 Guard and filter" as Filter
+    component "B6 Preview server" as Preview
+  }
+}
+node "Test browser (W4)" <<untrusted>> as Test {
+  artifact "Tested page" as TPage
+}
+node "Separate desktop (W5)" <<untrusted>> as Desk
+
+X1 ..> Agent : text
+X2 ..> TPage : code
+X4 ..> Routes : refused
+U --> Tab : reads, presses
+Agent --> Tool : call
+Tool --> Store : own workspace
+Tab --> Routes : cookie and Origin
+Routes --> Store : all workspaces
+Routes --> Builder : version
+Builder --> Page : policy, two frames
+Page ..> Tab : errors, as data
+Tab ..> Agent : B5 draft, sent by the user
+TPage --> Filter : every request
+Filter --> Preview : allowed
+Preview --> Builder : version
+Agent ..> Desk : B7 one fixed command
+@enduml

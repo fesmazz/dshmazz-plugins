@@ -1,15 +1,23 @@
 # Artifacts and app testing: documentation index
 
-Status: Draft, waiting for approval. Planned plugin: `@fesmazz/dsh-artifacts` (`plugins/dsh-artifacts/`, not built yet).
+Status: the plan is approved for wave W0 only; W1 to W6 wait for approval. Planned plugin: `@fesmazz/dsh-artifacts` (`plugins/dsh-artifacts/`, not built yet).
 
 It is meant to let an agent in DeepSeek Harness (DSH) make HTML pages that open inside the harness and keep their versions, test web apps
 with a headless browser, and, if a trial succeeds, operate a separate desktop to test desktop apps.
 
 | Document | Purpose | Status |
 |---|---|---|
-| [plan.md](plan.md) | Plan in waves: what DSH already has, design, security, work packages, owner decisions | Draft |
-
-WP-00 of the plan adds the architecture, the specifications, the threat model and the diagrams to this folder and to this table.
+| [plan.md](plan.md) | Plan in waves: what DSH already has, design, security, work packages, owner decisions | Approved for W0 |
+| [architecture.md](architecture.md) | Components, flows, trust boundaries, design answers, state ownership | Draft for review |
+| [decisions.md](decisions.md) | Owner decisions and design decisions | Draft for review |
+| [threat-model.md](threat-model.md) | Assets, actors, threats, rest risks | Draft for review |
+| [specs/store-and-tool.md](specs/store-and-tool.md) | Store, tool `artifact`, settings | Draft for review |
+| [specs/page-and-tab.md](specs/page-and-tab.md) | Page document, routes, tab, page errors | Draft for review; waits for the frame proof |
+| [specs/browser-testing.md](specs/browser-testing.md) | Test browser, filter, guard, report | Short draft until W4 |
+| [specs/computer-testing.md](specs/computer-testing.md) | Separate desktop | Short draft until the trial |
+| [evidence/frame-proof.md](evidence/frame-proof.md) | Which ways out of a page are closed | Tool ready, browser run not done |
+| [evidence/browser-proof.md](evidence/browser-proof.md) | What the browser provider does | Partly measured |
+| [diagrams/src/](diagrams/src/) | PlantUML sources | SVGs pending |
 
 `Verify` marks a fact that is not yet confirmed from a primary source. Sources are cited as `deepseek-harness@<version> <path>`.
 

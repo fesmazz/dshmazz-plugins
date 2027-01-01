@@ -49,7 +49,7 @@ The page shows one line for each way out:
 
 Then press "Download", open the file, wait 10 seconds and open the report again: its `file` part covers the downloaded copy.
 
-Limits: `preconnect` and WebRTC carry no name, so they are counted for the case that is running; a browser that opens spare connections by itself can add a false "OPEN", never a false "closed". Each page gets one second. `top-navigation` has no control, because a working one would end the run.
+`preconnect` and WebRTC carry no name, so each has its own port for each mode and case, and a late arrival still counts for the right one. A browser that opens spare connections by itself can add a false "OPEN". Each page gets one second, and the report waits three more at the end. For the downloaded file there is no control: "no hit seen" is not proof and counts as open.
 
 ## Results
 
