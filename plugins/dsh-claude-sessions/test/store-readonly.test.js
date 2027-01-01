@@ -1,18 +1,20 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import { readFileSync, readdirSync, mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { chmodSync, readFileSync, readdirSync, mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createSeam } from '../src/store-fs.js'
+import { buildWorld, inEnvironment, travel } from './helpers/journey.js'
+import { watchWrites } from './helpers/write-watch.js'
 import './helpers/umask.js'
 
 // INV-2 / INV-3 / AC-07 (threat model) and transcript-reader.md criterion 1:
 // `store-fs.js` is the only `src/` module importing `node:fs` for reading, it
 // exposes only the listed read functions and passes no write flag. The second
 // importer, `ledger-fs.js`, writes the ledger and creates its directory, and
-// nothing else under `src/` creates one. The runtime part (write-path spy) is extended to a full import
-// in WP-46; here it covers the seam's own operations with a negative control.
+// nothing else under `src/` creates one. The runtime part watches the seam's own
+// operations, and the whole way of a user from the list to a restore.
 
 const SRC = new URL('../src', import.meta.url).pathname
 // Built at run time so the source carries no uuid-shaped literal (AC-34).
@@ -212,4 +214,74 @@ test('negative control: a write into the store is reported', async () => {
     rmSync(root, { recursive: true, force: true })
   }
   assert.ok(writeCalls(calls).length > 0, 'expected the write-path spy to report the write')
+})
+
+// ---------------------------------------------------------------------------
+// The whole plugin: list, preview, import, restore, read and rebuild
+// ---------------------------------------------------------------------------
+
+/** A world whose store and user Claude folder allow no write. */
+function makeReadOnlyWorld(t) {
+  const outDir = mkdtempSync(join(tmpdir(), 'claude-journey-'))
+  const world = buildWorld(outDir)
+  const setModes = (dir, fileMode, dirMode) => {
+    chmodSync(dir, 0o755)
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name)
+      if (entry.isDirectory()) setModes(path, fileMode, dirMode)
+      else chmodSync(path, fileMode)
+    }
+    chmodSync(dir, dirMode)
+  }
+  setModes(world.userClaude, 0o444, 0o555)
+  t.after(() => {
+    setModes(world.userClaude, 0o644, 0o755)
+    rmSync(outDir, { recursive: true, force: true })
+  })
+  return world
+}
+
+const isBelow = (dir, path) => typeof path === 'string' && (path === dir || path.startsWith(`${dir}/`))
+
+test('from the list to a restore the only writes and the only mkdir are those of the ledger', async (t) => {
+  const world = makeReadOnlyWorld(t)
+  const calls = watchWrites(t)
+  await inEnvironment(world, () => travel(world))
+  const places = calls.flatMap(({ name, paths }) => paths.map((path) => [name, path]))
+  assert.deepEqual(places.filter(([, path]) => !isBelow(world.ledger, path)), [])
+  assert.deepEqual(places.filter(([name]) => name === 'mkdir'), [['mkdir', world.ledger]])
+  // The import and the rebuild: a file under a name of its own, then a rename.
+  assert.deepEqual([...new Set(calls.map(({ name }) => name))].sort(), ['mkdir', 'open', 'rename'])
+})
+
+test('without the ledger the whole way writes nothing', async (t) => {
+  const world = makeReadOnlyWorld(t)
+  const calls = watchWrites(t)
+  const { steps } = await inEnvironment(world, () => travel(world, { config: { 'ledger.enabled': false } }))
+  assert.ok(steps.some(({ name }) => name === 'restore_links'))
+  assert.deepEqual(calls, [])
+})
+
+test('negative control: the watch sees a write by every way to import it', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'claude-watch-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const calls = watchWrites(t)
+  const file = join(dir, 'planted')
+  const promises = await import('node:fs/promises')
+  const named = await import('node:fs')
+  const writes = {
+    default: () => fs.writeFileSync(file, 'x'),
+    named: () => named.appendFileSync(file, 'x'),
+    promises: () => promises.writeFile(file, 'x'),
+    handle: async () => (await fs.promises.open(file, 'a')).close(),
+    descriptor: () => fs.closeSync(fs.openSync(file, fs.constants.O_RDWR)),
+  }
+  for (const [way, write] of Object.entries(writes)) {
+    calls.length = 0
+    await write()
+    assert.deepEqual(calls[0]?.paths, [file], way)
+  }
+  calls.length = 0
+  fs.closeSync(fs.openSync(file, 'r'))
+  assert.deepEqual(calls, [], 'a read is no write')
 })

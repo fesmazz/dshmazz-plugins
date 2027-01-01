@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { redact, PATTERN_BOUNDS } from '../src/redact.js'
+import { startWork } from './helpers/work-time.js'
 
 // AC-53: the time and size bounds of 5a on adversarial 4 MiB inputs. The whole
 // pass is linear-time and size-bounded; a budget check fails closed with a
@@ -27,12 +28,11 @@ test('4 MiB adversarial inputs finish within a fixed time (linear pass)', () => 
   const inputs = { 'private-key headers': privateKeySpam, 'TOKEN without =': tokenSpam, 'eyJ runs': jwtSpam }
   for (const [name, input] of Object.entries(inputs)) {
     assert.ok(input.length >= FOUR_MIB, `${name}: input under 4 MiB`)
-    const start = Date.now()
+    const done = startWork()
     const result = redact(input, 'mask', { timeBudgetMs: Infinity })
-    const elapsed = Date.now() - start
     assert.equal(typeof result.text, 'string', `${name}: no text`)
     assert.ok(result.counts instanceof Map, `${name}: no counts map`)
-    assert.ok(elapsed < 5000, `${name}: took ${elapsed}ms`)
+    done(name)
   }
 })
 

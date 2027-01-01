@@ -268,7 +268,7 @@ Scenarios (each is one golden test in `test/context.golden.test.js`; every row n
 | G15 | Bad JSON, unknown types, blank lines, duplicate uuid | counts exact; chain intact |
 | G16 | Dangling parent and a parent cycle | `chain-break`, no hang (time-boxed test) |
 | G17 | Version drift: key aliases for tool inputs, `content` as string, missing optional keys | no throw; inputs passed through unchanged |
-| G18 | Budget: 3 MB of history, small budget | turn-drop notice; whole turns; last turn kept; `reasons` filled |
+| G18 | Budget: 2000 short turns (about 250 KiB of text); the golden uses the default budget, which keeps them all, and `test/budget.test.js` a budget of 64 KiB | with the small budget: turn-drop notice; whole turns; last turn kept; `reasons` filled |
 | G19 | Title sources: custom-title file, custom-title line, agent-name, last-prompt, none, hostile control characters | order and normalization |
 | G20 | Growing file: scan, append two turns, resume | model equals a full scan of the grown file |
 | G21 | Unicode edge cases: lone surrogate escape, NUL, bidi, 80-byte title boundary in the middle of a code point | sanitized; no throw |

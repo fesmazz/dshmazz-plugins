@@ -322,7 +322,7 @@ Test names carrying a threat-model criterion are fixed by the threat model; this
 | 3 | Import is impossible without a matching, unexpired preview token and approval (tool) or a live preview plus `--yes` (command); the reference comes from the plugin's own listing (AC-29) | `tools-import.test.js`, `import-authorization.test.js`, `command.test.js` | Passing |
 | 4 | Under policy `never` the tool import is denied; list and preview work | `import-authorization.test.js`, live row 6 | Passing (against the fake; live row 6 open) |
 | 5 | Subagent callers cannot import | `tools-import.test.js` | Passing; Verify: UI-V5 |
-| 6 | No transcript text beyond sanitized title appears in user output, previews, logs or errors (AC-06, AC-13, AC-16, INV-7) | `preview.test.js`, `diagnostics-leak.test.js`, `ui-hostile.test.js` | Pending |
+| 6 | No transcript text beyond sanitized title appears in user output, previews, logs or errors (AC-06, AC-13, AC-16, INV-7) | `preview.test.js`, `diagnostics-leak.test.js`, `ui-hostile.test.js` | Passing |
 | 7 | Every code of every spec (registry `src/codes.js`) has a copy key and a recovery line; output is accessible text | `a11y-copy.test.js` | Passing |
 | 8 | A slash command cannot be triggered by model-only means | live check or DSH source read | Read in the published source: no DSH tool runs a command, but every plugin and SDK client can and the handler does not learn who called, so `--yes` also asks the approval service (`command.test.js`); Verify: UI-V3 |
 | 9 | The picker via `ask_user_question` works with the option limits | live check | Verify: UI-V2 |
@@ -335,9 +335,9 @@ Test names carrying a threat-model criterion are fixed by the threat model; this
 | 16 | `rebuild` is human-typed only, single-flight and time-bounded; no tool exposes it (AC-52) | `rebuild-human-only.test.js` | Passing |
 | 17 | List references are per listing and per channel; a model listing cannot confirm a human one (AC-58) | `list-token.test.js` | Passing |
 | 18 | The list view shows `continued in DSH` from the ledger, verified against the Session, and `rebuild` repairs a missing or corrupt ledger | `tools-list.test.js` | Passing |
-| 19 | The plugin imports no network API (AC-35, INV-6) | `no-network.test.js` | Pending |
+| 19 | The plugin imports no network API (AC-35, INV-6) | `no-network.test.js` | Passing (static; on the whole way in `e2e-chain.test.js`) |
 | 20 | `window` is mapped to a byte budget and never raises the configured one | `tools-import.test.js` | Passing |
-| 21 | No runtime or install-time dependency, no `@deepseek-ai/*` import, packed files equal the allowlist (AC-33, T-44) | `supply-chain.test.js` | Pending |
+| 21 | No runtime or install-time dependency, no `@deepseek-ai/*` import, packed files equal the allowlist (AC-33, T-44) | `supply-chain.test.js` | Passing |
 | 22 | The config table of section 5 equals `CONFIG_KEYS` | `config.test.js` | Pending |
 
 ## 14. Agreements with other specifications

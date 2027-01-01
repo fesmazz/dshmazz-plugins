@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
-import { generate, generateScale, SCENARIO_IDS, TYPE_NAMES } from './fixtures/make-transcript.js'
+import { generate, generateScale, REAL_LINE_BYTES, SCENARIO_IDS, TYPE_NAMES } from './fixtures/make-transcript.js'
 import './helpers/umask.js'
 
 const UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/g
@@ -114,6 +114,24 @@ test('--bytes scale mode streams a deterministic, neutral large file', async () 
     const text = snapshot(join(out, 'a')).map((f) => f.text).join('\n')
     assert.ok(!text.includes('/home/'))
     assert.ok(!/\/Users\/(?!example\/)/.test(text))
+  } finally {
+    rmSync(out, { recursive: true, force: true })
+  }
+})
+
+test('--line-bytes gives lines of that length on average, with a few long ones', async () => {
+  const out = mkdtempSync(join(tmpdir(), 'claude-gen-lines-'))
+  try {
+    const options = { seed: 9, bytes: 4 * 1024 * 1024, lineBytes: REAL_LINE_BYTES }
+    const [one, other] = [await generateScale({ outDir: join(out, 'a'), ...options }), await generateScale({ outDir: join(out, 'b'), ...options })]
+    assert.deepEqual(one, other)
+    const [{ text }] = snapshot(join(out, 'a'))
+    assert.ok(text === snapshot(join(out, 'b'))[0].text)
+    const lengths = text.split('\n').slice(0, -1).map((line) => JSON.parse(line) && line.length).sort((a, b) => a - b)
+    const mean = one.bytes / lengths.length
+    assert.ok(mean > REAL_LINE_BYTES * 0.8 && mean < REAL_LINE_BYTES * 1.2, `mean ${Math.round(mean)}`)
+    assert.ok(lengths[lengths.length >> 1] < REAL_LINE_BYTES / 2, 'most lines are short')
+    assert.ok(lengths.at(-1) > REAL_LINE_BYTES * 8)
   } finally {
     rmSync(out, { recursive: true, force: true })
   }

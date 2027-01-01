@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { buildGraph, linkReport, peerMessageText } from '../src/links.js'
 import { child, fakeReader, localOf, openSet, related, reminderFor, reminderLink, rootModel, sideNote, transcript, uuidOf } from './fixtures/make-links.js'
 import './helpers/umask.js'
+import { startWork } from './helpers/work-time.js'
 
 // AC-40, builder side: only evidence that Claude Code injected counts, and a
 // link that is forged, malformed or outside the store resolves to nothing.
@@ -105,10 +106,10 @@ test('a hostile name cannot add a row to the report', async () => {
 })
 
 test('a long unfinished message tag is read in linear time', () => {
-  const started = performance.now()
+  const done = startWork()
   peerMessageText(`<cross-session-message${' '.repeat(200_000)}`)
   peerMessageText(`<cross-session-message${' a=""'.repeat(50_000)}`)
-  assert.ok(performance.now() - started < 2000)
+  done()
 })
 
 test('the module opens no file, has no clock and uses no DSH service', () => {
@@ -120,9 +121,8 @@ test('the module opens no file, has no clock and uses no DSH service', () => {
 
 test('combining marks without end in a link name or a peer message cost linear time', async () => {
   const marks = `a${'\u0301\u0316'.repeat(1 << 18)}`
-  const started = process.hrtime.bigint()
+  const done = startWork()
   peerMessageText(`<cross-session-message from="${A}" from-name="${marks}">${marks}</cross-session-message>`)
   linkReport(await build([reminderLink(A, null, { nameHint: marks })], []))
-  const ms = Number(process.hrtime.bigint() - started) / 1e6
-  assert.ok(ms < 1000, `${Math.round(ms)} ms`)
+  done()
 })
