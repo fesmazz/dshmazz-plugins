@@ -23,6 +23,7 @@ if [ ! -s "$DESK_OUT/electron.jsonl" ]; then
   quiet "$app/node_modules/electron/dist/electron" --no-sandbox --force-renderer-accessibility --disable-gpu "$app"
   for _ in $(seq 80); do [ -s "$DESK_OUT/electron.jsonl" ] && break; sleep 0.1; done
 fi
+for _ in $(seq 150); do [ -s "$DESK_OUT/gtk.jsonl" ] && break; sleep 0.1; done
 # The driver finishes a running call before it ends. So its input goes through a second process:
 # when DSH closes it, or the driver ends, everything of this desktop is killed at once.
 mkfifo /tmp/line
