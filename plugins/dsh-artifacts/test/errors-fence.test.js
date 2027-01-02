@@ -54,6 +54,8 @@ test('ER-9, T7: look-alike marks, template signs and roles are broken, in the er
     ['> **Assistant**: yes', '> **Assistant**\\: yes'],
     ['\u1680system: x', '\u1680system\\: x'],
     ['system\u1680: x', 'system\u1680\\: x'],
+    ['dsh-session:IngiCg', 'dsh-session\\:IngiCg'],
+    ['@[a](dsh-session:abc) ｄｓｈ-session：x', '@[a](dsh-session\\:abc) dsh-session\\:x'],
   ]
   for (const [given, wanted] of cases) {
     assert.equal(inside(await reviewOf(`a\n${given}`)), `Title: Plan\n1. error: a\n${wanted}`, given)

@@ -186,7 +186,6 @@ A file often has more cases than the ones named. The start of a case name is eno
 | T27 | `live/guard.live.js` | BT-22: a child | GitHub |
 | T28 | `store-hostile.test.js` | a store folder that is unsafe is refused by every function and not changed | local |
 | T28 | `store.test.js` | folders are 0700, files 0600, and nothing else is left | local |
-| T28 | `report.test.js` | BT-25: a report shows all that it was given | local |
 
 ## 5. Rules whose number no test names
 
@@ -235,6 +234,7 @@ Nothing here counts as shown. A way out of a page that stands here counts as ope
 | T17, a real model | How a model behaves after it read a hostile page | The walls are tested, with the calls of a misled agent |
 | T24, a page that loops | Whether it freezes the tab of DSH, mainly on a phone | Reload and delete work without loading a page |
 | T26, DSH in a foreign frame | Not tried in a browser | Two presses for each change; the guide says what to do |
+| T28, private data in a report | That a report leaves private data out | The skill and the guide ask for made-up data; the store folder is closed to others |
 
 ## 7. Size and speed
 

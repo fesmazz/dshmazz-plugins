@@ -89,6 +89,11 @@ test('texts that differ only in their line ends say so, also when they are long'
   for (const [before, after] of [['a\r\nb', 'a\nc'], ['a', 'a\r\n']]) assert.doesNotMatch((await compare(before, after)).text(), /how their lines end/)
 })
 
+test('with Windows line ends no block shows a code at its end', async () => {
+  const tab = await compare('a\r\nb\r\nc\r\nd', 'a\r\nx\r\nc\r\nd')
+  assert.doesNotMatch(tab.text(), /U\+000D/)
+})
+
 test('random texts: the marks lead from the old text to the new one with the fewest changes', async () => {
   const random = createRandom(7)
   for (let round = 0; round < 60; round++) {

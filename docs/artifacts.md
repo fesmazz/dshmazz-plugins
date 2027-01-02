@@ -39,7 +39,10 @@ the codes are [below](#error-codes).
 
 Use only one plugin with a tool named `artifact`. `dsh-artifact`, for example, has one too.
 
-**Update.** Update your copy of the repository, restart DSH and reload the page.
+**Update.** Update your copy of the repository, restart DSH and reload the page. If you use
+[browser tests](#browser-tests): after an update of DSH, run step 2 of their set-up again, because
+the browser provider must have DSH's exact version. After an update of the plugin, compare your
+copy of step 3 with the new file; it does not change by itself.
 
 ## Your first page
 
@@ -168,6 +171,9 @@ data. Reports of the second DSH also show in your usual DSH, under **All**.
 - **Put files into the folder `.playwright-mcp`** of the test folder, by downloads. Nothing
   switches that off. Above 1,000 files or 200 MiB the next step is refused, but one
   step can write more than that. Empty the folder now and then, and never run a file from it.
+- **Leave instructions for another agent there.** A download can be named `AGENTS.md`, and DSH
+  reads such a file when an agent works beside it. So never open a Session of your usual DSH,
+  which has a shell, in the test folder or below it.
 - **Perhaps look up or open an address** in four ways that the tests could not prove closed:
   `preconnect`, `dns-prefetch`, speculation rules and service workers. 34 other ways were
   measured closed, with Chrome 158.

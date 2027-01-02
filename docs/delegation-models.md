@@ -106,8 +106,9 @@ Its answer is the word of a model: look at the picture yourself before you rely 
 
 This works without any other plugin. The plugin [Artifacts](artifacts.md) can make such
 pictures in its test profile, in the folder `.playwright-mcp` of the test folder.
-That profile has no subagents, on purpose. So open a Session of your usual DSH in the
-test folder for the visual check. Pictures of a page can hold text that tries to instruct
+That profile has no subagents, on purpose. Copy the picture into an empty folder and open a
+Session of your usual DSH there. **Do not open one in the test folder:** a tested page can leave
+files there, also an `AGENTS.md`, which DSH reads as instructions for an agent that has a shell. Pictures of a page can hold text that tries to instruct
 the agent, so check only pictures of apps that you trust.
 
 ## Rates

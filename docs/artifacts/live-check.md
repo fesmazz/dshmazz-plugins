@@ -14,7 +14,7 @@ You need about 30 minutes, 400 MiB of free memory for step 7, and `git`, `pnpm` 
 
 ## 1. Find your DSH
 
-Use the user that runs your DSH. If it runs in a container, open a shell in that container and do all steps there.
+Use the user that runs your DSH. **If it runs in a container, do only this step, in a shell of that container, and stop.** The tunnel of step 4 does not reach into a container, and what you install there can be gone after a restart. The way in depends on how the container is set up, so ask for steps made for it.
 
 ```sh
 dsh --version
@@ -206,18 +206,23 @@ dsh plugin --profile artifacts-check remove @fesmazz/dsh-artifacts
 
 **You must see** `0` from the second line, and then lines with `-` for what was removed.
 
-Now the files. **The folder `dsh-artifacts` holds all pages.** If you already use the plugin in your usual DSH, leave the last line out.
+Now the files. **The folder `dsh-artifacts` holds all pages.** This block does not touch it.
 
 ```sh
 cd ~
 rm -rf "${DSH_HOME:-$HOME/.dsh}/profiles/tests" "${DSH_HOME:-$HOME/.dsh}/profiles/artifacts-check"
 rm -rf "${DSH_HOME:-$HOME/.dsh}/sessions-tests" "${DSH_HOME:-$HOME/.dsh}/storages-tests" "${DSH_HOME:-$HOME/.dsh}/sessions-check" "${DSH_HOME:-$HOME/.dsh}/storages-check"
 rm -rf ~/dsh-tests ~/artifacts-check ~/artifacts-check-app ~/artifacts-check-repo
-rm -rf "${DSH_HOME:-$HOME/.dsh}/dsh-artifacts"
 ls "${DSH_HOME:-$HOME/.dsh}" "${DSH_HOME:-$HOME/.dsh}/profiles"
 ```
 
 **You must see** no name of this check in the list, and `web` among the profiles. Open your usual DSH: its chats are as before. There is no undo for this step.
+
+**Only if you do not use the plugin in your usual DSH**, and no longer need any page or report, delete the pages too. This deletes every page of every DSH of this user, for good:
+
+```sh
+rm -rf "${DSH_HOME:-$HOME/.dsh}/dsh-artifacts"
+```
 
 ## 10. What to note
 

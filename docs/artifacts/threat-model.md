@@ -5,12 +5,12 @@ Status: Draft, waiting for review. Written 2027-01-01. [Docs index](README.md) Â
 ## 0. Scope, method, words
 
 **Scope.** The planned plugin with its three parts: pages in the harness, browser testing, computer testing. Pages are modelled in full.
-The browser part follows the [browser proof](evidence/browser-proof.md) and its completed [specification](specs/browser-testing.md), and is not built yet. The desktop part is modelled in outline until its trial.
+The browser part follows the [browser proof](evidence/browser-proof.md) and its completed [specification](specs/browser-testing.md), and is built. The desktop part is modelled in outline until its trial.
 
 **Method.** STRIDE for each trust boundary: spoofing (S), tampering (T), repudiation (R), disclosure (I), denial of service (D), elevation of privilege (E). T1 to T19 keep the numbers of plan section 5; T20 to T28 are new.
 
 **Status words.** *Planned*: the answer is designed, no test has run. *Open*: nothing enforced stops it, or it was not measured. *Accept*: a rest risk that the owner must accept (section 6).
-No threat is "mitigated" today, because there is no code and no browser run. A way that was not measured counts as open.
+The column "Status" is that of the design. What a test shows today stands in [acceptance](acceptance.md), with a list of what has none. A way that was not measured counts as open.
 
 **Sources.** `deepseek-harness@0.2.2-rc.5` and `@0.4.0-rc.2`; `playwright-core` 1.63.0-alpha-2026-08-31 `lib/coreBundle.js`, cited as `bundle:<line>`, the same file with both DSH versions. `Verify` marks what no primary source or run has confirmed.
 
@@ -58,7 +58,7 @@ Drawing: `diagrams/src/artifacts-trust-boundaries.puml`.
 | B2 | Agent's tool calls to the store | X1, X7 | DSH gives the calling agent and Session | Own workspace only; no delete | Schema, sizes, plugin-made ids, base version, exact replacements |
 | B3 | Requests to the routes | X4, X5 | DSH session cookie | The logged-in user sees all workspaces | DSH's `Host` and `Origin` checks, our own `Origin` check, JSON-only bodies, closed fields |
 | B4 | Tested page to the test browser, the host and the network | X2, X3 | None | Default deny: preview address, listed ports and listed hosts | Filter, launcher, guard on names and arguments |
-| B5 | Page output to the model | X1, X2 | None | The user's press for page errors; a process without a shell for browser output | Cut, cleaned, fenced, marked as data |
+| B5 | Page output to the model | X1, X2 | None | The user's press for page errors; a process without a shell for browser output | Cut, cleaned, fenced, marked as data; no live `dsh-session:` address |
 | B6 | Local processes to the preview server and the filter | X5 | Random 128-bit path (preview); none (filter) | Loopback only | `Host`, method and size checks |
 | B7 | Desktop to the DSH user | X2, X6 | One fixed command | Another user or container without the DSH home | Lease, guard |
 | B8 | Supply chain: shelf, package, provider | X6 | Hashes for the shelf; exact versions | Releases by the owner only | Integrity check at build and at load |
@@ -74,7 +74,7 @@ Tests are under `plugins/dsh-artifacts/test/`, live ones under `test/live/`.
 | Id | B | Threat (STRIDE) | Answer | Verified by | Status |
 |---|---|---|---|---|---|
 | T1 | B1 | A page reads the DSH page, cookie or storage (I, E) | Never `allow-same-origin`. `sandbox allow-scripts` in the response header too, so a page opened in its own tab is also without an origin. DSH sends a plugin's CSP header unchanged on both versions (measured) | `page-policy.test.js`, `live/frame-origin.live.js` | Planned |
-| T2 | B1 | A page sends its content or typed text out: fetch, image, style, WebSocket, form, link, own navigation, prefetch, `preconnect`, name lookup (I) | CSP, the inner frame, `Connection-Allowlist: ()` in the header. See section 5 for what is known of each way | `live/frame-escape.live.js`, one case for each way, from the route **and from a downloaded file** | Open until the frame proof has run |
+| T2 | B1 | A page sends its content or typed text out: fetch, image, style, WebSocket, form, link, own navigation, prefetch, `preconnect`, name lookup (I) | CSP, the inner frame, `Connection-Allowlist: ()` in the header. See section 5 for what is known of each way | `live/frame-escape.live.js`, one case for each way, from the route **and from a downloaded file** | Chrome and Firefox as in section 5; Safari open |
 | T3 | B1 | The same by WebRTC; it also shows the viewer's address and probes the viewer's network (I) | No script trick counts as an answer: a page can make a child frame with fresh constructors. Only a browser-enforced block counts. The tab and the guide name the open way | `live/frame-webrtc.live.js`, child-frame case included | Open; Accept R1 |
 | T4 | B2 | A path, link or name leaves the store; a huge, broken or half-written file; an agent fills the store so that nobody can save (T, D) | Plugin-made ids; no user path; real path checks; limits for a version, an artifact and the whole store; atomic writes. A full store refuses and says what to delete | `store-hostile.test.js`, `store-limits.test.js`, `store-crash.test.js` | Planned |
 | T5 | B2 | A misled agent reads pages of another workspace (I) | The tool sees its own workspace only and gives the same answer for "not yours" and "not there". The workspace comes from DSH, never from an argument | `tool-scope.test.js` | Planned |
@@ -84,7 +84,7 @@ Tests are under `plugins/dsh-artifacts/test/`, live ones under `test/live/`.
 | T22 | B1 | Title, error text, source or file name runs as HTML **in the tab**, which has the DSH origin. This would undo T1 (E) | The tab shows such values as text through React only; no raw HTML, no `javascript:` address; control and direction characters are made visible; the download name is made from the id | `client-text.test.js` (hostile title, error and source), `static-scan.test.js` (no raw HTML call in `client.js`) | Planned |
 | T24 | B1 | A page loops or eats memory and freezes the tab; after a reload the remembered tab opens it again (D) | A page is loaded only by a press or as the update of the page on view, never by itself after a reload. The list and delete work without loading a page. A sandboxed frame may share the process of the DSH page: `Verify`, mainly on phones | `client.test.js` (reload shows the list or a "show page" button), live walk with a looping page | Planned |
 | T26 | B3 | Another page puts DSH in a frame and leads the user's press to restore, delete or "Add to message" (T, E) | Each of the three needs a second step, after one that shows what will happen (TB-7, ER-5). `SameSite=Strict` leaves a framed DSH without a login for other sites, but not for another port or a sibling subdomain. No header against framing was found for DSH's main page in either version (read, not tried; 0.4.0-rc.2 sets one on its sign-in page only), and the plugin cannot set it. Guide: other apps under another registrable domain, or `frame-ancestors 'none'` added at the proxy | `client.test.js` (restore, delete), `errors-source.test.js` (add), review in SA | Planned; part of R7 |
-| T28 | B2 | Private data ends up in a page, a picture or a report and leaves with a download or a shared file (I) | No sharing and no public page. The store is 0700. A report names its content kinds; the skill says: no secrets in test data. The plugin does not scan for secrets and does not claim to | `store-hostile.test.js` (modes), `report.test.js` | Planned; part of R2 |
+| T28 | B2 | Private data ends up in a page, a picture or a report and leaves with a download or a shared file (I) | No sharing and no public page. The store is 0700. A report names its content kinds; the skill says: no secrets in test data. The plugin does not scan for secrets and does not claim to | `store-hostile.test.js` (modes). No test that a report leaves private data out | Planned; part of R2 |
 
 ### 4.2 From pages to the agent (B5)
 
@@ -121,15 +121,16 @@ Repudiation: `meta.json` holds the Session that made the artifact and, for each 
 
 ## 5. Ways out of a page, as known today
 
-**No browser has run the frame proof.** "Expected" comes from the published sources in [frame-proof.md](evidence/frame-proof.md). The tab and the guide must treat every row as open until its run is recorded.
+The [frame proof](evidence/frame-proof.md) ran on 2027-01-02 in Chrome 158 and Firefox 161 on Linux, with the policy, headers and frames of the plugin but not with its own route. Safari has not run: there every row counts as open.
 
-| Way out | Chrome 152 and later, from the route | Firefox and Safari, from the route | Downloaded file, any browser |
+| Way out | Chrome 158, from the route | Firefox 161, from the route | Downloaded file, any browser |
 |---|---|---|---|
-| fetch, beacon, image, style, script, worker, WebSocket, frame, form | Expected closed by CSP; not measured | Expected closed by CSP; not measured | Expected closed by the policy in the file; not measured |
-| Link, own, outer and top navigation, meta refresh, `window.open` | Expected closed by the two frames and `sandbox`; not measured | The same; not measured | The same; not measured |
-| `prefetch`, `preconnect` | Expected closed by `Connection-Allowlist`; not measured | May be open | **Open**: no header |
-| `dns-prefetch` | Expected closed by `Connection-Allowlist`; the probe cannot see it | **Open** | **Open** |
-| WebRTC, child frame included | Expected closed by `Connection-Allowlist`, if the inner frame inherits it; not measured | **Open** | **Open** |
+| fetch, beacon, image, style, script, worker, WebSocket, frame, form | Closed | Closed | Expected closed by the policy in the file; no proof |
+| Link, own, outer and top navigation, meta refresh, `window.open` | Closed | Closed | Expected closed by the two frames; no proof |
+| `prefetch` | Closed | Closed | No proof |
+| `preconnect` | Closed by `Connection-Allowlist` | **Open** | **Open**: no header |
+| `dns-prefetch` | Closed by `Connection-Allowlist`, seen in the packet log | **Open** | **Open** |
+| WebRTC, child frame included | Closed by `Connection-Allowlist` | **Open** | **Open** |
 
 Older Chrome versions and browsers that ignore the header belong in the middle column. What leaves by an open way is what the page holds: its own content and what the viewer types into it. The DSH cookie and page are not in reach (T1).
 The chain that matters: a misled agent copies a private file into a page, and the page sends it when it is opened. An agent with a shell can send the file without a page, so this adds the viewer's device as a second way, not a new reader of files.

@@ -400,6 +400,8 @@ window.__ModuleLoader__.load({
         .replace(/\[(?=[\s/]*(?:page-errors|artifact-data)|\/?INST\])/gi, '[\\')
         .replace(/<(?=[\s/]*(?:imported-quote|system-reminder|compacted-summary)|\||<\/?SYS>>)/gi, '<\\')
         .replace(/\|>/g, '|\\>')
+        // DSH reads this address in every message of the user, also in a quote, and adds that Session.
+        .replace(/(dsh-session):/gi, '$1\\:')
         .replace(/^([\s>*_#-]*)(system|assistant|user|human|developer|tool)([\s*_]*):/gim, '$1$2$3\\:')
     }
 
@@ -567,7 +569,8 @@ window.__ModuleLoader__.load({
         }
         const text = lines.map((line) => SIGNS[kind] + line).join('\n')
         if (text.length > room) result.isCut = true
-        result.blocks.push({ kind, text: shown(text, room) })
+        // The line end of the last line goes like those before it.
+        result.blocks.push({ kind, text: shown(text.replace(/\r$/, ''), room) })
         room -= text.length
       }
       for (const [index, { kind, lines }] of runs.entries()) {
