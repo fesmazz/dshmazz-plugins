@@ -17,8 +17,9 @@
 
 import fs from 'node:fs'
 import { createHash, randomBytes } from 'node:crypto'
-import { isAbsolute, join } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { FIXED_LIMITS } from './config.js'
 import { artifactBytes, formatMeta, isArtifactId, parseMeta } from './model.js'
 
 const STORE_FOLDER = 'dsh-artifacts'
@@ -144,10 +145,11 @@ export function createStoreFiles({ dataRoot, backend = fs, lockWaitMs = LOCK_WAI
 
   /**
    * Read a regular file of at most `maxBytes` without following a link.
+   * @param {(stats: object) => any} [isExpected] - asked about the open file before it is read.
    * @returns {Promise<Buffer|undefined>} undefined when it is absent, a link, no
-   *   regular file or larger.
+   *   regular file, larger or not the expected one.
    */
-  async function readRegular(path, maxBytes) {
+  async function readRegular(path, maxBytes, isExpected = () => true) {
     let handle
     try {
       // Without O_NONBLOCK a named pipe would hold the call.
@@ -158,7 +160,7 @@ export function createStoreFiles({ dataRoot, backend = fs, lockWaitMs = LOCK_WAI
     }
     try {
       const stats = await handle.stat()
-      if (!stats.isFile() || stats.size > maxBytes) return undefined
+      if (!stats.isFile() || stats.size > maxBytes || !await isExpected(stats)) return undefined
       const data = Buffer.alloc(stats.size)
       let length = 0
       while (length < data.length) {
@@ -170,6 +172,39 @@ export function createStoreFiles({ dataRoot, backend = fs, lockWaitMs = LOCK_WAI
     } finally {
       await handle.close()
     }
+  }
+
+  /**
+   * An image of the workspace, for a copy into a version (AS-2, AS-3).
+   *
+   * Only the last step of a path may be no link; a folder before it may be one that stays
+   * in the workspace. A folder can be exchanged for a link at any moment, and back again.
+   * So after the file is open, its real path has to be the checked one, and the file that
+   * then stands there has to be the open one.
+   * @param {string} workspace - a real path.
+   * @param {string} path - of the agent, relative to the workspace.
+   * @returns {Promise<Buffer>} or a refusal `asset-refused` that says why, without a path.
+   */
+  async function readWorkspaceImage(workspace, path, name) {
+    const refuse = (why) => { throw new Refusal('asset-refused', { name, why }) }
+    const isInside = (place) => place === workspace || place.startsWith(workspace.endsWith('/') ? workspace : `${workspace}/`)
+    const named = resolve(workspace, path)
+    const real = (place) => api.realpath(place).catch(() => undefined)
+    // Before the disk is asked, so that a path outside does not tell what exists there.
+    if (named === workspace || !isInside(named)) refuse('its path leaves the folder of the Session')
+    const folder = await real(dirname(named))
+    if (folder === undefined) refuse('there is no such file')
+    if (!isInside(folder)) refuse('its path leaves the folder of the Session')
+    const file = join(folder, basename(named))
+    const seen = await api.lstat(file).catch(() => undefined)
+    if (seen === undefined) refuse('there is no such file')
+    if (seen.isSymbolicLink()) refuse('it is a link; give the path of the file itself')
+    if (!seen.isFile()) refuse('it is no regular file')
+    if (seen.size > FIXED_LIMITS.imageBytes) refuse(`it has ${seen.size} bytes and an image can have ${FIXED_LIMITS.imageBytes}`)
+    const isSame = (stats) => stats.dev === seen.dev && stats.ino === seen.ino && stats.size === seen.size
+    const data = await readRegular(file, FIXED_LIMITS.imageBytes, async (stats) => isSame(stats) && await real(file) === file && isSame(await api.lstat(file))).catch(() => undefined)
+    if (data?.length !== seen.size) refuse('it cannot be read, or it changed meanwhile')
+    return data
   }
 
   /**
@@ -509,5 +544,5 @@ export function createStoreFiles({ dataRoot, backend = fs, lockWaitMs = LOCK_WAI
     return new Map(sizes.filter((entry) => entry !== undefined))
   }
 
-  return { openRoot, realFolder, readArtifact, readAll, bytesOf, readVersionFile, commitArtifact, commitVersion, commitMeta, discard, withLock, cleanUp }
+  return { openRoot, realFolder, readWorkspaceImage, readArtifact, readAll, bytesOf, readVersionFile, commitArtifact, commitVersion, commitMeta, discard, withLock, cleanUp }
 }

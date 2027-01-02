@@ -1,6 +1,6 @@
 # Implementation plan in waves: @fesmazz/dsh-artifacts
 
-Status: Approved for W0 to W2 on 2027-01-01; W3 to W6 wait for approval. Written 2027-01-01. [Docs index](README.md) · [Repository rules](../../AGENTS.md)
+Status: Approved for W0 to W3 on 2027-01-01; W4 to W6 wait for approval. Written 2027-01-01. [Docs index](README.md) · [Repository rules](../../AGENTS.md)
 
 **Objective.** One new DeepSeek Harness (DSH) plugin with three parts, each with its own switch:
 

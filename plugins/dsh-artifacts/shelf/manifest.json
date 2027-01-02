@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "libraries": [
+    {
+      "name": "chart",
+      "version": "4.6.4",
+      "title": "Chart.js",
+      "global": "Chart",
+      "license": "MIT",
+      "licenseFiles": ["chart.LICENSE.md", "chart.kurkle-color.LICENSE.txt"],
+      "source": "https://registry.npmjs.org/chart.js/-/chart.js-4.6.4.tgz, dist/chart.umd.min.js",
+      "file": "chart-4.6.4.umd.min.js",
+      "sha256": "372b48e7d4d88925b6209150e6089664f6fa8665bddf265d9996498c4d9f1f2f"
+    }
+  ]
+}

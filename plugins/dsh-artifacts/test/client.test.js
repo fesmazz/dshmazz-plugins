@@ -577,3 +577,23 @@ test('a full store says so, and a restore that finds no room says so', async () 
   await tab.press('Restore version 1')
   assert.match(tab.text(), /no more space for pages/)
 })
+
+test('the libraries and images of the version on view are named, and no image is shown', async () => {
+  const host = hostWith({}, { versions: 2 })
+  const hostile = 'logo\u202e<img src=x>'
+  Object.assign(host.artifacts.get(ID).versions[1], {
+    libraries: [{ name: 'chart', version: '4.6.4' }],
+    assets: [{ name: hostile, type: 'png', bytes: 2048 }, { name: 'photo', type: 'jpeg', bytes: 1024 ** 2 }, null, { name: 7 }],
+  })
+  const { mountTab } = await start({ host })
+  const tab = await mountTab({ params: { id: ID } })
+  assert.match(tab.text(), /Libraries: chart 4\.6\.4/)
+  assert.match(tab.text(), /Images: logo\[U\+202E\]<img src=x> \(2 KB\), photo \(1 MB\)/)
+  assert.equal(tab.find('img').length, 0)
+  await tab.choose(1)
+  assert.doesNotMatch(tab.text(), /Libraries|Images/)
+  // A host that says nothing about them.
+  for (const version of host.artifacts.get(ID).versions) Object.assign(version, { libraries: undefined, assets: 'x' })
+  const other = await mountTab({ params: { id: ID } })
+  assert.doesNotMatch(other.text(), /Libraries|Images/)
+})

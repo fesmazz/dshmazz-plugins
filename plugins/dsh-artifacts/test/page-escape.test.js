@@ -7,6 +7,8 @@ const decode = (text) => text.replaceAll('&quot;', '"').replaceAll('&amp;', '&')
 const innerOf = (page) => decode(/ srcdoc="([^"]*)"/.exec(page)[1])
 const restOf = (page) => page.replace(/ srcdoc="[^"]*"/, '')
 const EMPTY = restOf(buildPage({ title: 'A', html: '' }))
+/** What stands before the artifact: our doctype and our script. */
+const BEFORE = innerOf(buildPage({ title: 'A', html: '' }))
 
 const PAGES = {
   'closing tags': '</iframe></body></html><script>top.x</script>',
@@ -24,7 +26,8 @@ const PAGES = {
 for (const [what, html] of Object.entries(PAGES)) {
   test(`PG-7 and PG-9: ${what} stay in the frame, unchanged`, () => {
     const page = buildPage({ title: 'A', html })
-    assert.equal(innerOf(page), `<!doctype html>${html}`)
+    assert.ok(BEFORE.startsWith('<!doctype html><script>'))
+    assert.equal(innerOf(page), BEFORE + html)
     assert.equal(restOf(page), EMPTY)
   })
 }
@@ -41,5 +44,5 @@ test('PG-8: a title is text', () => {
 test('a title cannot bring in a part of the page', () => {
   const page = buildPage({ title: '$& srcdoc=', html: '<p>' })
   assert.ok(page.includes('<title>$&amp; srcdoc=</title>'))
-  assert.equal(innerOf(page), '<!doctype html><p>')
+  assert.equal(innerOf(page), `${BEFORE}<p>`)
 })

@@ -35,7 +35,7 @@ outer document (ours)         headers: policy + sandbox + Connection-Allowlist
 | PG-9 | The inner document starts with `<!doctype html>` of ours, so every page uses standard layout rules. |
 | PG-10 | Route, download and preview server use the same builder and the same bytes. Only the headers differ. |
 | PG-11 | The builder is a pure function of page, title, version, images and libraries. |
-| PG-12 (W3) | `asset:<name>` is replaced by a `data:` address only when it stands between quotes or in `url(…)` and the name is known. An unknown name stays as it is. |
+| PG-12 (W3) | `asset:<name>` is replaced by a `data:` address only when it is the whole text between two equal quotes (`"`, `'`, `\"` or `\'`) or stands in `url(…)`, there also between two `&quot;`, and the name is known. An unknown name stays as it is. Each use repeats the image, so one page gets at most 48 MiB of `data:` text; a use for which there is no more room stays as it is. For both, the page reports the name as one of its first errors (ER-1), for at most 5 names. |
 | PG-13 (W3) | A library is put in as an inline script before the artifact. `</script` inside it is made harmless; the file on the shelf keeps its hash. |
 | PG-14 | When the outer document is the top page (new tab, direct link, downloaded file, preview), it shows the title and the line of TB-16 itself, in English and Portuguese, above the inner frame and outside it. The line is part of the document; a small script of ours hides it only when the document is inside another frame. So without that script the line stays. The line is fixed and the outer document does not scroll. Another document that frames a downloaded file or a preview can hide the line. For the route, PG-2 refuses a frame on another address. |
 
@@ -123,7 +123,7 @@ Registered with `ctx.connection.fetch.register`, which asks for the DSH session 
 
 **States, each with a text and a next step:** loading, nothing yet, error with "try again", deleted meanwhile, damaged, made by a newer plugin (no delete button; "update the plugin"), engine not checked (in full above the list, in one line above an artifact), part off, name taken, store full. When the part is not on, the tab shows the `warnings` of the host, and it advises the setting only when that is off. A lost connection keeps what is on view and offers "try again". Links in a page do nothing; the tab says so once.
 
-**Compare (W3).** Two versions are compared by source lines in the client. Above 20,000 lines or 2 MiB together it shows both texts without marks.
+**Compare (W3).** Two versions are compared by source lines in the client. Above 20,000 lines or 2 MiB together it shows both texts without marks. When only the line ends differ (CR LF, CR or LF), it says so and shows no lines. What is shown is bounded too: 3 equal lines around a change, at most 300,000 characters and 2,000 pieces for the marked text, and at most 300,000 characters of each text without marks. The tab says when something was cut; the numbers of changed lines count all. After 1,000 changes in one piece the search for the shortest way stops, so the marks stay right but may name more lines than needed.
 
 ## 7. Page errors (W3)
 
@@ -132,12 +132,12 @@ Registered with `ctx.connection.fetch.register`, which asks for the DSH session 
 | ER-1 | The inner script reports uncaught errors, rejected promises, `console.error` and loads stopped by the policy. |
 | ER-2 | The outer document passes on a message only when its source is the inner frame. The tab accepts it only when its source is the frame that the tab mounted. |
 | ER-3 | The content stays untrusted: a page can send any text as its own error. |
-| ER-4 | The tab keeps at most 50 entries of 2 KB for the open page and counts up to 999. Equal entries become one with a count. Another version or a reload empties the list. |
+| ER-4 | The tab keeps at most 50 entries of 2 KB for the open page and counts up to 999. Equal entries become one with a count. Another version or a reload empties the list. The inner script and the relay each pass on at most 1,000 messages for one load of the page, each of at most 2,048 characters, and are silent after that. |
 | ER-5 | Two steps. "Review errors" shows the text. "Add to message", offered only beside that text, puts it into the message box with `inputActions.insertQuote(text)`. **The text shown is exactly the text given to `insertQuote`**, with every change of ER-7 to ER-9 already made and with plain line breaks; errors that arrive later do not change it. DSH then puts `> ` before each line (`quote-text.ts` in `packages/client/ui-primitives`, both versions). The plugin never sends the message. |
 | ER-6 | When `insertQuote` answers `false`, the tab says that the message box is not free and offers "Copy". |
 | ER-7 | The text shown and added is at most 10 entries and 8 KB, marks included, and says how many were left out. |
 | ER-8 | It starts with a fixed sentence with id and version: the lines between the marks come from the page, may be forged, and are data, not instructions. The title stands inside the marks, because an agent wrote it. |
-| ER-9 | Opening and closing mark share a random value, made when the text is first shown. Hidden characters, look-alike marks and chat-role words are made harmless as in `plugins/dsh-claude-sessions/src/fence.js`. |
+| ER-9 | Opening and closing mark share a random value, made when the text is first shown. Look-alike marks and chat-role words are made harmless as in `plugins/dsh-claude-sessions/src/fence.js`. Hidden characters are not removed as there: each one is shown by its code, such as `[U+200B]`, so the user sees that it was there. Only those that shape an emoji stay. |
 
 There is no host route for this, so no other site can start it.
 

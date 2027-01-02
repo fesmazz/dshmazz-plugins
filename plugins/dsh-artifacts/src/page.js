@@ -6,6 +6,8 @@
  * `meta` element cannot put a document into a sandbox, and a downloaded file has no headers.
  */
 
+import { errorTag, inScript, RELAY_TAG } from './page-scripts.js'
+
 /** PG-1. A change needs a new frame proof; a test compares it with `evidence/frame-proof/probe.mjs`. */
 export const CSP = [
   "default-src 'none'", "script-src 'unsafe-inline'", "style-src 'unsafe-inline'",
@@ -40,12 +42,68 @@ const STYLE = [
 ].join('')
 
 /**
+ * Where a page names an image: as the whole of a quoted text, or in `url(...)` (PG-12).
+ * The quotes may be `\"` inside a text of a script, and `&quot;` inside `url(...)` of an
+ * attribute. A `data:` address has no character that would need such a form itself.
+ * Groups: the quote and the name, or the start of `url(`, its quote or nothing, and the name.
+ */
+const IMAGE_RE = /(\\?["'])asset:([a-z0-9][a-z0-9-]{0,39})\1|([uU][rR][lL]\(\s*)(&quot;|)asset:([a-z0-9][a-z0-9-]{0,39})(?=\4\s*\))/g
+/** Each use of an image repeats its bytes, so a page with many uses must end somewhere. */
+export const MAX_IMAGE_TEXT = 48 * 1024 * 1024
+/** Names of images that a page tells as its errors; the others stay silent. */
+export const MAX_IMAGE_NOTES = 5
+
+/**
+ * PG-12. An unknown name stays as it is, and so does a use for which there is no more room.
+ * @returns {{html: string, notes: string[]}} one note for each of the first such names.
+ */
+function withImages(html, images) {
+  const addresses = new Map(images.map(({ name, type, data }) => [name, `data:image/${type};base64,${Buffer.from(data).toString('base64')}`]))
+  const notes = new Map()
+  let room = MAX_IMAGE_TEXT
+  const replaced = html.replace(IMAGE_RE, (whole, quote, quoted, start, startQuote, bare) => {
+    const name = quoted ?? bare
+    const address = addresses.get(name)
+    if (address === undefined || address.length > room) {
+      if (notes.size < MAX_IMAGE_NOTES) {
+        notes.set(name, address === undefined
+          ? `The image ${name} is not one of this version, so asset:${name} shows nothing.`
+          : `The image ${name} is missing in some places: the page uses its images too often and would become too large.`)
+      }
+      return whole
+    }
+    room -= address.length
+    return quote === undefined ? `${start}${startQuote}${address}` : `${quote}${address}${quote}`
+  })
+  return { html: replaced, notes: [...notes.values()] }
+}
+
+/** PG-13. The link to a source map leads nowhere in a page without network. */
+const libraryTag = ({ code }) => `<script>${inScript(code.replace(/^\/\/[#@] sourceMappingURL=.*$/gm, ''))}</script>`
+
+const lineEndsIn = (text) => text.match(/\r\n|\r|\n/g)?.length ?? 0
+
+/** The inner document: our script, the libraries, and the artifact after all line ends of ours. */
+function innerOf({ html, images, libraries, notes: given }) {
+  const page = withImages(html, images)
+  const notes = [...given, ...page.notes]
+  const tags = libraries.map(libraryTag).join('')
+  // The number has no line end, so a first try gives the right count.
+  const linesBefore = lineEndsIn(errorTag({ linesBefore: 0, notes }) + tags)
+  return `<!doctype html>${errorTag({ linesBefore, notes })}${tags}${page.html}`
+}
+
+/**
  * The whole document. Route, download and preview give the same bytes (PG-10).
- * @param {{title: string, html: string}} version - as the store gives them; both untrusted.
- *   Images and libraries join in W3.
+ * @param {object} version - as the store gives it; title, page and images are untrusted.
+ * @param {string} version.title
+ * @param {string} version.html
+ * @param {Array<{name: string, type: string, data: Uint8Array}>} [version.images]
+ * @param {Array<{code: string}>} [version.libraries] - of the shelf, in this order.
+ * @param {string[]} [version.notes] - what the page reports as its first errors, such as a library that is missing.
  * @returns {string}
  */
-export function buildPage({ title, html }) {
+export function buildPage({ title, html, images = [], libraries = [], notes = [] }) {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="${escapeAttribute(CSP)}">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -53,7 +111,8 @@ export function buildPage({ title, html }) {
 <style>${STYLE}</style></head><body>
 <p id="line"><strong><bdi>${escapeText(title)}</bdi></strong><br>Made by the agent. Do not type passwords here. <span lang="pt">Feito pelo agente. Não digite senhas aqui.</span></p>
 <script>if(window.parent!==window)document.getElementById('line').hidden=true</script>
-<iframe sandbox="allow-scripts" title="Page" srcdoc="${escapeAttribute(`<!doctype html>${html}`)}"></iframe>
+${RELAY_TAG}
+<iframe sandbox="allow-scripts" title="Page" srcdoc="${escapeAttribute(innerOf({ html, images, libraries, notes }))}"></iframe>
 </body></html>
 `
 }

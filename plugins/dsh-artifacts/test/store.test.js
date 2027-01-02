@@ -14,7 +14,7 @@ test('create makes an artifact with version 1 that can be read and listed', asyn
   const made = await store.create(pageInput({ html }))
   const bytes = Buffer.byteLength(html)
   assert.match(made.id, /^[a-z2-7]{16}$/)
-  assert.deepEqual(made, { ok: true, id: made.id, kind: 'page', title: 'A page', version: 1, bytes })
+  assert.deepEqual(made, { ok: true, id: made.id, kind: 'page', title: 'A page', version: 1, bytes, libraries: [], assets: [] })
   assert.deepEqual(await store.read({ id: made.id }), { ok: true, id: made.id, kind: 'page', title: 'A page', version: 1, latest: 1, html, bytes, libraries: [], assets: [] })
   assert.equal(fs.readFileSync(join(rootOf(home), made.id, 'v/1/index.html'), 'utf8'), html)
   const time = new Date(TIME).toISOString()
@@ -86,7 +86,7 @@ test('a write with the same content writes nothing', async (t) => {
   const before = treeOf(home)
   const { revision } = store.revision()
   for (const input of [{ html: '<h1>one</h1>' }, { title: 'A page' }, { assets: [image('a', 'one')] }, { libraries: [] }]) {
-    assert.deepEqual(await store.update({ id, baseVersion: 1, ...input }), { ok: true, id, kind: 'page', title: 'A page', version: 1, bytes: 15, unchanged: true })
+    assert.deepEqual(await store.update({ id, baseVersion: 1, ...input }), { ok: true, id, kind: 'page', title: 'A page', version: 1, bytes: 15, libraries: [], assets: [{ name: 'a', type: 'png', bytes: 3 }], unchanged: true })
   }
   assert.equal((await store.restore({ id, version: 1, baseVersion: 1 })).unchanged, true)
   assert.deepEqual(treeOf(home), before)
@@ -141,7 +141,7 @@ test('a changed title alone changes meta.json and adds no version', async (t) =>
   const { id } = await store.create(pageInput())
   const { revision } = store.revision()
   const answer = await store.update({ id, baseVersion: 1, title: 'Other', html: '<h1>one</h1>' })
-  assert.deepEqual(answer, { ok: true, id, kind: 'page', title: 'Other', version: 1, bytes: 12 })
+  assert.deepEqual(answer, { ok: true, id, kind: 'page', title: 'Other', version: 1, bytes: 12, libraries: [], assets: [] })
   const { meta } = await store.meta({ id })
   assert.deepEqual([meta.title, meta.versions.length], ['Other', 1])
   assert.equal(store.revision().revision, revision + 1)

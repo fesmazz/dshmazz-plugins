@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import { CODES, failure } from '../src/codes.js'
 import {
   artifactBytes, formatMeta, isArtifactId, isImageName, isLibraryList, isNewTitle, isPageError, isReport, isSameContent, isSessionId, isStorableText, isTitle, isWorkspace,
-  parseMeta, versionBytes, visible,
+  PAGE_ERROR_KINDS, parseMeta, versionBytes, visible,
 } from '../src/model.js'
 import { isOk, ok } from '../src/result.js'
 
@@ -87,6 +87,7 @@ test('two versions are the same when page, images and libraries are', () => {
 
 test('page errors and reports have a closed shape', () => {
   assert.ok(isPageError({ kind: 'error', text: 'x', count: 1 }))
+  assert.deepEqual(PAGE_ERROR_KINDS, ['error', 'rejection', 'console', 'blocked'])
   for (const value of [{ kind: 'other', text: 'x', count: 1 }, { kind: 'error', text: 'é'.repeat(1025), count: 1 }, { kind: 'error', text: 'x', count: 1000 }, { kind: 'error', text: 'x', count: 1, more: 1 }, null]) assert.equal(isPageError(value), false)
   const report = { target: 'app', steps: [{ text: 'open', result: 'not-run' }], consoleErrors: [], pictures: ['start'], model: 'm', versions: { dsh: '0.4.0' } }
   assert.ok(isReport(report))

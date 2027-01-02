@@ -24,7 +24,7 @@ test('the bundle patch inserts this package', () => {
 test('every exported file ships', () => {
   assert.ok(existsSync(join(ROOT, manifest.exports['.'])))
   assert.ok(existsSync(join(ROOT, manifest.exports['./icon'])))
-  assert.deepEqual(manifest.files, ['index.js', 'client.js', 'src/*.js', 'cordis.patch.yml', 'locale/*.json', 'icon.svg', 'CHANGELOG.md'])
+  assert.deepEqual(manifest.files, ['index.js', 'client.js', 'src/*.js', 'shelf/*', 'cordis.patch.yml', 'locale/*.json', 'icon.svg', 'CHANGELOG.md'])
 })
 
 test('the texts exist in English and Portuguese with the same keys', () => {

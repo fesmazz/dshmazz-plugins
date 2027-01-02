@@ -23,7 +23,7 @@ function createEvents() {
   return {
     addEventListener: (name, run) => listeners.set(name, [...(listeners.get(name) ?? []), run]),
     removeEventListener: (name, run) => listeners.set(name, (listeners.get(name) ?? []).filter((one) => one !== run)),
-    fire: (name) => { for (const run of listeners.get(name) ?? []) run({}) },
+    fire: (name, event = {}) => { for (const run of listeners.get(name) ?? []) run(event) },
     count: (name) => (listeners.get(name) ?? []).length,
   }
 }
@@ -56,7 +56,7 @@ function createClock() {
 
 /** Artifacts as the routes give them. Change `items` and raise `revision` as the host would. */
 export function createHost({ part = 'on', pageAllowed = false, engine = 'webkit', openWays = [] } = {}) {
-  const version = (n, more) => ({ n, bytes: 2048, createdAt: '2027-01-01T10:00:00.000Z', by: 'agent', ...more })
+  const version = (n, more) => ({ n, bytes: 2048, createdAt: '2027-01-01T10:00:00.000Z', by: 'agent', libraries: [], assets: [], ...more })
   const host = {
     status: { parts: { artifacts: part, browser: 'off', computer: 'off' }, isSwitchedOn: part !== 'off', engine, pageAllowed, openWays, warnings: [] },
     revision: 7,
@@ -194,16 +194,17 @@ function createServices(language) {
  * Load the real `client.js` and start it.
  * @param {{host?: object, language?: string, base?: string, prepare?: Function}} [options]
  *   - `prepare` gets the services before the plugin starts.
+ *   - `navigator` without a clipboard is what a browser has without https.
  */
-export async function start({ host = createHost(), language = 'en', base = 'https://dsh.example.test/', prepare } = {}) {
+export async function start({ host = createHost(), language = 'en', base = 'https://dsh.example.test/', prepare, navigator = {} } = {}) {
   const clock = createClock()
   const window = createEvents()
   const document = { ...createEvents(), baseURI: base, visibilityState: 'visible' }
   const modules = []
   window.__ModuleLoader__ = { load: (module) => modules.push(module) }
-  const names = ['window', 'document', 'fetch', 'setTimeout', 'clearTimeout']
+  const names = ['window', 'document', 'fetch', 'setTimeout', 'clearTimeout', 'navigator']
   // The file is a browser script, so it runs with the globals of this browser.
-  new Function(...names, SOURCE)(window, document, host.fetch, clock.setTimeout, clock.clearTimeout)
+  new Function(...names, SOURCE)(window, document, host.fetch, clock.setTimeout, clock.clearTimeout, navigator)
   const [module] = modules
   const plugin = module.factory((name) => {
     if (name !== 'react') throw new Error(`the module table has no "${name}"`)
@@ -217,11 +218,11 @@ export async function start({ host = createHost(), language = 'en', base = 'http
   const slotOf = (name) => services.slots.find((slot) => slot.name === name && slot.key !== 'foreign')
 
   /** One open tab. `signal` is its identity: a second mount with it is the same tab. */
-  async function mountTab({ signal = new AbortController().signal, isVisible = true, isRunning = false, params, revision = params === undefined ? 0 : 1, sessionId = 'session-1' } = {}) {
+  async function mountTab({ signal = new AbortController().signal, isVisible = true, isRunning = false, params, revision = params === undefined ? 0 : 1, sessionId = 'session-1', inputActions } = {}) {
     const { component, locale } = slotOf('sidebar.right.pane.tab')
     const now = { isVisible, isRunning, navigation: { revision, params, address: 'sidebar://dsh-artifacts' } }
     const element = () => React.createElement(component, {
-      t: services.translate(locale), sessionId,
+      t: services.translate(locale), sessionId, inputActions,
       useSession: (select) => select({ running: now.isRunning }),
       useTabInfo: () => ({ tab: { visible: now.isVisible, navigation: now.navigation, signal } }),
     })
@@ -230,6 +231,11 @@ export async function start({ host = createHost(), language = 'en', base = 'http
     return {
       ...view,
       signal,
+      /** A message from the document in the frame, or from another `source`. */
+      async say(data, source = view.root.windowIn(view.frame())) {
+        window.fire('message', { source, data: structuredClone(data) })
+        await settle()
+      },
       async set(change) {
         Object.assign(now, change)
         view.root.update(element())
@@ -270,9 +276,10 @@ function viewOf(root) {
       found[0].props.onClick?.({})
       await settle()
     },
-    async choose(value) {
-      root.focus(find('select')[0])
-      find('select')[0].props.onChange({ target: { value: String(value) } })
+    /** Picks a version, or with `place` 1 the version to compare with. */
+    async choose(value, place = 0) {
+      root.focus(find('select')[place])
+      find('select')[place].props.onChange({ target: { value: String(value) } })
       await settle()
     },
   }

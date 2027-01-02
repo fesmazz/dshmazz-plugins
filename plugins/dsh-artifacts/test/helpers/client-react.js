@@ -73,7 +73,7 @@ export function findAll(node, fits) {
 
 /**
  * Draw `element` and keep it up to date.
- * @returns {{tree: Function, update: Function, unmount: Function, focused: Function, focus: Function}}
+ * @returns {{tree: Function, update: Function, unmount: Function, focused: Function, focus: Function, windowIn: Function}}
  *   `tree` gives the drawn nodes; `focus(node)` is what a press does; `focused` gives the
  *   element with the focus, and nothing when that one is no longer drawn, as in a browser.
  */
@@ -85,6 +85,8 @@ export function render(element) {
   let isMounted = true
   let focused
   let refs = new Map()
+  /** The window inside each frame on the screen. A frame that comes again gets a new one. */
+  const windows = new Map()
   const order = []
 
   function draw(node, place, seen) {
@@ -117,8 +119,13 @@ export function render(element) {
     }
     const { children, ...attributes } = props
     const drawn = { type, key: node.key, place: `${here}${type}`, props: attributes, children: draw(children, `${here}${type}`, seen) }
-    if (node.ref) seen.refs.set(node.ref, { focus() { focused = drawn.place } })
+    if (node.ref) seen.refs.set(node.ref, { focus() { focused = drawn.place }, ...(type === 'iframe' && { contentWindow: windowOf(drawn.place) }) })
     return [drawn]
+  }
+
+  function windowOf(place) {
+    if (!windows.has(place)) windows.set(place, { place })
+    return windows.get(place)
   }
 
   function end(fiber) {
@@ -140,6 +147,8 @@ export function render(element) {
       const gone = [...fibers].filter(([place]) => !seen.has(place)).map(([, fiber]) => fiber)
       fibers = seen
       gone.forEach(end)
+      const frames = new Set(findAll(tree, ({ type }) => type === 'iframe').map(({ place }) => place))
+      for (const place of windows.keys()) if (!frames.has(place)) windows.delete(place)
       for (const ref of refs.keys()) ref.current = null
       refs = seen.refs
       for (const [ref, element] of refs) ref.current = element
@@ -167,6 +176,7 @@ export function render(element) {
   root.schedule()
   return {
     tree: () => tree,
+    windowIn: ({ place }) => windows.get(place),
     focused: () => findAll(tree, ({ place }) => place === focused)[0],
     focus: ({ place }) => { focused = place },
     update(next) {

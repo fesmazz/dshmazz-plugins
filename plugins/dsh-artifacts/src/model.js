@@ -80,6 +80,19 @@ export function isImageName(value) {
   return typeof value === 'string' && IMAGE_NAME_RE.test(value)
 }
 
+/**
+ * AS-4: what the first bytes of a file say it is, whatever its name.
+ * @param {Uint8Array} data
+ * @returns {string|undefined} one of `IMAGE_TYPES`.
+ */
+export function imageTypeOf(data) {
+  const head = Buffer.from(data.subarray(0, 12)).toString('latin1')
+  if (head.startsWith('\x89PNG\r\n\x1a\n')) return 'png'
+  if (head.startsWith('\xff\xd8\xff')) return 'jpeg'
+  if (head.startsWith('RIFF') && head.slice(8) === 'WEBP') return 'webp'
+  return /^GIF8[79]a/.test(head) ? 'gif' : undefined
+}
+
 /** The libraries of a version: names and versions, each name once. */
 export function isLibraryList(value) {
   return isListOf(value, (library) => hasShape(library, ['name', 'version'])
@@ -155,17 +168,19 @@ export function isSameContent(a, b) {
   return key(a) === key(b)
 }
 
-// ---- page errors and test reports: used from W3 and W4 on ----
+// ---- page errors and test reports ----
 
 /** What a page can report (page-and-tab.md, ER-1). */
-export const PAGE_ERROR_KINDS = Object.freeze(['error', 'rejection', 'console', 'policy'])
+export const PAGE_ERROR_KINDS = Object.freeze(['error', 'rejection', 'console', 'blocked'])
+/** Characters in one message of the page; the tab also cuts to as many bytes (ER-4). */
+export const MAX_ERROR_LENGTH = 2048
 const MAX_ERROR_BYTES = 2048
 const MAX_ERROR_COUNT = 999
 
 /** One entry of the tab's error list (ER-4). */
 export function isPageError(value) {
   return hasShape(value, ['kind', 'text', 'count']) && PAGE_ERROR_KINDS.includes(value.kind)
-    && typeof value.text === 'string' && value.text.length <= MAX_ERROR_BYTES && new TextEncoder().encode(value.text).length <= MAX_ERROR_BYTES
+    && typeof value.text === 'string' && value.text.length <= MAX_ERROR_LENGTH && new TextEncoder().encode(value.text).length <= MAX_ERROR_BYTES
     && Number.isSafeInteger(value.count) && value.count >= 1 && value.count <= MAX_ERROR_COUNT
 }
 

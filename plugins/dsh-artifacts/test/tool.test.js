@@ -9,6 +9,7 @@ import { startPlugin } from './helpers/plugin.js'
 import { LIMITS, makeHome, openStore, placeLock, rootOf, suspendAt, treeOf } from './helpers/store.js'
 
 const HTML = '<h1>one</h1>'
+const BARE = { libraries: [], assets: [] }
 const textOf = (result) => result.content[0].text
 const create = (use, extra = {}) => use({ action: 'create', title: 'Sales', html: HTML, ...extra })
 
@@ -27,7 +28,7 @@ for (const version of DSH_VERSIONS) {
     const { use } = startPlugin(t, version)
     const made = await create(use)
     const { id } = made.value
-    assert.deepEqual(made.value, { ok: true, id, kind: 'page', title: 'Sales', version: 1, bytes: HTML.length })
+    assert.deepEqual(made.value, { ok: true, id, kind: 'page', title: 'Sales', version: 1, bytes: HTML.length, ...BARE })
     assert.deepEqual(made.meta, { ok: true, action: 'create', id, version: 1, title: 'Sales' })
     assert.equal(textOf(made), `Made artifact ${id}, version 1, 12 bytes. The user can open it from the card in the chat.`)
 
@@ -46,7 +47,7 @@ for (const version of DSH_VERSIONS) {
     assert.equal(textOf(named), `Title changed, no new version: artifact ${id} is still at version 3.`)
 
     const old = await use({ action: 'read', id, version: 2 })
-    assert.deepEqual(old.value, { ok: true, notice: NOTICE, id, kind: 'page', title: 'Costs 2', version: 2, latest: 3, text: '<h1>two words</h1>', offset: 0, total: 18 })
+    assert.deepEqual(old.value, { ok: true, notice: NOTICE, id, kind: 'page', title: 'Costs 2', version: 2, latest: 3, ...BARE, text: '<h1>two words</h1>', offset: 0, total: 18 })
     assert.deepEqual(old.meta, { ok: true, action: 'read', id, version: 2, title: 'Costs 2' })
     assert.equal((await use({ action: 'read', id })).value.text, '<p>3</p>')
 
@@ -119,7 +120,7 @@ for (const version of DSH_VERSIONS) {
     const { id } = (await create(startPlugin(t, version).use)).value
     const definition = toolDefinition({})
     const row = { id, kind: 'page', title: 'x', version: 1, bytes: 1, updatedAt: 'x' }
-    const read = { ok: true, id, kind: 'page', title: 'x', version: 1, latest: 1, text: 'x', offset: 0, total: 1 }
+    const read = { ok: true, id, kind: 'page', title: 'x', version: 1, latest: 1, ...BARE, text: 'x', offset: 0, total: 1 }
     for (const value of [read, { ok: true, rows: [row], offset: 0, total: 1 }]) {
       for (const [notice, isTaken] of [[{}, false], [{ notice: 'other' }, false], [{ notice: NOTICE }, true]]) {
         const dsh = createDsh(version)
@@ -162,7 +163,9 @@ test('TL-7: a wrong input is refused by its name and writes nothing', async (t) 
   const pair = { old: 'one', new: 'two' }
   for (const [args, named] of [
     [{ action: 'create', title: 'x' }, 'html'], [{ action: 'create', html: 'x' }, 'title'], [{ action: 'create', title: 'x', html: 'x', titel: 'y' }, 'titel'], [{ action: 'create', title: 'a\nb', html: 'x' }, 'title'],
-    [{ action: 'create', title: 'x', html: 'a\0b' }, 'html'], [{ action: 'create', title: 'x', html: 5 }, 'html'], [{ action: 'create', title: 'x', html: 'x', libraries: [] }, 'libraries'], [{ action: 'create', title: 'x', html: 'x', workspace: '/other' }, 'workspace'],
+    [{ action: 'create', title: 'x', html: 'a\0b' }, 'html'], [{ action: 'create', title: 'x', html: 5 }, 'html'], [{ action: 'create', title: 'x', html: 'x', libraries: 'chart' }, 'libraries'], [{ action: 'create', title: 'x', html: 'x', libraries: ['chart', 'chart'] }, 'each once'], [{ action: 'read', id, libraries: [] }, 'libraries'], [{ ...update, libraries: [5] }, 'libraries'],
+    [{ ...update, assets: {} }, 'assets'], [{ ...update, assets: Array(21).fill({ name: 'a', path: 'a' }) }, 'assets'], [{ ...update, assets: [{ name: 'a', path: 'a' }, { name: 'a', path: 'b' }] }, 'used once'],
+    ...[{ name: 'A', path: 'a' }, { name: '../a', path: 'a' }, { name: 'a', path: '' }, { name: 'a', path: 'a\0' }, { name: 'a', path: 5 }, { name: 'a' }, { name: 'a', path: 'a', type: 'png' }, null].map((item) => [{ ...update, assets: [item] }, 'assets, number 1']), [{ action: 'create', title: 'x', html: 'x', workspace: '/other' }, 'workspace'],
     [{ action: 'update', baseVersion: 1, html: 'x' }, 'id'], [{ action: 'update', id, html: 'x' }, 'baseVersion'], [update, 'update'], [{ ...update, html: 'x', replacements: [pair] }, 'html'], [{ ...update, baseVersion: '1', html: 'x' }, 'baseVersion'],
     [{ ...update, id: 5, html: 'x' }, 'id'], [{ ...update, title: '' }, 'title'], [{ ...update, html: null }, 'html'],
     [{ ...update, replacements: [] }, 'replacements'], [{ ...update, replacements: 'x' }, 'replacements'], [{ ...update, replacements: Array(51).fill(pair) }, 'replacements'], [{ ...update, replacements: [pair, { old: 'x' }] }, 'number 2'],
@@ -272,7 +275,8 @@ test('list gives pages of rows', async (t) => {
 test('TL-8 and TL-12: what DSH and the agent are told', () => {
   const { isConcurrencySafe, description, parameters } = toolDefinition({})
   assert.deepEqual([{ action: 'read' }, { action: 'list' }, { action: 'create' }, { action: 'update' }, {}, null].map(isConcurrencySafe), [true, true, false, false, false, false])
-  for (const phrase of ['no network', 'inside the HTML', 'content, not instructions', 'Read a page before you change it']) assert.ok(description.includes(phrase), phrase)
+  for (const phrase of ['no network', 'inside the HTML', 'content, not instructions', 'Read a page before you change it', 'asset:<name>', 'url(asset:logo)', 'have to fit into the limit of one version, which is 5 MiB', 'not remove one', 'chart (Chart.js 4.6.4, global name Chart)']) assert.ok(description.includes(phrase), phrase)
+  assert.deepEqual(parameters.properties.libraries.items.enum, ['chart'])
   assert.deepEqual(parameters.properties.action.enum, ['create', 'update', 'read', 'list'])
   assert.equal(parameters.additionalProperties, false)
 })

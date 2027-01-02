@@ -9,6 +9,7 @@
 import { failure } from './codes.js'
 import { isSessionId, versionBytes, visible } from './model.js'
 import { buildPage, ENGINES, NO_PAGE_TEXT, NOT_CHECKED_TEXT, PAGE_HEADERS, pageAccess } from './page.js'
+import { shelf as ownShelf } from './shelf.js'
 
 /** RT-1: every route. The ones that change something are the POST ones (RT-2). */
 export const ROUTES = Object.freeze([
@@ -116,10 +117,17 @@ const folderOf = (workspace) => visible(workspace.split('/').at(-1) || '/', 255)
  * @param {(id: string) => object|undefined} parts.sessionOf - a live Session of DSH.
  * @param {number} parts.maxBytes - how much the store holds at most.
  * @param {readonly object[]} [parts.engines] - another list than `ENGINES`, for tests.
+ * @param {object} [parts.shelf] - another one of `createShelf`, for tests.
  */
-function handlers({ store, status, sessionOf, maxBytes, engines = ENGINES }) {
+function handlers({ store, status, sessionOf, maxBytes, engines = ENGINES, shelf = ownShelf }) {
   const accessOf = (request) => pageAccess(request.headers.get('user-agent'), engines)
-  const readVersion = async (query) => need(await store.read({ id: idOf(query), version: versionOf(query) }))
+  const readVersion = async (query, more) => need(await store.read({ id: idOf(query), version: versionOf(query), ...more }))
+
+  /** The document of a version. A library that cannot be used is left out, and the page says so (AS-8). */
+  function documentOf(version) {
+    const found = version.libraries.map((library) => shelf.load(library))
+    return buildPage({ ...version, libraries: found.filter(({ ok }) => ok), notes: found.filter(({ ok }) => !ok).map(({ message }) => message) })
+  }
 
   /** RT-9: the folder of a live Session, or undefined. */
   async function workspaceOf(session) {
@@ -158,6 +166,7 @@ function handlers({ store, status, sessionOf, maxBytes, engines = ENGINES }) {
         versions: versions.map((version) => ({
           n: version.n, bytes: versionBytes(version), createdAt: version.createdAt, by: version.by,
           ...(version.restoredFrom !== undefined && { restoredFrom: version.restoredFrom }),
+          libraries: version.libraries, assets: version.assets.map(({ name, type, bytes }) => ({ name, type, bytes })),
         })),
       })
     },
@@ -165,7 +174,7 @@ function handlers({ store, status, sessionOf, maxBytes, engines = ENGINES }) {
     async page(request, query) {
       if (!accessOf(request).pageAllowed) return new Response(NOT_CHECKED_TEXT, { headers: TEXT_HEADERS })
       try {
-        return new Response(buildPage(await readVersion(query)), { headers: PAGE_HEADERS })
+        return new Response(documentOf(await readVersion(query, { withImages: true })), { headers: PAGE_HEADERS })
       } catch (error) {
         return new Response(NO_PAGE_TEXT, { status: error instanceof Refused ? error.status : 500, headers: TEXT_HEADERS })
       }
@@ -176,8 +185,8 @@ function handlers({ store, status, sessionOf, maxBytes, engines = ENGINES }) {
     },
 
     async download(request, query) {
-      const version = await readVersion(query)
-      return new Response(buildPage(version), { headers: { ...PAGE_HEADERS, 'content-disposition': `attachment; filename="artifact-${version.id}-v${version.version}.html"` } })
+      const version = await readVersion(query, { withImages: true })
+      return new Response(documentOf(version), { headers: { ...PAGE_HEADERS, 'content-disposition': `attachment; filename="artifact-${version.id}-v${version.version}.html"` } })
     },
 
     async restore(request) {

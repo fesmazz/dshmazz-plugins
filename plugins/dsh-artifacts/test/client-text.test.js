@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { ID, OTHER_ID, createHost, resultOf, start } from './helpers/client-dsh.js'
+import { errorOf, openPage } from './helpers/client-errors.js'
 import { textOf } from './helpers/client-react.js'
 
 const SOURCE = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
@@ -132,4 +133,17 @@ test('a long source is cut, and the tab says where the rest is', async () => {
   const tab = await mountTab({ params: { id: ID } })
   assert.equal(textOf(tab.find('pre')[0]).length, 300_001, 'with the mark of the cut')
   assert.match(tab.text(), /Only the start is shown/)
+})
+
+test('TB-3, T7: errors of a page and the comparison of versions stay text', async () => {
+  const tab = await openPage({ title: HOSTILE, answer: false })
+  await tab.say(errorOf(HOSTILE, 'console'))
+  await tab.press('Review errors')
+  await tab.press('Add to message')
+  assertPlain(tab)
+  assert.ok(tab.review().endsWith(`1. console: ${HOSTILE_SHOWN}\n${tab.review().split('\n').at(-1)}`))
+  tab.host.sources = { 1: HOSTILE, 2: 'x' }
+  await tab.press('Compare')
+  assertPlain(tab)
+  assert.ok(tab.find('span').some((node) => textOf(node) === `- ${HOSTILE_SHOWN}`))
 })

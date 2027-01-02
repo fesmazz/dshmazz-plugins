@@ -7,6 +7,7 @@ import { DSH_VERSIONS } from './fakes/dsh.js'
 import { resultOf } from './helpers/client-dsh.js'
 import { startJoined } from './helpers/client-host.js'
 import { textOf } from './helpers/client-react.js'
+import { IMAGES } from './helpers/images.js'
 import { PROOF } from './helpers/proof.js'
 import { rootOf } from './helpers/store.js'
 
@@ -40,6 +41,20 @@ for (const version of DSH_VERSIONS) {
     await quiet()
     assert.match(tab.text(), /The page was deleted.*Nothing here yet/)
     assert.equal((await use({ action: 'list' })).value.total, 0)
+  })
+
+  test(`${version}: libraries and images of the real host are named, and its versions are compared`, async (t) => {
+    const { use, home, mountTab, quiet } = await startJoined(t, version)
+    fs.writeFileSync(join(home, 'project', 'logo.png'), IMAGES.png)
+    const { id } = (await use({ action: 'create', title: 'Plan', html: 'a\nb', libraries: ['chart'], assets: [{ name: 'logo', path: 'logo.png' }] })).value
+    await use({ action: 'update', id, baseVersion: 1, html: 'a\nc' })
+    const tab = await mountTab({ params: { id } })
+    await quiet()
+    assert.match(tab.text(), /Libraries: chart \d+\.\d+\.\d+/)
+    assert.match(tab.text(), new RegExp(`Images: logo \\(${IMAGES.png.length} bytes\\)`))
+    await tab.press('Compare')
+    await quiet()
+    assert.equal(textOf(tab.find('pre')[0]), '  a- b+ c')
   })
 
   test(`${version}: the frame gets the page, and a fixed text for a damaged version`, async (t) => {

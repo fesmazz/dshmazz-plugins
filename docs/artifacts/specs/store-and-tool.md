@@ -88,10 +88,12 @@ One tool with one flat object as input. `parameters` and `output.schema` are pla
 
 | Action | Input | Answer |
 |---|---|---|
-| `create` | `title`*, `html`*, `libraries`, `assets` (W3) | `id`, `version: 1`, `bytes`, `title` |
-| `update` | `id`*, `baseVersion`*, exactly one of `replacements` `[{old, new}]` or `html`, or only `title`; `libraries`, `assets` (W3) | `id`, `version`, `bytes`, `unchanged?` |
-| `read` | `id`*, `version` (default latest), `offset`, `limit` in characters | `notice` (TL-14), `id`, `kind`, `title`, `version`, `latest`, `text`, `offset`, `total`, `nextOffset?` |
+| `create` | `title`*, `html`*, `libraries`, `assets` (W3) | `id`, `kind`, `title`, `version: 1`, `bytes`, `libraries`, `assets` |
+| `update` | `id`*, `baseVersion`*, exactly one of `replacements` `[{old, new}]` or `html`, or only `title`; `libraries`, `assets` (W3) | `id`, `kind`, `title`, `version`, `bytes`, `libraries`, `assets`, `unchanged?` |
+| `read` | `id`*, `version` (default latest), `offset`, `limit` in characters | `notice` (TL-14), `id`, `kind`, `title`, `version`, `latest`, `libraries`, `assets`, `text`, `offset`, `total`, `nextOffset?` |
 | `list` | `limit`, `offset` | `notice` (TL-14), rows with `id`, `kind`, `title`, `version`, `bytes`, `updatedAt`; `offset`, `total`, `nextOffset?` |
+
+In the values of `create`, `update` and `read`, `libraries` `[{name, version}]` and `assets` `[{name, type, bytes}]` are always there, and empty when the version has none.
 
 | Id | Rule |
 |---|---|
@@ -143,10 +145,10 @@ A plugin that loads later with the same tool name gets DSH's error itself. The g
 |---|---|
 | AS-1 | `assets` is a list of `{name, path}`. `name` matches `^[a-z0-9][a-z0-9-]{0,39}$` and is used once in a version. The page refers to it as `asset:<name>`. |
 | AS-2 | `path` is taken relative to the workspace. Its real path must be inside the real workspace path, and the named file itself must not be a link. |
-| AS-3 | The opened file must be the checked one (device and inode), regular and at most 5 MiB. |
+| AS-3 | The opened file must be the checked one (device and inode), also when the path is looked at again after the opening, regular and at most 5 MiB. The limit of section 3 counts page and images together, so at its default an image has to be smaller than that. |
 | AS-4 | The type comes from the first bytes: PNG, JPEG, WebP or GIF. SVG is refused, because it is text that can hold code. The file name does not count. |
 | AS-5 | The bytes are copied into the new version as `assets/<name>.<type>`. A later change of the source changes nothing. |
-| AS-6 | An update keeps the images and libraries of the base version. A name given again replaces that image; `libraries` replaces the whole list. |
+| AS-6 | An update keeps the images and libraries of the base version. A name given again replaces that image; `libraries` replaces the whole list. An update cannot remove an image. |
 | AS-7 | `libraries` holds names from `shelf/manifest.json`. The version stores name and library version, not the code. |
 | AS-8 | Every file on the shelf is compared with its SHA-256 when it is first used. A difference gives `library-unknown` and the page is shown without it. |
 

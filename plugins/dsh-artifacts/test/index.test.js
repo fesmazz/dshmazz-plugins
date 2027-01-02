@@ -30,10 +30,25 @@ for (const version of DSH_VERSIONS) {
     for (const config of [undefined, null, {}, 'wrong', { 'artifacts.enabled': 'maybe' }]) {
       const dsh = createDsh(version)
       assert.equal(applyIn(makeHome(t), dsh.ctx, config), undefined)
-      assert.deepEqual(dsh.recorded(), { ...NOTHING, tools: ['artifact'], routes: PATHS })
+      assert.deepEqual(dsh.recorded(), { ...NOTHING, tools: ['artifact'], routes: PATHS, skills: ['write-artifact'] })
       dsh.unload()
       assert.deepEqual(dsh.recorded(), NOTHING)
     }
+  })
+
+  test(`${version}: a DSH without skills, or one that refuses the skill, keeps the tool and the routes`, (t) => {
+    const without = createDsh(version)
+    without.ctx.inject = () => {}
+    const refusing = createDsh(version)
+    refusing.ctx.skills.register = () => { throw new Error('/secret') }
+    const older = createDsh(version)
+    delete older.ctx.inject
+    for (const dsh of [without, refusing, older]) {
+      applyIn(makeHome(t), dsh.ctx)
+      assert.deepEqual(dsh.recorded(), { ...NOTHING, tools: ['artifact'], routes: PATHS })
+    }
+    assert.equal(without.warnings.length, 0)
+    for (const { warnings } of [refusing, older]) assert.deepEqual(warnings, ['artifacts: DSH did not accept the skill of the plugin; the tool works without it'])
   })
 
   test(`${version}: a part that is off adds only the status and touches no file`, async (t) => {
