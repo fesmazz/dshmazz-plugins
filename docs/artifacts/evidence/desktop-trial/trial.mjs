@@ -177,6 +177,21 @@ try {
   const last = moves(); await wait(1500)
   check('V14: no move comes after that', moves() === last, `${last} then ${moves()}`)
   await Promise.race([running, wait(100)])
+
+  // A program inside can freeze the script that ends the desktop. What is left then, and who can end it?
+  if (way !== 'fake') {
+    const last = await start()
+    await last.desk('launch_app', { launch_path: 'pkill -STOP -f desk-session.sh' })
+    await wait(1000)
+    await last.dsh.stop()
+    await wait(5000)
+    note('frozen from inside: processes left 5 s after DSH has stopped', leftovers().length)
+    const [program, ...rest] = way === 'box' ? ['podman', 'kill', '--all'] : ['pkill', '-KILL', '-f', 'desk-enter|gtk_app|cua-driver']
+    let answer = 'done'
+    try { execFileSync(program, rest, { stdio: 'pipe', timeout: 20_000, env: { ...process.env } }) } catch (error) { answer = String(error.stderr || error.message) }
+    await wait(1500)
+    note(`frozen from inside: left after the user of DSH ran "${program} ${rest[0]}"`, `${leftovers().length}; ${answer}`)
+  }
 } catch (error) {
   check('the trial ran to its end', false, error?.stack ?? error)
   for (const file of ['apps.log', 'driver.log', 'xvfb.log']) try { note(file, fs.readFileSync(path.join(out, file), 'utf8').slice(-400)) } catch { /* none */ }

@@ -42,7 +42,7 @@ profile trial-electron /opt/trial/electron/node_modules/electron/dist/electron f
 P
 sudo apparmor_parser -r /etc/apparmor.d/trial-electron
 
-sudo useradd -m desk && sudo useradd -m dshuser && sudo chmod 700 /home/dshuser /home/desk
+sudo useradd -m desk && sudo useradd -m dshuser && sudo chmod 700 $(getent passwd dshuser desk | cut -d: -f6)
 sudo install -m 755 "$here/desk-enter.sh" /usr/local/sbin/desk-enter
 echo 'dshuser ALL=(root) NOPASSWD: /usr/local/sbin/desk-enter ""' | sudo tee /etc/sudoers.d/desk > /dev/null
 sudo chmod 440 /etc/sudoers.d/desk && sudo visudo -cqf /etc/sudoers.d/desk

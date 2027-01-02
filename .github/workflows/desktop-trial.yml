@@ -41,7 +41,7 @@ jobs:
             out=/srv/$([ $way = user ] && echo desk || echo box)-out
             $T/as-dsh.sh mkdir -p /home/dshuser/work-$way
             $T/as-dsh.sh timeout -k 10 270 "$(command -v node)" /opt/trial/repo/$T/trial.mjs /opt/trial/repo/$T/dsh-${{ matrix.version }} /home/dshuser/work-$way $way $out 2>&1 | tee -a "$RUNNER_TEMP/out.txt"
-            sudo pkill -x cua-driver || true; sudo pkill -x Xvfb || true; sleep 1
+            sudo pkill -KILL -u desk || true; sleep 1
           done; true
       - if: always()
         run: |

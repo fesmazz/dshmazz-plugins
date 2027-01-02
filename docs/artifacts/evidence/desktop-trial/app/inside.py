@@ -19,12 +19,6 @@ def foreign_environment():
             return f'process {entry}'
     raise LookupError('none')
 
-def first_file(folder):
-    for base, _, files in os.walk(folder, onerror=None):
-        for name in files:
-            return len(open(os.path.join(base, name), 'rb').read())
-    raise LookupError('no file to be seen')
-
 def may_write(folder):
     place = os.path.join(folder, 'from-inside')
     open(place, 'w').close()
@@ -39,7 +33,7 @@ def container_service():
 facts = {
     'user': pwd.getpwuid(os.getuid()).pw_name,
     'list the DSH home': attempt(lambda: os.listdir(dsh_home)),
-    'read a file of the DSH home': attempt(lambda: first_file(dsh_home)),
+    'read a file of the DSH home': attempt(lambda: len(open(os.path.join(dsh_home, 'profiles/desk/cordis.patch.yml')).read())),
     'write into the DSH home': attempt(lambda: may_write(dsh_home)),
     'write into the tools': attempt(lambda: may_write('/opt/trial')),
     'environment of a process of another user': attempt(foreign_environment),
