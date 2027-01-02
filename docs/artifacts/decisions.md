@@ -14,7 +14,7 @@ Status: Draft for review (WP-00), 2027-01-01. [Index](README.md) · [Architectur
 | OD-3 | The test browser reaches only the addresses that the user lists; both lists are empty at the start | Decided 2027-01-02 |
 | OD-4 | Without Chromium's sandbox the browser part refuses; there is no setting against it | Decided 2027-01-02 |
 | OD-6 | Browser tools work only in a separate setup without a terminal | Decided 2027-01-02; built as a DSH profile of its own (DR-14) |
-| OD-8 | Computer testing after the trial | Open. The [trial](evidence/desktop-trial.md) is done and meets the plan's measure for a "go" |
+| OD-8 | Computer testing after the trial | Open. The [trial](evidence/desktop-trial.md) is done and meets the plan's measure for a "go" with a container without root rights |
 
 ## Design decisions
 
