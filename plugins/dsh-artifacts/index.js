@@ -113,7 +113,7 @@ export function apply(ctx, rawConfig) {
     const parts = { store, documentOf, testing, status: createStatus(settings), maxBytes: limits.storeBytes, sessionOf: (id) => ctx.sessions.get(id) }
     const areArtifactsOn = config['artifacts.enabled'] && startArtifacts(ctx, parts, warn)
     if (isGuarded) {
-      browser = createBrowserPart({ config, mode, store: areArtifactsOn ? store : undefined, documentOf, dataRoot, ownPort: () => ctx.get('webServer')?.port, onState: ({ state, message }) => { if (state === 'refused') warn(message) } })
+      browser = createBrowserPart({ config, mode, store: areArtifactsOn ? store : undefined, documentOf, dataRoot, ownPort: () => ctx.get('webServer')?.port, isNameTaken: parts.status.view().parts.artifacts === 'name-taken', onState: ({ state, message }) => { if (state === 'refused') warn(message) } })
       parts.status.setBrowser(browser)
     }
     if (areArtifactsOn) {

@@ -303,6 +303,61 @@ test('an app that answers nonsense or stops ends one request and not the filter'
   assert.equal(statusOf(await get(proxy, `http://127.0.0.1:${good.port}/`)), 200)
 })
 
+test('no answer of an app is thrown inside DSH: odd status, reason phrase, headers and 1xx', async (t) => {
+  const thrown = []
+  const catchOne = (error) => thrown.push(error)
+  process.on('uncaughtException', catchOne).on('unhandledRejection', catchOne)
+  t.after(() => process.off('uncaughtException', catchOne).off('unhandledRejection', catchOne))
+  const body = 'Content-Length: 2\r\n\r\nhi'
+  const line = (status, rest = body) => `HTTP/1.1 ${status}\r\n${rest}`
+  let reply
+  const app = net.createServer((socket) => { socket.on('error', () => {}).once('data', () => { socket.write(reply, 'latin1'); setTimeout(() => socket.end(), 20) }) })
+  const port = await listen(t, app)
+  const good = await startApp(t)
+  const proxy = await startProxy(t, { allowedPorts: [port, good.port] }, { limits: { idleMs: 1000 } })
+  const cases = [
+    ...['000 x', '050 x', '099 x', '600 x', '999 x'].map((status) => [line(status), 403]),
+    ...['200 a\x01b', '200 a\x7fb', '200 a\x00b', '200 \xe9\xff', `200 ${'r'.repeat(9000)}`, '20 x', '2000 x', '-1 x', 'abc x', ''].map((status) => [line(status), undefined]),
+    ...['200 secret reason', '200', '599 secret reason'].map((status) => [line(status), Number(status.slice(0, 3))]),
+    ...['X: a\x01b', 'X: a\x7fb', 'X: a\x00b', 'X y: 1', ': 1', 'X: \xe9', 'Content-Length: 30', 'Content-Length: +2', 'Transfer-Encoding: chunked', 'Transfer-Encoding: identity', 'Set-Cookie: \x0b'].map((header) => [line('200 a', `${header}\r\n${body}`), undefined]),
+    ...[204, 205, 304].map((status) => [line(`${status} a`), status]),
+    [line('103 a', `Link: x\r\n\r\n${line('200 b')}`), 200], [line('100 a', `\r\n${line('200 b')}`), 200], [line('199 a', `\r\n${line('000 b')}`), 403],
+    [line('101 a', 'Upgrade: x\r\nConnection: upgrade\r\n\r\nhello'), undefined], [line('100 a', '\r\n').repeat(50), undefined],
+  ]
+  for (const [given, status] of cases) {
+    reply = given
+    for (const method of ['GET', 'HEAD', 'POST']) {
+      const answer = await say(proxy, `${method} http://127.0.0.1:${port}/ HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n`)
+      const name = `${method} ${JSON.stringify(given.slice(0, 60))}: ${JSON.stringify(answer.slice(0, 60))}`
+      await wait(0)
+      assert.deepEqual(thrown, [], name)
+      // An answer to HEAD that has a body is broken in itself, and so is a 204 with one.
+      if (status !== undefined && (status === 403 || (method !== 'HEAD' && ![204, 304].includes(status)))) assert.equal(statusOf(answer), status, name)
+      if (status === 403) assert.equal(proxy.decisions().at(-1).code, 'net-failed', name)
+      if (status === 403 && method !== 'HEAD') assert.equal(bodyOf(answer), 'net-failed', name)
+      assert.doesNotMatch(answer, /secret reason|rrrr/, name)
+    }
+  }
+  assert.equal(statusOf(await get(proxy, `http://127.0.0.1:${good.port}/`)), 200)
+  assert.deepEqual(thrown, [])
+})
+
+test('a lookup that fails after its client has gone is thrown nowhere', async (t) => {
+  const thrown = []
+  const catchOne = (error) => thrown.push(error)
+  process.on('unhandledRejection', catchOne)
+  t.after(() => process.off('unhandledRejection', catchOne))
+  let fail
+  const proxy = await startProxy(t, { allowedHosts: [{ host: 'app.example.com', port: 80 }] }, { resolve: () => new Promise((resolve, reject) => { fail = reject }) })
+  const { socket } = talk(proxy.port(), 'GET http://app.example.com/ HTTP/1.1\r\nHost: x\r\n\r\n')
+  for (let n = 0; n < 100 && fail === undefined; n++) await wait(10)
+  socket.destroy()
+  for (let n = 0; n < 100 && proxy.decisions().length === 0; n++) await wait(10)
+  fail(new Error('late'))
+  await wait(20)
+  assert.deepEqual(thrown, [])
+})
+
 test('BT-17: the last 200 decisions, without path, header or body', async (t) => {
   const proxy = await startProxy(t)
   await get(proxy, 'http://user:secret@bad%20host/secret?secret', 'X: secret\r\n')

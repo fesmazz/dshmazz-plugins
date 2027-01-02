@@ -22,6 +22,14 @@ const MAX_OUTPUT_BYTES = 200 * 1024 * 1024
 const BROWSERS = ['/opt/google/chrome/chrome', '/usr/lib/chromium/chromium']
 const CHECK_MS = 20_000
 const VERSION_MS = 5_000
+/** Of util-linux. It starts a program in a process group of its own, which `execFile` cannot. */
+const OWN_GROUP = '/usr/bin/setsid'
+/** What the start script itself refuses with (`refuse` in `scriptOf`), and the message for each. */
+const SCRIPT_REFUSALS = {
+  'browser-off': undefined,
+  'browser-test-folder': { fix: 'it has moved or can no longer be read; restart DSH' },
+  'browser-output-folder': undefined,
+}
 const MAX_SCRIPT_BYTES = 64 * 1024
 
 const isPlainPath = (value) => typeof value === 'string' && isAbsolute(value) && !/\p{Cc}/u.test(value)
@@ -58,6 +66,7 @@ export function findBrowser(configured, { testFolder, places = BROWSERS } = {}) 
  */
 export function checkTestFolder(configured, { home, dataRoot }) {
   const refuse = (fix) => failure('browser-test-folder', { fix })
+  if (configured === '' && home === undefined) return refuse('the user that runs DSH has no home folder; make a folder and name it in browser.testFolder')
   const make = configured === '' ? 'make it with the command mkdir -m 700 ~/dsh-tests' : 'make the folder that browser.testFolder names with the command mkdir -m 700'
   const path = realOf(configured === '' ? join(home, 'dsh-tests') : configured)
   const stats = path === undefined ? undefined : attempt(() => fs.statSync(path))
@@ -191,7 +200,7 @@ function livingOwnerOf(file) {
 /** Ends a start that was stopped meanwhile. */
 class Stopped extends Error {}
 
-const SYSTEM = Object.freeze({ platform: process.platform, uid: process.getuid?.(), home: homedir(), places: BROWSERS, checkMs: CHECK_MS })
+const SYSTEM = Object.freeze({ platform: process.platform, uid: process.getuid?.(), places: BROWSERS, checkMs: CHECK_MS })
 
 /**
  * The browser part of one start of the plugin.
@@ -202,12 +211,14 @@ const SYSTEM = Object.freeze({ platform: process.platform, uid: process.getuid?.
  * @param {(version: object) => string} options.documentOf - of `createDocumentOf`.
  * @param {string} options.dataRoot - the data folder of DSH.
  * @param {() => number|undefined} options.ownPort - the port of this DSH, once it listens.
+ * @param {boolean} [options.isNameTaken] - the artifact part is off because another plugin has its name.
  * @param {(state: object) => void} [options.onState] - told about each new state.
  * @param {object} [options.system] - other facts than those of this computer, for tests.
  * @param {object} [options.make] - other makers of filter and preview server, for tests.
  */
-export function createBrowserPart({ config, mode, store, documentOf, dataRoot, ownPort, onState = () => {}, system: given, make = { createProxy, createPreviewServer } }) {
-  const system = { ...SYSTEM, ...given }
+export function createBrowserPart({ config, mode, store, documentOf, dataRoot, ownPort, isNameTaken = false, onState = () => {}, system: given, make = { createProxy, createPreviewServer } }) {
+  // A user without a home folder makes `homedir` throw.
+  const system = { home: attempt(homedir), ...SYSTEM, ...given }
   const isSwitchedOn = config['browser.enabled']
   const me = { pid: process.pid, startedAt: startTimeOf(process.pid) }
   let current = mode === 'test' ? { state: 'checking' } : isSwitchedOn ? refusedBy(failure('browser-profile')) : { state: 'off' }
@@ -248,11 +259,19 @@ export function createBrowserPart({ config, mode, store, documentOf, dataRoot, o
     need(started?.ok === true ? ok() : failure('browser-start-failed', { what }))
   }
 
-  /** Run the start script without a page of its own. `stop` ends it. */
+  /**
+   * Run the start script without a page of its own. Its whole process group ends with it,
+   * however it ends: by itself, by `timeout` or by `stop`.
+   */
   function run(script, args, timeout) {
     return new Promise((done) => {
-      const child = execFile(script, args, { cwd: testFolder, timeout, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024, encoding: 'utf8' }, (error, output, errors) => done({ isFine: error === null, output, errors }))
+      const child = execFile(OWN_GROUP, [script, ...args], { cwd: testFolder, timeout, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024, encoding: 'utf8' }, (error, output, errors) => done({
+        isFine: error === null, output, errors, exitCode: error === null ? 0 : error.code, isLate: error?.killed === true && typeof error.code !== 'string',
+      }))
+      const endGroup = () => { if (child.pid !== undefined) attempt(() => process.kill(-child.pid, 'SIGKILL')) }
+      child.once('exit', endGroup)
       check = () => {
+        endGroup()
         child.kill('SIGKILL')
         child.stdout?.destroy()
         child.stderr?.destroy()
@@ -296,17 +315,22 @@ export function createBrowserPart({ config, mode, store, documentOf, dataRoot, o
 
   /** BT-36: one empty page, with the sandbox. */
   async function checkBrowser({ script, home }) {
-    const { isFine, output, errors } = await run(script, ['--headless', '--disable-gpu', '--no-first-run', `--user-data-dir=${join(home, 'check')}`, '--dump-dom', 'about:blank'], system.checkMs)
+    const { isFine, output, errors, exitCode, isLate } = await run(script, ['--headless', '--disable-gpu', '--no-first-run', `--user-data-dir=${join(home, 'check')}`, '--dump-dom', 'about:blank'], system.checkMs)
     attempt(() => fs.rmSync(join(home, 'check'), { recursive: true, force: true }))
     if (isFine && /<html/i.test(output)) return ok()
+    const [, refusal] = /^(browser-[a-z-]+): /.exec(errors) ?? []
+    if (exitCode === 1 && Object.hasOwn(SCRIPT_REFUSALS, refusal)) return failure(refusal, SCRIPT_REFUSALS[refusal])
     const isWithoutSandbox = /no usable sandbox|running as root without --no-sandbox|s(?:et)?uid sandbox|failed to move to new namespace/i.test(errors)
-    return isWithoutSandbox ? failure('browser-sandbox-missing') : failure('browser-start-failed', { what: 'the test run of the browser' })
+    if (isWithoutSandbox) return failure('browser-sandbox-missing')
+    if (exitCode === 'ENOENT') return failure('browser-start-failed', { what: `the program ${OWN_GROUP} of the package util-linux` })
+    const isLibraryMissing = exitCode === 127 && /error while loading shared libraries|cannot open shared object/i.test(errors)
+    return failure('browser-start-failed', { why: isLate ? 'timeout' : isLibraryMissing ? 'library' : 'exit' })
   }
 
   async function begin() {
     if (system.platform !== 'linux' || me.startedAt === undefined) return failure('browser-system')
     if (system.uid === 0) return failure('browser-sandbox-missing', { isRoot: true })
-    if (store === undefined) return failure('part-off')
+    if (store === undefined) return failure('part-off', { isNameTaken })
     need(await store.place())
     testFolder = need(checkTestFolder(config['browser.testFolder'], { home: system.home, dataRoot })).path
     const browser = need(findBrowser(config['browser.executable'], { testFolder, places: system.places })).path

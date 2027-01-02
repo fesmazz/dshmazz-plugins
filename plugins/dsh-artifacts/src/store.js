@@ -30,11 +30,13 @@ function newId() {
 }
 
 /** The DSH data folder by DSH's own rule: `$DSH_HOME` unless it is blank, else `~/.dsh`. */
-export function dataRootOf(env = process.env, home = homedir()) {
+export function dataRootOf(env = process.env, home = undefined) {
   const configured = env.DSH_HOME
-  if (typeof configured !== 'string' || configured.trim() === '') return join(home, '.dsh')
-  if (configured === '~') return home
-  return configured.startsWith('~/') ? join(home, configured.slice(2)) : configured
+  // Asked for only when it is needed: a user without a home folder makes `homedir` throw.
+  const inHome = (path) => join(home ?? homedir(), path)
+  if (typeof configured !== 'string' || configured.trim() === '') return inHome('.dsh')
+  if (configured === '~') return inHome('')
+  return configured.startsWith('~/') ? inHome(configured.slice(2)) : configured
 }
 
 // ---- input ----

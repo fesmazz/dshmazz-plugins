@@ -55,7 +55,9 @@ export function createPreviewServer({ store, documentOf }) {
     async start() {
       await stop()
       const next = createServer((request, response) => {
-        answer(request, response).catch(() => (response.headersSent ? response.destroy() : refuse(response)))
+        // Without a listener a fault of these two would be thrown, and DSH would end.
+        for (const side of [request, response]) side.on('error', () => response.destroy())
+        answer(request, response).catch(() => (response.headersSent ? response.destroy() : refuse(response))).catch(() => { response.destroy() })
       })
       next.on('clientError', (error, socket) => socket.destroy())
       try {

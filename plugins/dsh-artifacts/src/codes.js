@@ -8,6 +8,13 @@
 import { visible } from './model.js'
 import { err } from './result.js'
 
+/** BT-36: why the self-check got no page. The text of the browser itself is never passed on. */
+const START_FAULTS = Object.freeze({
+  timeout: 'the browser did not finish its test page in time. Look whether the system is overloaded',
+  library: 'a system library that the browser needs is missing. Install the browser from its own package, which brings its libraries',
+  exit: 'the browser ended without showing its test page. Start it once by hand as the user of DSH to see why',
+})
+
 const MESSAGES = Object.freeze({
   'bad-input': ({ field, expected }) => `The input is not valid: ${visible(field ?? 'input', 60)}${expected ? ` must be ${expected}` : ''}.`,
   'no-workspace': () => 'This Session has no folder. Open a Session in a folder first.',
@@ -28,7 +35,9 @@ const MESSAGES = Object.freeze({
   'write-failed': () => 'The disk did not take the change. What was there before is still there.',
   cancelled: () => 'The call was stopped. Nothing was written.',
   'name-taken': () => 'Another plugin already has a tool named artifact. Remove one of the two.',
-  'part-off': () => 'This part is off. Switch it on in the settings of the plugin.',
+  'part-off': ({ isNameTaken = false } = {}) => (isNameTaken
+    ? 'This part is off because another plugin already has a tool named artifact. Remove one of the two, then restart DSH.'
+    : 'This part is off. Switch it on in the settings of the plugin.'),
   'asset-refused': ({ name, why }) => `The image ${visible(name, 60)} was refused: ${why}.`,
   'library-unknown': ({ name, why }) => `The library ${visible(name, 60)} cannot be used: ${why}.`,
 
@@ -42,10 +51,10 @@ const MESSAGES = Object.freeze({
   'browser-not-found': () => 'No usable browser was found. Install Google Chrome, or set browser.executable to a Chromium that belongs to root or to the user of DSH and that nobody else can change.',
   'browser-sandbox-missing': ({ isRoot = false } = {}) => (isRoot
     ? 'The browser has no sandbox when DSH runs as root. Run DSH as a normal user.'
-    : 'The browser cannot use its sandbox. The system must allow user namespaces for it, or Google Chrome must be installed with its own sandbox program. Do not run DSH as root.'),
-  'browser-start-failed': ({ what = 'the browser' } = {}) => `The browser part could not start: ${what} failed. Look at the system, then restart DSH.`,
+    : 'The browser cannot use its sandbox. On Ubuntu, install Google Chrome from its own package, which brings what the sandbox needs, and leave browser.executable empty. Or let the system allow user namespaces for this browser. Do not run DSH as root.'),
+  'browser-start-failed': ({ what = 'the browser', why } = {}) => `The browser part could not start: ${START_FAULTS[why] ?? `${what} failed. Look at the system`}, then restart DSH.`,
   'browser-dsh-port-unknown': () => 'The port of this DSH is not known yet, so nothing is let through. Try again in a few seconds.',
-  'browser-output-folder': () => 'The folder .playwright-mcp of this Session cannot be used: it must be a real folder in a folder that DSH can write, hold only regular files, and stay below 1000 files and 200 MiB. The user should empty or remove it.',
+  'browser-output-folder': () => 'The folder .playwright-mcp of this Session, or of the test folder itself, cannot be used: it must be a real folder in a folder that DSH can write, hold only regular files, and stay below 1000 files and 200 MiB. The user should empty or remove it.',
   'browser-tool-denied': () => 'This tool is not allowed in the test profile. Allowed are artifact, skill, ask_user_question and the browser tools for opening, reading and using a page.',
   'browser-argument-denied': ({ field = 'an argument', expected = 'left out' } = {}) => `The browser tool was not run: ${visible(field, 60)} must be ${expected}.`,
   'net-denied': () => 'This address is not allowed. Allowed are the preview address and the ports and hosts of the settings.',

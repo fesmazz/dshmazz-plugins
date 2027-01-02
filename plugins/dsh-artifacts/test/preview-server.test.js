@@ -118,3 +118,28 @@ test('a version that is gone, and a store or builder that fails, are 404', async
     assert.deepEqual([status, body], [404, ''])
   }
 })
+
+test('no request is thrown inside DSH, whatever fails while it is answered', async (t) => {
+  const thrown = []
+  const catchOne = (error) => thrown.push(error)
+  process.on('uncaughtException', catchOne).on('unhandledRejection', catchOne)
+  t.after(() => process.off('uncaughtException', catchOne).off('unhandledRejection', catchOne))
+  const { id, server } = await setup(t)
+  const path = pathOf(server.addressOf({ id, version: 1 }))
+  const line = (method, rest = '') => `${method} ${path} HTTP/1.1\r\nHost: 127.0.0.1:${server.port()}\r\n${rest}\r\n`
+  for (const text of [line('CONNECT'), line('GET', 'Upgrade: websocket\r\nConnection: Upgrade\r\n'), line('GET', 'Expect: x\r\n'), line('POST', 'Transfer-Encoding: chunked\r\n') + 'zz\r\n', line('GET').repeat(20)]) await say(server.port(), text)
+
+  // The refusal itself fails too: nothing is left to say, so the connection ends.
+  const { writeHead } = http.ServerResponse.prototype
+  http.ServerResponse.prototype.writeHead = () => { throw new Error('/secret') }
+  // The client keeps its side open, so that the server has to end it.
+  const ended = await new Promise((resolve) => {
+    const socket = net.connect(server.port(), '127.0.0.1').on('error', () => {}).on('close', () => resolve(true))
+    socket.write(line('GET'))
+    setTimeout(() => { resolve(false); socket.destroy() }, 1000).unref()
+  }).finally(() => { http.ServerResponse.prototype.writeHead = writeHead })
+  assert.ok(ended)
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.deepEqual(thrown, [])
+  assert.equal((await ask(server.port(), path)).status, 200)
+})

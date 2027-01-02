@@ -63,6 +63,8 @@ async function connectTo(addresses, port, signal) {
 
 /** `promise`, or a rejection when `signal` fires first. */
 function until(signal, promise) {
+  // When nobody waits for it any more, its failure must not end DSH.
+  promise.catch(() => {})
   return new Promise((resolve, reject) => {
     const abort = () => reject(signal.reason)
     if (signal.aborted) return abort()
@@ -144,30 +146,45 @@ export function createProxy({ rules, resolve = resolveName, ownAddresses = addre
 
   async function onRequest(incoming, response) {
     const client = incoming.socket
+    // Without a listener a fault of these two would be thrown.
+    for (const side of [incoming, response]) side.on('error', () => client.destroy())
+    const refuse = (code) => {
+      response.writeHead(403, { 'content-type': 'text/plain', 'content-length': code.length, connection: 'close' })
+      response.end(code)
+    }
     const [, authority, path = ''] = /^http:\/\/([^/?#]*)([/?][^#]*)?$/i.exec(incoming.url) ?? []
     const isUpgrade = incoming.headers.upgrade !== undefined
     const opened = await open(authority ?? '', 80, client, isUpgrade)
     if (!opened.ok) {
       // BT-16: over a limit there is no answer.
       if (opened.code === 'net-limit') return client.destroy()
-      response.writeHead(403, { 'content-type': 'text/plain', 'content-length': opened.code.length, connection: 'close' })
-      return response.end(opened.code)
+      return refuse(opened.code)
     }
-    const { socket } = opened
+    const { socket, target } = opened
+    response.on('close', () => socket.destroy())
     const headers = headersToPass(incoming.rawHeaders, (key) => key === 'host')
     const hasBody = incoming.headers['content-length'] !== undefined || incoming.headers['transfer-encoding'] !== undefined
     if (!hasBody && !['GET', 'HEAD'].includes(incoming.method)) headers.push('Content-Length', '0')
     // The name in `Host` is the one that was decided on, whatever the request says.
     headers.unshift('Host', authority)
     const upstream = request({ createConnection: () => socket, method: incoming.method, path: path.startsWith('/') ? path : `/${path}`, headers: [...headers, 'Connection', 'close'], maxHeaderSize: limits.headerBytes })
-    const end = () => { socket.destroy(); if (!response.writableFinished) client.destroy() }
+    // An answer that was given whole may still be on its way to the client.
+    const end = () => { socket.destroy(); if (!response.writableEnded) client.destroy() }
     upstream.on('error', end).on('close', () => { if (!response.headersSent) end() })
+    // Nothing may be thrown in an event: no one would catch it, and DSH would end.
     upstream.on('response', (answer) => {
-      response.writeHead(answer.statusCode, answer.statusMessage, headersToPass(answer.rawHeaders, (key) => key === 'transfer-encoding'))
-      answer.on('error', end).pipe(response)
+      answer.on('error', end)
+      try {
+        if (answer.statusCode < 200 || answer.statusCode > 599) {
+          note(target, 'net-failed')
+          return refuse('net-failed')
+        }
+        // The reason phrase stays behind; Node puts in its own.
+        response.writeHead(answer.statusCode, headersToPass(answer.rawHeaders, (key) => key === 'transfer-encoding'))
+        return answer.pipe(response)
+      } catch { return end() }
     })
-    response.on('close', () => socket.destroy())
-    incoming.on('error', end).pipe(upstream)
+    incoming.pipe(upstream)
   }
 
   async function onConnect(incoming, client, head) {
@@ -187,7 +204,7 @@ export function createProxy({ rules, resolve = resolveName, ownAddresses = addre
   }
 
   /** A fault in one request ends that request and nothing else. */
-  const guarded = (handle) => (incoming, ...rest) => { handle(incoming, ...rest).catch(() => incoming.socket.destroy()) }
+  const guarded = (handle) => (incoming, ...rest) => { handle(incoming, ...rest).catch(() => { incoming.socket?.destroy() }) }
 
   async function stop() {
     const running = server

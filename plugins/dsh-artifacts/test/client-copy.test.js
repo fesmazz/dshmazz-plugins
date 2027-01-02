@@ -37,7 +37,7 @@ test('every code that a route of the tab can give has its own text', async () =>
   const isOfBrowser = (code) => /^(?:browser|net)-/.test(code)
   for (const code of CODES) assert.equal(Object.hasOwn(en, `error.${code}`), !byTool.includes(code) && !isOfBrowser(code), code)
   // The status names these; the others go only to the agent.
-  const byGuard = ['browser-not-ready', 'browser-output-folder', 'browser-tool-denied', 'browser-argument-denied']
+  const byGuard = ['browser-not-ready', 'browser-tool-denied', 'browser-argument-denied']
   for (const code of CODES) assert.equal(Object.hasOwn(en, `problem.${code}`), (isOfBrowser(code) && !byGuard.includes(code)) || ['part-off', 'store-place-unsafe'].includes(code), code)
 })
 
@@ -71,7 +71,7 @@ async function textsOf(language) {
   await show('browser on, nothing listed', {}, (host) => host.setBrowser('on'))
   for (const code of [...CODES.filter((code) => code.startsWith('browser-')), 'part-off', 'store-place-unsafe']) {
     // Codes that only the agent gets look like an unknown one here.
-    if (['browser-not-ready', 'browser-output-folder', 'browser-tool-denied', 'browser-argument-denied'].includes(code)) continue
+    if (['browser-not-ready', 'browser-tool-denied', 'browser-argument-denied'].includes(code)) continue
     await show(code, {}, (host) => host.setBrowser('refused', { code, message: 'english note' }))
   }
   await show('browser, unknown code', {}, (host) => host.setBrowser('refused', { code: 'x' }))

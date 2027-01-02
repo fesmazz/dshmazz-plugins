@@ -4,7 +4,8 @@
 #      dsh tests --from-default-profile web --dump-config > /dev/null
 # 2. Add this plugin and, in the exact version of your DSH, the browser provider:
 #      dsh plugin --profile tests add <this plugin> @deepseek-ai/dsh-browser-use@<version> @deepseek-ai/dsh-experimental-browser-use-playwright-mcp@<version>
-# 3. Copy this file to $DSH_HOME/profiles/tests/cordis.patch.yml and change the last row.
+# 3. Copy this file into the profile, and change the last row of the copy. Without DSH_HOME the folder is ~/.dsh:
+#      cp "${DSH_HOME:-$HOME/.dsh}/profiles/tests/node_modules/@fesmazz/dsh-artifacts/setup/tests-profile.patch.yml" "${DSH_HOME:-$HOME/.dsh}/profiles/tests/cordis.patch.yml"
 # 4. Make the test folder and start the profile there, beside your usual DSH:
 #      mkdir -m 700 ~/dsh-tests
 #      cd ~/dsh-tests && dsh tests --no-open --port 3081

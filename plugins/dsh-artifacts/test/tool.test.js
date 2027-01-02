@@ -299,6 +299,7 @@ test('TL-3, TL-15: without the browser part neither action is there, in no text 
   const { description, parameters, isConcurrencySafe } = toolDefinition({}, undefined, fakeBrowser())
   assert.deepEqual(parameters.properties.action.enum, ['create', 'update', 'read', 'list', 'preview', 'report'])
   assert.ok(description.startsWith(without.description) && /preview \(id\).*report \(title, target, steps\)/s.test(description))
+  for (const [name, action] of [['title', 'report'], ['id', 'preview'], ['version', 'preview']]) assert.match(parameters.properties[name].description, new RegExp(`^[a-z, ]*\\b${action}\\b[a-z, ]*:`), name)
   assert.deepEqual(['preview', 'report'].map((action) => isConcurrencySafe({ action })), [true, false], 'BT-41')
 })
 

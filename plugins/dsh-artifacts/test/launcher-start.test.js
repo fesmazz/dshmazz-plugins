@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -49,7 +50,9 @@ test('each refusal has its code and leaves nothing open', { skip }, async (t) =>
   for (const platform of ['darwin', 'win32']) assert.equal(await codeOf({ system: { platform } }), 'browser-system')
   const asRoot = await refusalOf(places, { system: { uid: 0 } }, [])
   assert.deepEqual([asRoot.code, /as root/.test(asRoot.message)], ['browser-sandbox-missing', true])
-  assert.equal(await codeOf({ store: undefined }), 'part-off')
+  assert.match((await refusalOf(places, { store: undefined }, [])).message, /Switch it on/)
+  const taken = await refusalOf(places, { store: undefined, isNameTaken: true }, [])
+  assert.deepEqual([taken.code, /another plugin already has a tool named artifact/.test(taken.message)], ['part-off', true])
   assert.equal(await codeOf({ config: { 'browser.testFolder': join(places.home, 'none') } }), 'browser-test-folder')
   assert.equal(await codeOf({ config: { 'browser.executable': join(places.home, 'none') } }), 'browser-not-found')
   assert.equal(await codeOf({ makers: { failing: 'proxy' } }, ALL.slice(0, 1)), 'browser-start-failed')
@@ -80,6 +83,72 @@ test('BT-36: a browser without its sandbox, one that fails and one that never en
   assert.equal((await refusalOf(places, { system: { checkMs: 300 } }, ALL)).code, 'browser-start-failed')
   assert.ok(performance.now() - begun < 5000)
   assert.ok(!fs.existsSync(`/proc/${fs.readFileSync(join(places.run, '..', 'id'), 'utf8').trim()}`), 'its process has ended')
+})
+
+/** True while the process runs; a dead one that nobody has asked about yet counts as ended. */
+const isAlive = (pid) => { try { return !/\) Z /.test(fs.readFileSync(`/proc/${pid}/stat`, 'latin1')) } catch { return false } }
+async function assertEnded(file) {
+  const pid = fs.readFileSync(file, 'utf8').trim()
+  assert.match(pid, /^\d+$/)
+  for (let n = 0; n < 100 && isAlive(pid); n++) await sleep(10)
+  assert.ok(!isAlive(pid), 'the grandchild has ended')
+}
+
+test('BT-36: the whole process group of the check ends with it: after the time, after a stop, and after a good end', { skip }, async (t) => {
+  const withChild = (last) => makePlaces(t, `#!/bin/sh\nsleep 30 &\necho $! > "$HOME/../../kid"\n${last}\n`)
+  const kidOf = ({ run }) => join(run, '..', 'kid')
+
+  const late = withChild('wait')
+  assert.equal((await refusalOf(late, { system: { checkMs: 300 } }, ALL)).code, 'browser-start-failed')
+  await assertEnded(kidOf(late))
+
+  const stopped = withChild('wait')
+  const { part } = makePart(stopped)
+  const started = part.start()
+  for (let n = 0; n < 300 && !(fs.existsSync(kidOf(stopped)) && fs.readFileSync(kidOf(stopped), 'utf8') !== ''); n++) await sleep(10)
+  await part.stop()
+  assert.equal((await started).code, 'browser-off')
+  await assertEnded(kidOf(stopped))
+
+  // The child holds the pipes open, which must not make a good check late.
+  const good = withChild("echo '<html></html>'")
+  const begun = performance.now()
+  const other = makePart(good)
+  assert.equal((await other.part.start()).state, 'on')
+  assert.ok(performance.now() - begun < 4000)
+  await assertEnded(kidOf(good))
+  await other.part.stop()
+})
+
+test('BT-36: a failed check says why, with fixed text', { skip }, async (t) => {
+  const why = async (program, options, code = 'browser-start-failed') => {
+    const state = await refusalOf(makePlaces(t, `#!/bin/sh\necho 'raw-text' >&2\n${program}\n`), options, ALL)
+    assert.equal(state.code, code, program)
+    assert.ok(!state.message.includes('raw-text') && !state.message.includes('libnss3'), state.message)
+    return state.message
+  }
+  assert.match(await why('exec sleep 30', { system: { checkMs: 300 } }), /in time/)
+  assert.match(await why('echo "x: error while loading shared libraries: libnss3.so: cannot open shared object file" >&2; exit 127'), /system library .* missing/)
+  for (const program of ['exit 0', 'exit 3', 'kill -SEGV $$', 'exit 127', 'echo "cannot open shared object file" >&2; exit 1', 'echo "browser-output-folder: x" >&2; exit 1']) assert.match(await why(program), /ended without showing its test page/, program)
+
+  // What the script itself refuses keeps its code.
+  const places = makePlaces(t)
+  fs.symlinkSync('/tmp', join(places.testFolder, '.playwright-mcp'))
+  const linked = await refusalOf(places, {}, ALL)
+  assert.deepEqual([linked.code, /\.playwright-mcp/.test(linked.message)], ['browser-output-folder', true])
+  // Only the codes of the script, and only as its first line.
+  for (const [program, code] of [['echo "browser-test-folder: x" >&2; exit 1', 'browser-test-folder'], ['echo "browser-busy: x" >&2; exit 1', 'browser-start-failed'], ['echo "browser-off: x" >&2; exit 2', 'browser-start-failed']]) {
+    assert.equal((await refusalOf(makePlaces(t, `#!/bin/sh\n${program}\n`), {}, ALL)).code, code, program)
+  }
+})
+
+test('a user without a home folder can load the plugin and is told what to set', { skip }, async (t) => {
+  const run = (code) => execFileSync(process.execPath, ['--input-type=module', '-e', `import os from 'node:os'; import { syncBuiltinESMExports } from 'node:module'; os.homedir = () => { throw new Error('ENOENT') }; syncBuiltinESMExports(); ${code}`], { encoding: 'utf8', cwd: new URL('..', import.meta.url), env: { ...process.env, DSH_HOME: '/data' } })
+  assert.equal(run("await import('./index.js'); const { dataRootOf } = await import('./src/store.js'); const { createBrowserPart } = await import('./src/launcher.js'); const { readConfig } = await import('./src/config.js'); createBrowserPart({ config: readConfig({}).config, mode: 'off' }); console.log(dataRootOf())"), '/data\n')
+  const { home, testFolder, dataRoot } = makePlaces(t)
+  assert.match(checkTestFolder('', { home: undefined, dataRoot }).message, /browser\.testFolder/)
+  assert.deepEqual(checkTestFolder(testFolder, { home: undefined, dataRoot }), { ok: true, path: testFolder })
+  assert.ok(home)
 })
 
 test('a stop in the middle of the start ends the browser and leaves nothing', { skip }, async (t) => {

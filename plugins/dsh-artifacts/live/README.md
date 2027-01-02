@@ -18,7 +18,7 @@ Every case is one line: `CASE | file | name | result | detail`.
 |---|---|
 | `pass` | The rule held, and the control shows that the test can see a break |
 | `FAIL` | The rule did not hold, or something that must work did not. The exit code is then not 0 |
-| `no proof` | The control did not arrive, so the case says nothing |
+| `no proof` | The control did not arrive, so the case says nothing. The exit code is not 0, except for the four ways that section 14 of the specification accepts, and with `--dry` |
 | `not run` | Left out by `--dry` |
 
 **The control** is a second DSH on the same data folder, in a profile without this plugin, with all tools of DSH and with a browser that gets no filter. It is no protected place: run this only on a machine without secrets.

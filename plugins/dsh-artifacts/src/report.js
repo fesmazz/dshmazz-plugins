@@ -53,7 +53,7 @@ export function buildReport(input, { versions, time }) {
     ['Tested', target], ['Time', `${time.slice(0, 16).replace('T', ' ')} UTC`],
     ['Steps', `${count('pass')} passed, ${count('fail')} failed, ${count('not-run')} not run`],
     ['Model', model === undefined ? 'not given' : `${model} (named by the agent)`],
-    ['Browser', versions.browser ?? 'not known'], ['Plugin', versions.plugin], ['DSH', versions.dsh ?? 'not known'],
+    ['Browser', versions.browser ?? 'not known'], ['Plugin', versions.plugin], ...(versions.dsh === undefined ? [] : [['DSH', versions.dsh]]),
   ]
   return ok({
     title,

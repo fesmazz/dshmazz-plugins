@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -25,6 +27,19 @@ test('BT-30: the shipped test profile is the one of the specification', () => {
   const specification = readFileSync(join(ROOT, '../../docs/artifacts/specs/browser-testing.md'), 'utf8')
   const wanted = specification.split('```yaml\n')[1].split('```')[0]
   assert.equal(readText('setup/tests-profile.patch.yml').replace(/^#.*\n|^\n/gm, ''), wanted)
+})
+
+test('step 3 of the setup file copies it into the profile, with and without DSH_HOME', (t) => {
+  const command = /^# +(cp .*)$/m.exec(readText('setup/tests-profile.patch.yml'))[1]
+  const home = mkdtempSync(join(tmpdir(), 'dsh-artifacts-setup-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  for (const [data, environment] of [[join(home, '.dsh'), {}], [join(home, 'own data'), { DSH_HOME: join(home, 'own data') }]]) {
+    const profile = join(data, 'profiles/tests')
+    mkdirSync(join(profile, 'node_modules', manifest.name, 'setup'), { recursive: true })
+    writeFileSync(join(profile, 'node_modules', manifest.name, 'setup/tests-profile.patch.yml'), 'shipped')
+    execFileSync('/bin/sh', ['-c', command], { env: { PATH: process.env.PATH, HOME: home, ...environment } })
+    assert.equal(readFileSync(join(profile, 'cordis.patch.yml'), 'utf8'), 'shipped')
+  }
 })
 
 test('the bundle patch inserts this package', () => {

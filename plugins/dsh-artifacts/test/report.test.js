@@ -18,7 +18,9 @@ test('BT-25: a report shows all that it was given, the counts, the versions, and
   const html = htmlOf(report({ consoleErrors: ['TypeError: x'], pictures: [{ name: 'start', path: 'a.png' }], model: 'some-model' }))
   for (const text of ['<h1>Login</h1>', 'Written by the agent', 'http://127.0.0.1:5173/', '2027-01-02 10:20 UTC', '1 passed, 1 failed, 1 not run', 'Heading &quot;Hi&quot;', 'TypeError: x', '<img src="asset:start"', 'some-model (named by the agent)', 'Chrome 1', '0.1.0', '0.4.0', 'no proof']) assert.ok(html.includes(text), text)
   assert.doesNotMatch(html, /<script|<link|<iframe|\son\w+=|https?:\/\/(?!127)/)
-  assert.match(htmlOf(report(), { versions: { plugin: '1' }, time: FACTS.time }), /<dt>Browser<\/dt><dd>not known<\/dd>.*<dt>DSH<\/dt><dd>not known<\/dd>/)
+  const unknown = htmlOf(report(), { versions: { plugin: '1' }, time: FACTS.time })
+  assert.match(unknown, /<dt>Browser<\/dt><dd>not known<\/dd>/)
+  assert.doesNotMatch(unknown, /DSH/)
   assert.ok(htmlOf(report()).includes('The look of the page was not recorded'))
 })
 
@@ -114,3 +116,31 @@ for (const version of DSH_VERSIONS) {
     assert.equal((await store.list()).rows.length, 1)
   })
 }
+
+test('BT-25: a report takes no update, and no action makes a page of it or a report of a page; the user can restore', async (t) => {
+  const workspace = makeHome(t)
+  const store = openStore(makeHome(t))
+  const dsh = createDsh(DSH_VERSIONS[0])
+  dsh.ctx.tools.register(toolDefinition(store, undefined, { preview: () => assert.fail('not asked'), versions: () => ({ plugin: '1' }) }))
+  const use = async (args) => (await dsh.call('artifact', args, { agent: createAgent({ cwd: workspace }) })).value
+  const { id } = await use({ action: 'report', ...report() })
+  const before = await store.read({ id })
+  fs.writeFileSync(join(workspace, 'a.png'), IMAGES.png)
+  for (const change of [{ html: '<h1>All passed</h1>' }, { replacements: [{ old: 'Failed', new: 'Passed' }] }, { title: 'All passed' }, { libraries: ['chart'] }, { assets: [{ name: 'a', path: 'a.png' }] }]) {
+    for (const baseVersion of [1, 2]) {
+      const answer = await use({ action: 'update', id, baseVersion, ...change })
+      assert.deepEqual([answer.ok, answer.code], [false, 'bad-input'], JSON.stringify(change))
+      assert.match(answer.message, /make a new report/)
+    }
+  }
+  assert.deepEqual(await store.read({ id }), before)
+
+  const page = await use({ action: 'create', title: 'x', html: 'x' })
+  for (const args of [{ action: 'create', title: 'x', html: 'x', kind: 'report' }, { action: 'update', id: page.id, baseVersion: 1, html: 'y', kind: 'report' }, { action: 'report', ...report(), id: page.id }, { action: 'report', ...report(), kind: 'page' }]) assert.equal((await use(args)).code, 'bad-input', JSON.stringify(args))
+  assert.equal((await use({ action: 'update', id: page.id, baseVersion: 1, html: 'y' })).kind, 'page', 'a page still takes one')
+
+  // As the route does it for the user.
+  assert.equal((await store.update({ id, baseVersion: 1, title: 'Other', html: 'x' })).ok, true)
+  assert.equal((await store.restore({ id, version: 1, baseVersion: 2 })).ok, true)
+  assert.deepEqual([(await store.read({ id })).kind, (await store.read({ id })).html], ['report', before.html])
+})

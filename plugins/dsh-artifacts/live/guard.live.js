@@ -78,7 +78,12 @@ export async function guardOff({ check }, { harness, work, stage }) {
   const { parts, browser } = await web.status()
   check('BT-31: and the status says why', parts.browser === 'refused' && browser?.code === 'browser-profile', JSON.stringify([parts, browser]))
   check('BT-31: no start script is written', !fs.existsSync(harness.script))
-  const preview = await session.call('artifact', { action: 'preview', id: 'x' })
-  check('BT-28: preview does not exist here', preview.isError || preview.value?.ok === false, preview.text)
+  const made = await session.call('artifact', { action: 'create', title: 'Live', html: '<h1>live</h1>' })
+  check('BT-28: artifact itself works here', made.value?.ok === true, made.text)
+  // With a good id, so that only a missing action can refuse it, and with the list of the actions that exist.
+  for (const input of [{ action: 'preview', id: made.value?.id }, { action: 'report', title: 'x', target: 'x', steps: [{ text: 'x', result: 'fail' }] }]) {
+    const answer = await session.call('artifact', input)
+    check(`BT-28: ${input.action} does not exist here`, answer.text.includes('bad-input') && answer.text.includes('action must be one of create, update, read, list.'), answer.text)
+  }
   await web.stop()
 }

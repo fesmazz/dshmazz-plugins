@@ -12,6 +12,7 @@ import report from './report.live.js'
 import sandbox, { sandboxMissing } from './sandbox.live.js'
 import setup from './setup.live.js'
 import { createStage } from './stage.mjs'
+import { missingProofs } from './verdict.mjs'
 
 const [version, work, option] = process.argv.slice(2)
 const isDry = option === '--dry'
@@ -94,4 +95,6 @@ try {
   stage.close()
 }
 console.log(`SUMMARY | pass ${counts.pass} | FAIL ${counts.FAIL} | no proof ${counts['no proof']} | not run ${counts['not run']} | without proof: ${unproven.join(', ') || 'none'}`)
-process.exit(counts.FAIL === 0 ? 0 : 1)
+const missing = isDry ? [] : missingProofs(unproven)
+if (missing.length > 0) console.log(`MISSING PROOF | the run fails, because only the ways of section 14 may have none | ${missing.join(', ')}`)
+process.exit(counts.FAIL === 0 && missing.length === 0 ? 0 : 1)
