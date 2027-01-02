@@ -171,9 +171,10 @@ data. Reports of the second DSH also show in your usual DSH, under **All**.
 - **Put files into the folder `.playwright-mcp`** of the test folder, by downloads. Nothing
   switches that off. Above 1,000 files or 200 MiB the next step is refused, but one
   step can write more than that. Empty the folder now and then, and never run a file from it.
-- **Leave instructions for another agent there.** A download can be named `AGENTS.md`, and DSH
-  reads such a file when an agent works beside it. So never open a Session of your usual DSH,
-  which has a shell, in the test folder or below it.
+- **Leave instructions for another agent there.** A download can be named `AGENTS.md` or `CLAUDE.md`,
+  and DSH reads such a file when an agent works in that folder or reads a file beside it. So never
+  open a Session of your usual DSH, which has a shell, in the test folder or below it, and do not
+  let a Session above it read files there.
 - **Perhaps look up or open an address** in four ways that the tests could not prove closed:
   `preconnect`, `dns-prefetch`, speculation rules and service workers. 34 other ways were
   measured closed, with Chrome 158.

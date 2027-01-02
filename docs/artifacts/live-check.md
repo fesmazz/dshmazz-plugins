@@ -195,7 +195,7 @@ cd ~/dsh-tests && dsh tests --no-open --port 3081
 
 ## 9. Remove everything
 
-Stop both DSH first. The order is the one of the guide: **provider rows, then plugin.**
+Stop both DSH first. If you did not do step 7, there is no profile `tests`: leave out the first three lines. The order is the one of the guide: **provider rows, then plugin.**
 
 ```sh
 sed -i '/^- insert:$/,/^# allowedPorts/{/^# allowedPorts/!d}' "${DSH_HOME:-$HOME/.dsh}/profiles/tests/cordis.patch.yml"
@@ -216,7 +216,7 @@ rm -rf ~/dsh-tests ~/artifacts-check ~/artifacts-check-app ~/artifacts-check-rep
 ls "${DSH_HOME:-$HOME/.dsh}" "${DSH_HOME:-$HOME/.dsh}/profiles"
 ```
 
-**You must see** no name of this check in the list, and `web` among the profiles. Open your usual DSH: its chats are as before. There is no undo for this step.
+**You must see** no name of this check in the list (`dsh-artifacts` stays, see below), and `web` among the profiles. Open your usual DSH: its chats are as before. There is no undo for this step.
 
 **Only if you do not use the plugin in your usual DSH**, and no longer need any page or report, delete the pages too. This deletes every page of every DSH of this user, for good:
 

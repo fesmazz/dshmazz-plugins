@@ -132,7 +132,7 @@ The [frame proof](evidence/frame-proof.md) ran on 2027-01-02 in Chrome 158 and F
 | `dns-prefetch` | Closed by `Connection-Allowlist`, seen in the packet log | **Open** | **Open** |
 | WebRTC, child frame included | Closed by `Connection-Allowlist` | **Open** | **Open** |
 
-Older Chrome versions and browsers that ignore the header belong in the middle column. What leaves by an open way is what the page holds: its own content and what the viewer types into it. The DSH cookie and page are not in reach (T1).
+In older Chrome versions and in browsers that ignore the header, at least the open ways of the middle column are open. The rest is not measured there. What leaves by an open way is what the page holds: its own content and what the viewer types into it. The DSH cookie and page are not in reach (T1).
 The chain that matters: a misled agent copies a private file into a page, and the page sends it when it is opened. An agent with a shell can send the file without a page, so this adds the viewer's device as a second way, not a new reader of files.
 
 ## 6. Rest risks for the owner

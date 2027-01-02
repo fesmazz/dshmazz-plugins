@@ -6,7 +6,7 @@ Each row of the acceptance tables in the three specifications, and each threat b
 `test/acceptance.test.js` checks that every row is here, that each named file and case exists, and that what has no test is in [section 6](#6-without-a-test). It does not check that a case is good enough: the reviews did that.
 A file often has more cases than the ones named. The start of a case name is enough here.
 
-**Runs.** *local*: `node --test`, without a browser, on stand-ins of both DSH versions. *GitHub*: the live suite with Google Chrome 158 on real DSH 0.2.2-rc.5 and 0.4.0-rc.2, last run on 2027-01-02 at the end of W4. No file of the plugin that runs has changed since. It was not run again in W6.
+**Runs.** *local*: `node --test`, without a browser, on stand-ins of both DSH versions. *GitHub*: the live suite with Google Chrome 158 on real DSH 0.2.2-rc.5 and 0.4.0-rc.2, last run on 2027-01-02 at the end of W4. Since then only `client.js` (the tab) has changed among the files of the plugin that run; the live suite does not use it. It was not run again in W6.
 
 ## 1. Store and tool
 
