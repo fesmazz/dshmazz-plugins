@@ -11,7 +11,9 @@ import { makeHome, placeLock, rootOf } from './helpers/store.js'
 
 const PATHS = ROUTES.map(({ path }) => path)
 const STATUS = '/api/dsh-artifacts/status'
-const NOTHING = { tools: [], guards: 0, routes: [], tabs: [], slots: [], skills: [] }
+/** What stands once the plugin is loaded, whatever fails after the guard. */
+const GUARDED = { tools: [], guards: 1, routes: [], tabs: [], slots: [], skills: [] }
+const NOTHING = { ...GUARDED, guards: 0 }
 const statusOf = async ({ request }) => (await request(STATUS)).json()
 
 /** Wait until `isDone`, for at most two seconds. */
@@ -30,7 +32,7 @@ for (const version of DSH_VERSIONS) {
     for (const config of [undefined, null, {}, 'wrong', { 'artifacts.enabled': 'maybe' }]) {
       const dsh = createDsh(version)
       assert.equal(applyIn(makeHome(t), dsh.ctx, config), undefined)
-      assert.deepEqual(dsh.recorded(), { ...NOTHING, tools: ['artifact'], routes: PATHS, skills: ['write-artifact'] })
+      assert.deepEqual(dsh.recorded(), { ...GUARDED, tools: ['artifact'], routes: PATHS, skills: ['write-artifact'] })
       dsh.unload()
       assert.deepEqual(dsh.recorded(), NOTHING)
     }
@@ -45,7 +47,7 @@ for (const version of DSH_VERSIONS) {
     delete older.ctx.inject
     for (const dsh of [without, refusing, older]) {
       applyIn(makeHome(t), dsh.ctx)
-      assert.deepEqual(dsh.recorded(), { ...NOTHING, tools: ['artifact'], routes: PATHS })
+      assert.deepEqual(dsh.recorded(), { ...GUARDED, tools: ['artifact'], routes: PATHS })
     }
     assert.equal(without.warnings.length, 0)
     for (const { warnings } of [refusing, older]) assert.deepEqual(warnings, ['artifacts: DSH did not accept the skill of the plugin; the tool works without it'])
@@ -54,13 +56,13 @@ for (const version of DSH_VERSIONS) {
   test(`${version}: a part that is off adds only the status and touches no file`, async (t) => {
     const home = makeHome(t)
     const dsh = createDsh(version)
-    applyIn(home, dsh.ctx, { 'artifacts.enabled': false, 'browser.enabled': true, wrong: 1 })
-    assert.deepEqual(dsh.recorded(), { ...NOTHING, routes: [STATUS] })
+    applyIn(home, dsh.ctx, { 'artifacts.enabled': false, 'computer.enabled': true, wrong: 1 })
+    assert.deepEqual(dsh.recorded(), { ...GUARDED, routes: [STATUS] })
     const { parts, isSwitchedOn, warnings } = await statusOf(dsh)
     assert.equal(isSwitchedOn, false)
     assert.deepEqual(parts, { artifacts: 'off', browser: 'off', computer: 'off' })
     assert.deepEqual(warnings.length, 2)
-    assert.match(warnings.join(), /Unknown setting wrong.*browser\.enabled has no effect/)
+    assert.match(warnings.join(), /Unknown setting wrong.*computer\.enabled has no effect/)
     assert.deepEqual(fs.readdirSync(home), [])
   })
 
@@ -105,7 +107,7 @@ for (const version of DSH_VERSIONS) {
     const taken = createDsh(version)
     taken.ctx.connection.fetch.register({ path: '/api/dsh-artifacts/page', methods: ['GET'], requestBody: 'buffered', fetch: async () => new Response('other') })
     applyIn(makeHome(t), taken.ctx)
-    assert.deepEqual(taken.recorded(), { ...NOTHING, routes: ['/api/dsh-artifacts/page', STATUS] })
+    assert.deepEqual(taken.recorded(), { ...GUARDED, routes: ['/api/dsh-artifacts/page', STATUS] })
     const { parts, isSwitchedOn, warnings } = await statusOf(taken)
     assert.deepEqual([parts.artifacts, isSwitchedOn, warnings.length], ['off', true, 1])
 

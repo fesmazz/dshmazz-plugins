@@ -2,7 +2,8 @@
  * Static scan of the code that ships (architecture.md, section 2).
  *
  * - a file uses only the `node:` modules that `MODULES` names for it. So `node:fs` and
- *   the network stay in their files, and no file starts a program or a worker;
+ *   the network stay in their files. Only `launcher.js` starts a program, with `execFile`,
+ *   which uses no shell, and no file starts a worker;
  * - no dependency: every other import is relative and stays in the package. `client.js`
  *   may also require what the browser module table of DSH offers;
  * - `shelf.js` takes from `node:fs` only functions that read, each by its name;
@@ -12,7 +13,8 @@
  * - every frame has the sandbox `allow-scripts` and no other permission (T1);
  * - no raw HTML and no script address in `client.js`, which has the origin of DSH, and no
  *   `allow-same-origin` anywhere (threat model, T1 and T22);
- * - no route on the web server of DSH, which asks for no login (page-and-tab.md, section 5);
+ * - no route on the web server of DSH, which asks for no login (page-and-tab.md, section 5).
+ *   `index.js` may read its port, in one place;
  * - no renamed import from a file or network module, and no loading at run time.
  *
  * It reads text and does not parse, so it is a guard against mistakes and not
@@ -27,13 +29,15 @@ const MODULES = {
   'src/store-fs.js': ['fs', 'crypto', 'path', 'timers/promises'],
   'src/store.js': ['crypto', 'os', 'path'],
   'src/shelf.js': ['fs', 'crypto', 'path', 'url'],
-  'src/launcher.js': ['fs', 'crypto', 'os', 'path'],
+  'src/launcher.js': ['child_process', 'fs', 'crypto', 'os', 'path'],
   'src/preview-server.js': ['http', 'crypto'],
-  'src/proxy.js': ['http', 'net', 'crypto'],
+  'src/proxy.js': ['dns/promises', 'http', 'net', 'os'],
 }
 const FILE_MODULES = new Set(['fs', 'fs/promises'])
 const NET_MODULES = new Set(['net', 'http', 'https', 'http2', 'tls', 'dgram'])
 const NET_OWNERS = new Set(['src/preview-server.js', 'src/proxy.js'])
+/** The one function that may start a program. */
+const PROGRAM_IMPORT_RE = /^\s*\{\s*execFile\s*\}\s*$/
 const BROWSER_MODULES = new Set(['react', 'react-dom'])
 
 /** May use `node:fs`, but only these functions. */
@@ -76,6 +80,9 @@ const isBoxed = (attributes, whole) => attributes?.match(/sandbox/gi)?.length ==
 
 const SAME_ORIGIN_RE = /allow-same-origin/g
 const OPEN_ROUTE_RE = /\bwebServer\b/g
+/** The whole use of it that `index.js` may have, once. */
+const OWN_PORT = "ownPort: () => ctx.get('webServer')?.port"
+const isOwnPort = (text, index) => /^[,\s)}]/.test(text.slice(index - OWN_PORT.indexOf('webServer')).slice(OWN_PORT.length)) && text.startsWith(OWN_PORT, index - OWN_PORT.indexOf('webServer'))
 
 /** True when a match stands in a line that is a comment from its start. */
 function isInComment(text, index) {
@@ -106,7 +113,8 @@ export function scanCode(text, file) {
     const isNet = NET_MODULES.has(module)
     if (MODULES[file]?.includes(module)) {
       const named = /^\s*\{([^{}]*)\}\s*$/.exec(clause)?.[1].split(',').map((name) => name.trim()).filter(Boolean)
-      if ((isFile || isNet) && /\bas\b/.test(clause)) report(index, `renames what it takes from ${module}`)
+      if (module === 'child_process' && (match[0].startsWith('export') || !PROGRAM_IMPORT_RE.test(clause))) report(index, 'may take only execFile from child_process, by its name')
+      else if ((isFile || isNet) && /\bas\b/.test(clause)) report(index, `renames what it takes from ${module}`)
       else if (isFile && READ_ONLY.has(file) && !(named?.every((name) => READERS.has(name)))) report(index, 'may take only functions that read, by their names')
     } else if (isFile) report(index, 'uses the file system')
     else if (isNet) report(index, 'uses a network module')
@@ -135,7 +143,8 @@ export function scanCode(text, file) {
   }
   reportAll(ADDRESS_RE, 'asks or opens an address by itself')
   reportAll(SAME_ORIGIN_RE, 'would give a page the origin of DSH')
-  reportAll(OPEN_ROUTE_RE, 'uses the web server of DSH, which asks for no login')
+  const ports = file === 'index.js' ? [...text.matchAll(OPEN_ROUTE_RE)].filter(({ index }) => isOwnPort(text, index)) : []
+  for (const { index } of text.matchAll(OPEN_ROUTE_RE)) if (!isInComment(text, index) && index !== ports[0]?.index) report(index, 'uses the web server of DSH, which asks for no login')
   return problems
 }
 

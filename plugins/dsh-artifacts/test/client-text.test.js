@@ -147,3 +147,25 @@ test('TB-3, T7: errors of a page and the comparison of versions stay text', asyn
   assertPlain(tab)
   assert.ok(tab.find('span').some((node) => textOf(node) === `- ${HOSTILE_SHOWN}`))
 })
+
+test('the browser part: hostile hosts, messages and versions are text, and a wrong shape is left out', async () => {
+  const host = createHost()
+  const refused = (over) => ({ time: 't', decision: 'refused', host: 'b.example', port: 443, code: 'net-denied', ...over })
+  host.setBrowser('refused', {
+    code: HOSTILE, message: HOSTILE, version: HOSTILE, allowedPorts: [5173, '1', null, 70000, {}], allowedHosts: [{ host: HOSTILE, port: 443 }, null, { host: 1, port: 1 }, { host: 'x' }],
+    decisions: [refused({ host: HOSTILE }), refused({ host: `${HOSTILE}2`, port: 0, code: '__proto__' }), refused({ decision: 'allowed', host: 'fine.example' }), null, { decision: 'refused' }, refused({ port: '443' })],
+  })
+  const { mountTab } = await start({ host })
+  const tab = await mountTab()
+  assertPlain(tab)
+  for (const text of ['5173', `${HOSTILE_SHOWN}:443`, `${HOSTILE_SHOWN}2`]) assert.ok(tab.has('bdi', text), text)
+  assert.ok(tab.text().includes('for an unknown reason'))
+  assert.doesNotMatch(tab.text(), /fine\.example|b\.example|70000|[\u202e\u0007]/)
+  for (const wrong of ['x', 7, [], undefined]) {
+    host.status.browser = wrong
+    const { mountTab: mountOther } = await start({ host })
+    assert.doesNotMatch((await mountOther()).text(), /Browser tests/)
+  }
+  Object.assign(host.status, { browser: { allowedPorts: 'x', allowedHosts: 7, decisions: {} } })
+  assert.match((await (await start({ host })).mountTab()).text(), /Browser tests.*nothing listed/s)
+})

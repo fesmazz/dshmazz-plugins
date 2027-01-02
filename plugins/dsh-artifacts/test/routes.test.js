@@ -22,7 +22,7 @@ for (const version of DSH_VERSIONS) {
     const { get, use } = startPlugin(t, version)
     assert.deepEqual(await jsonOf(await get('status', { 'user-agent': CHROME })), {
       status: 200,
-      body: { parts: { artifacts: 'on', browser: 'off', computer: 'off' }, isSwitchedOn: true, engine: 'chromium', pageAllowed: false, openWays: [], warnings: [] },
+      body: { parts: { artifacts: 'on', browser: 'off', computer: 'off' }, isSwitchedOn: true, browser: null, engine: 'chromium', pageAllowed: false, openWays: [], warnings: [] },
     })
     assert.equal((await jsonOf(await get('status'))).body.engine, 'unknown')
     const numberOf = async () => (await jsonOf(await get('revision'))).body

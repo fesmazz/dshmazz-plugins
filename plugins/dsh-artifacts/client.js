@@ -22,9 +22,12 @@ window.__ModuleLoader__.load({
     /** From this share of the store on, the list says that it is nearly full. */
     const NEARLY_FULL = 0.95
     const ID_RE = /^[a-z2-7]{16}$/
-    const CARD_ACTIONS = ['create', 'update', 'read', 'list']
+    const CARD_ACTIONS = ['create', 'update', 'read', 'list', 'preview', 'report']
     const PARTS = ['on', 'off', 'name-taken', 'store-place-unsafe']
     const ENGINES = ['chromium', 'gecko', 'webkit']
+    /** The states of the browser part while its switch is on, and how many refused addresses are shown. */
+    const BROWSER_STATES = ['checking', 'on', 'refused']
+    const REFUSED_SHOWN = 10
     /** ER-4: what the list of page errors keeps and counts. */
     const ERROR_TYPE = 'dsh-artifacts/error'
     const ERROR_KINDS = ['error', 'rejection', 'console', 'blocked']
@@ -68,6 +71,33 @@ window.__ModuleLoader__.load({
       'engine.gecko': 'Firefox',
       'engine.webkit': 'Safari, or any browser on an iPhone or iPad',
       'engine.unknown': 'not recognised',
+      'browser.title': 'Browser tests',
+      'browser.version': 'Browser: {version}',
+      'browser.ports': 'Ports of this computer that a test may open:',
+      'browser.hosts': 'Hosts that a test may open:',
+      'browser.none': 'nothing listed',
+      'browser.refused': 'Last addresses that were refused:',
+      'browser.note': 'Note from DSH:',
+      'state.checking': 'The browser is being checked. This takes up to half a minute. Then check again.',
+      'state.on': 'Ready. Open a chat in the test folder and ask the agent to test a page or an app.',
+      'state.refused': 'Not running.',
+      'problem.browser-off': 'This DSH is stopping. Start the test profile again.',
+      'problem.browser-profile': 'The switch browser.enabled works only in a profile of its own for tests. Remove it from this profile and use the test profile that comes with this plugin.',
+      'problem.browser-system': 'Browser tests work only on Linux. The rest of this plugin works here as usual.',
+      'problem.browser-busy': 'Another DSH on this computer is already running the browser tests. Stop that one, then restart this one.',
+      'problem.browser-test-folder': 'The test folder is missing or cannot be used. Make a folder that only you can open, or correct browser.testFolder in the settings. Then restart DSH. The note below says what is wrong.',
+      'problem.browser-not-found': 'No usable browser was found. Install Google Chrome, or set browser.executable in the settings. Then restart DSH.',
+      'problem.browser-sandbox-missing': 'The browser cannot protect this computer from the pages that it opens, so it is not used. Do not run DSH as root, and allow the sandbox of Chrome in the system. Then restart DSH.',
+      'problem.browser-start-failed': 'The browser part could not start. Read the note below, then restart DSH.',
+      'problem.part-off': 'Browser tests need the artifacts, and those are off. Switch them on and restart DSH.',
+      'problem.store-place-unsafe': 'Browser tests need the folder where pages are kept, and that one cannot be used safely. Repair it and restart DSH.',
+      'problem.net-denied': 'not in the lists of the settings',
+      'problem.net-own-port': 'a port of DSH, never allowed',
+      'problem.net-private-address': 'leads to an address that is not public',
+      'problem.net-limit': 'over a limit of the filter',
+      'problem.net-failed': 'not found or no answer',
+      'problem.browser-dsh-port-unknown': 'DSH was not ready yet',
+      'problem.unknown': 'for an unknown reason',
       'list.label': 'List of pages',
       'list.filter': 'Which pages to show',
       'list.here': 'This folder',
@@ -154,6 +184,8 @@ window.__ModuleLoader__.load({
       'card.update': 'Page updated',
       'card.read': 'Page read',
       'card.list': 'Pages listed',
+      'card.preview': 'Page given to the test browser',
+      'card.report': 'Test report created',
       'card.other': 'Artifact',
       'card.failed': 'The call failed',
       'card.no-details': 'The call ended without details.',
@@ -183,6 +215,33 @@ window.__ModuleLoader__.load({
       'engine.gecko': 'Firefox',
       'engine.webkit': 'Safari, ou qualquer navegador no iPhone ou iPad',
       'engine.unknown': 'não reconhecido',
+      'browser.title': 'Testes no navegador',
+      'browser.version': 'Navegador: {version}',
+      'browser.ports': 'Portas deste computador que um teste pode abrir:',
+      'browser.hosts': 'Endereços de fora que um teste pode abrir:',
+      'browser.none': 'nada na lista',
+      'browser.refused': 'Últimos endereços recusados:',
+      'browser.note': 'Aviso do DSH, em inglês:',
+      'state.checking': 'O navegador está sendo verificado. Isso leva até meio minuto. Depois, verifique de novo.',
+      'state.on': 'Pronto. Abra uma conversa na pasta de testes e peça ao agente para testar uma página ou um aplicativo.',
+      'state.refused': 'Não está funcionando.',
+      'problem.browser-off': 'Este DSH está parando. Inicie o perfil de testes de novo.',
+      'problem.browser-profile': 'A opção browser.enabled só funciona em um perfil separado para testes. Tire a opção deste perfil e use o perfil de testes que vem com este plugin.',
+      'problem.browser-system': 'Os testes no navegador só funcionam no Linux. O resto deste plugin funciona aqui normalmente.',
+      'problem.browser-busy': 'Outro DSH neste computador já está rodando os testes no navegador. Pare o outro e depois reinicie este.',
+      'problem.browser-test-folder': 'A pasta de testes não existe ou não pode ser usada. Crie uma pasta que só você possa abrir, ou corrija browser.testFolder nas configurações. Depois, reinicie o DSH. O aviso abaixo diz o que está errado.',
+      'problem.browser-not-found': 'Nenhum navegador que sirva foi encontrado. Instale o Google Chrome ou defina browser.executable nas configurações. Depois, reinicie o DSH.',
+      'problem.browser-sandbox-missing': 'O navegador não consegue proteger este computador das páginas que abre, então ele não é usado. Não rode o DSH como root e permita no sistema a proteção (sandbox) do Chrome. Depois, reinicie o DSH.',
+      'problem.browser-start-failed': 'A parte do navegador não conseguiu iniciar. Leia o aviso abaixo e reinicie o DSH.',
+      'problem.part-off': 'Os testes no navegador precisam dos artefatos, e eles estão desligados. Ligue os artefatos e reinicie o DSH.',
+      'problem.store-place-unsafe': 'Os testes no navegador precisam da pasta onde as páginas ficam guardadas, e ela não pode ser usada com segurança. Corrija a pasta e reinicie o DSH.',
+      'problem.net-denied': 'não está nas listas das configurações',
+      'problem.net-own-port': 'é uma porta do DSH, nunca permitida',
+      'problem.net-private-address': 'leva a um endereço que não é público',
+      'problem.net-limit': 'passou de um limite do filtro',
+      'problem.net-failed': 'não encontrado ou sem resposta',
+      'problem.browser-dsh-port-unknown': 'o DSH ainda não estava pronto',
+      'problem.unknown': 'por um motivo desconhecido',
       'list.label': 'Lista de páginas',
       'list.filter': 'Quais páginas mostrar',
       'list.here': 'Esta pasta',
@@ -269,6 +328,8 @@ window.__ModuleLoader__.load({
       'card.update': 'Página atualizada',
       'card.read': 'Página lida',
       'card.list': 'Páginas listadas',
+      'card.preview': 'Página entregue ao navegador de teste',
+      'card.report': 'Relatório de teste criado',
       'card.other': 'Artefato',
       'card.failed': 'A chamada falhou',
       'card.no-details': 'A chamada terminou sem detalhes.',
@@ -571,6 +632,28 @@ window.__ModuleLoader__.load({
       }
     }
 
+    const isPort = (value) => Number.isSafeInteger(value) && value >= 0 && value <= 65535
+
+    /** The browser part as `status` tells it, or null while its switch is off. What has a wrong shape is left out. */
+    function readBrowser({ parts, browser }) {
+      if (!isObject(browser) || !BROWSER_STATES.includes(parts.browser)) return null
+      const { code, message, version, allowedPorts, allowedHosts, decisions } = browser
+      const listOf = (list, isItem) => (Array.isArray(list) ? list.filter(isItem) : [])
+      const isPlace = (item) => isObject(item) && typeof item.host === 'string' && isPort(item.port)
+      // What could not be read has the port 0.
+      const placeText = ({ host, port }) => `${shown(host, 253)}${port === 0 ? '' : `:${port}`}`
+      const refused = new Map()
+      for (const item of listOf(decisions, isPlace).reverse()) {
+        if (item.decision === 'refused' && refused.size < REFUSED_SHOWN && !refused.has(placeText(item))) refused.set(placeText(item), item.code)
+      }
+      return {
+        state: parts.browser,
+        code: typeof code === 'string' ? code : null, message: typeof message === 'string' ? message : null, version: typeof version === 'string' ? version : null,
+        ports: listOf(allowedPorts, isPort).map(String), hosts: listOf(allowedHosts, isPlace).map(placeText),
+        refused: [...refused].map(([place, reason]) => ({ place, reason })),
+      }
+    }
+
     /** The answer of `status`, one for all tabs: read at start, and again only on a press (TB-1). */
     function createStatus(onChange) {
       const { emit, subscribe } = createEmitter()
@@ -595,6 +678,7 @@ window.__ModuleLoader__.load({
             engine: ENGINES.includes(engine) ? engine : 'unknown',
             openWays: textsOnly(openWays),
             warnings: textsOnly(warnings),
+            browser: readBrowser(answer.value),
             /** Only then does the advice to switch it on help. */
             isSwitchedOff: isSwitchedOn === false,
           })
@@ -1051,6 +1135,23 @@ window.__ModuleLoader__.load({
         h('p', { style: S.text }, t('engine.next')))
     }
 
+    /** The browser part: how it is, what to do next, what a test may open, and what was refused. Nothing while it is off. */
+    function BrowserNote({ t, tab, browser }) {
+      if (browser === null) return null
+      const { state, code, message, version, ports, hosts, refused } = browser
+      const problem = (reason) => t(Object.hasOwn(en, `problem.${reason}`) ? `problem.${reason}` : 'problem.unknown')
+      const list = (label, items) => h(Small, null, label, ' ', items.length === 0 ? t('browser.none') : items.map((item, index) => [index > 0 && ', ', h(Name, { key: item, text: item })]))
+      return h('div', { style: state === 'refused' ? S.warnBox : S.box, role: 'group', 'aria-label': t('browser.title') },
+        h('strong', null, t('browser.title')),
+        h('p', { style: S.text }, t(`state.${state}`), state === 'refused' && ` ${problem(code)}`),
+        state === 'refused' && message !== null && h(Small, null, t('browser.note'), ' ', h('span', { lang: 'en' }, shown(message, MESSAGE_SHOWN))),
+        version !== null && h(Small, null, t('browser.version', { version: shown(version, 100) })),
+        list(t('browser.ports'), ports), list(t('browser.hosts'), hosts),
+        refused.length > 0 && h('div', null, h(Small, null, t('browser.refused')),
+          h('ul', { style: S.list }, refused.map(({ place, reason }) => h('li', { key: place, style: S.small }, h(Name, { text: place }), ` (${problem(reason)})`)))),
+        h('div', null, h(Button, { onClick: () => tab.retryStatus() }, t('check-again'))))
+    }
+
     /** The second step of restore and delete. */
     function Confirm({ t, tab, placeOf, confirm, isBusy }) {
       const isDelete = confirm.kind === 'delete'
@@ -1102,7 +1203,8 @@ window.__ModuleLoader__.load({
           : h('div', { style: S.wrap, role: 'group', 'aria-label': t('list.filter') }, choice('here', t('list.here')), choice('all', t('list.all', { count: list.items.length })))),
         isReady && list.maxBytes > 0 && list.totalBytes >= list.maxBytes * NEARLY_FULL && h(Message, { text: t('list.nearly-full'), isError: true }),
         body,
-        isReady && list.maxBytes > 0 && h(Small, null, t('list.size', { used: bytesText(list.totalBytes, t), max: bytesText(list.maxBytes, t) })))
+        isReady && list.maxBytes > 0 && h(Small, null, t('list.size', { used: bytesText(list.totalBytes, t), max: bytesText(list.maxBytes, t) })),
+        h(BrowserNote, { t, tab, browser: status.browser }))
     }
 
     function Source({ t, tab, source }) {
@@ -1261,7 +1363,8 @@ window.__ModuleLoader__.load({
       const { part, isSwitchedOff, warnings } = status
       return h(React.Fragment, null,
         h(Message, { text: t(part === 'off' && !isSwitchedOff ? 'part.refused' : `part.${part}`), isError: part !== 'off' || !isSwitchedOff }, h(Button, { onClick: () => tab.retryStatus() }, t('check-again'))),
-        warnings.length > 0 && h('div', { style: S.box }, h(Small, null, t('part.notes')), warnings.map((warning, index) => h('p', { key: index, style: S.text, lang: 'en' }, shown(warning, MESSAGE_SHOWN)))))
+        warnings.length > 0 && h('div', { style: S.box }, h(Small, null, t('part.notes')), warnings.map((warning, index) => h('p', { key: index, style: S.text, lang: 'en' }, shown(warning, MESSAGE_SHOWN)))),
+        h(BrowserNote, { t, tab, browser: status.browser }))
     }
 
     /**

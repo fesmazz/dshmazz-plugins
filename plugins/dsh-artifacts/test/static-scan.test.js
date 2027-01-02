@@ -31,10 +31,10 @@ test('a file that only reads takes only functions that read', () => {
 
 test('a node module that the list of the file does not name is refused', () => {
   for (const [file, module] of [
-    ['src/tool.js', 'sqlite'], ['src/tool.js', 'v8'], ['src/tool.js', 'dns'], ['src/tool.js', 'crypto'], ['src/store-fs.js', 'sqlite'], ['src/store-fs.js', 'fs/promises'],
+    ['src/tool.js', 'sqlite'], ['src/proxy.js', 'dns'], ['src/preview-server.js', 'dns/promises'], ['src/guard.js', 'fs'], ['src/tool.js', 'child_process'], ['src/tool.js', 'v8'], ['src/tool.js', 'dns'], ['src/tool.js', 'crypto'], ['src/store-fs.js', 'sqlite'], ['src/store-fs.js', 'fs/promises'],
     ['src/store.js', 'timers/promises'], ['src/proxy.js', 'https'], ['index.js', 'path'], ['client.js', 'path'], ['src/store-fs.js', 'f\\u0073'],
   ]) assert.ok(isRefused(`import x from 'node:${module}'`, file), `${file} ${module}`)
-  for (const [file, module] of [['src/store-fs.js', 'timers/promises'], ['src/store.js', 'os'], ['src/proxy.js', 'net']]) assert.ok(!isRefused(`import x from 'node:${module}'`, file), `${file} ${module}`)
+  for (const [file, module] of [['src/store-fs.js', 'timers/promises'], ['src/store.js', 'os'], ['src/proxy.js', 'net'], ['src/proxy.js', 'dns/promises']]) assert.ok(!isRefused(`import x from 'node:${module}'`, file), `${file} ${module}`)
 })
 
 test('a renamed import from a file or network module is refused', () => {
@@ -103,6 +103,19 @@ test('a page with the origin of DSH and a route without a login are refused ever
     assert.ok(isRefused("const sandbox = 'allow-scripts allow-same-origin'", file), file)
     assert.ok(isRefused('ctx.webServer.register(route)', file), file)
   }
+})
+
+test('only the launcher starts a program, and only without a shell', () => {
+  const file = 'src/launcher.js'
+  assert.ok(!isRefused("import { execFile } from 'node:child_process'", file))
+  for (const text of ["import { exec } from 'node:child_process'", "import { execFile, spawn } from 'node:child_process'", "import { execFile as run } from 'node:child_process'", "import { exec as execFile } from 'node:child_process'", "import * as programs from 'node:child_process'", "import programs from 'node:child_process'", "import 'node:child_process'", "const { exec } = require('node:child_process')", "export { execFile } from 'node:child_process'"]) assert.ok(isRefused(text, file), text)
+  for (const other of ['index.js', 'src/guard.js', 'src/proxy.js', 'client.js']) assert.ok(isRefused("import { execFile } from 'node:child_process'", other), other)
+})
+
+test('index.js reads the port of DSH in one place, and nothing else of its web server', () => {
+  const own = "make({ ownPort: () => ctx.get('webServer')?.port, x })"
+  assert.ok(!isRefused(own, 'index.js'))
+  for (const [text, file] of [[own, 'src/routes.js'], [`${own}\n${own}`, 'index.js'], [own.replace('?.port', '?.port.register(x)'), 'index.js'], [own.replace('?.port', '?.ports'), 'index.js'], [own.replace('?.port', '?.register(x)'), 'index.js'], ["ctx.get('webServer')", 'index.js']]) assert.ok(isRefused(text, file), `${file}: ${text}`)
 })
 
 test('programs, workers, packages and loading at run time are refused everywhere', () => {

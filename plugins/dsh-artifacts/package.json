@@ -17,6 +17,7 @@
     "src/*.js",
     "shelf/*",
     "cordis.patch.yml",
+    "setup/tests-profile.patch.yml",
     "locale/*.json",
     "icon.svg",
     "CHANGELOG.md"

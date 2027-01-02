@@ -186,11 +186,40 @@ export function isPageError(value) {
 
 export const STEP_RESULTS = Object.freeze(['pass', 'fail', 'not-run'])
 
-/** A test report before it becomes a page. Draft, as BT-25 is: W4 settles the limits. */
-export function isReport(value) {
-  const isText = (text) => typeof text === 'string' && isStorableText(text)
-  return hasShape(value, ['target', 'steps', 'consoleErrors', 'pictures', 'model', 'versions']) && isText(value.target) && isText(value.model)
-    && isListOf(value.steps, (step) => hasShape(step, ['text', 'result']) && isText(step.text) && STEP_RESULTS.includes(step.result), 200)
-    && isListOf(value.consoleErrors, isText, 200) && isListOf(value.pictures, isImageName, MAX_IMAGES)
-    && isObject(value.versions) && Object.values(value.versions).every(isText)
+/** BT-25: characters and entries of a test report. */
+export const REPORT_LIMITS = Object.freeze({ target: 200, steps: 100, text: 500, evidence: 1000, consoleErrors: 50, consoleError: 500, model: 100 })
+
+/** A text of 1 to `max` characters that can be stored and is not blank. */
+const isReportText = (value, max) => isStorableText(value) && value.length <= max * 2 && [...value].length <= max && value.trim() !== ''
+
+/**
+ * What is wrong with the input of a test report (BT-25 to BT-27). Too long is refused, not cut.
+ * @param {unknown} value - `title`, `target` and `steps`, perhaps `consoleErrors`, `pictures` and `model`.
+ * @returns {{field: string, expected: string}|undefined} for the message `bad-input`.
+ */
+export function reportProblem(value) {
+  const limits = REPORT_LIMITS
+  const textRule = (max) => `a text of 1 to ${max} characters`
+  const problem = (field, expected) => ({ field, expected })
+  if (!hasShape(value, ['title', 'target', 'steps'], ['consoleErrors', 'pictures', 'model'])) return problem('the report', 'an object with title, target and steps, and perhaps consoleErrors, pictures and model')
+  const { title, target, steps, consoleErrors = [], pictures = [], model } = value
+  if (!isNewTitle(title)) return problem('title', 'one line of 1 to 120 characters without hidden ones')
+  if (!isReportText(target, limits.target)) return problem('target', textRule(limits.target))
+  if (!Array.isArray(steps) || steps.length < 1 || steps.length > limits.steps) return problem('steps', `a list of 1 to ${limits.steps}`)
+  for (const [index, step] of steps.entries()) {
+    const field = `steps, number ${index + 1}`
+    if (!hasShape(step, ['text', 'result'], ['evidence'])) return problem(field, '{text, result, evidence}, of which only evidence may be left out')
+    if (!isReportText(step.text, limits.text)) return problem(`${field}, text`, textRule(limits.text))
+    if (!STEP_RESULTS.includes(step.result)) return problem(`${field}, result`, `one of ${STEP_RESULTS.join(', ')}`)
+    if (step.evidence !== undefined && !isReportText(step.evidence, limits.evidence)) return problem(`${field}, evidence`, textRule(limits.evidence))
+    if (step.result === 'pass' && step.evidence === undefined) return problem(`${field}, evidence`, 'given for a step that passed: say what you saw')
+  }
+  if (!isListOf(consoleErrors, (text) => isReportText(text, limits.consoleError), limits.consoleErrors)) return problem('consoleErrors', `a list of at most ${limits.consoleErrors} texts of 1 to ${limits.consoleError} characters`)
+  const isPicture = (picture) => hasShape(picture, ['name', 'path']) && isImageName(picture.name) && isStorableText(picture.path) && picture.path !== '' && picture.path.length <= 4096
+  if (!isListOf(pictures, isPicture, MAX_IMAGES) || !areDistinct(pictures.map(({ name }) => name))) return problem('pictures', `a list of at most ${MAX_IMAGES} {name, path}, each name once, with 1 to 40 characters a-z, 0-9 and -, not - first`)
+  if (model !== undefined && !isReportText(model, limits.model)) return problem('model', textRule(limits.model))
+  return undefined
 }
+
+/** True for the input of a test report. */
+export const isReport = (value) => reportProblem(value) === undefined

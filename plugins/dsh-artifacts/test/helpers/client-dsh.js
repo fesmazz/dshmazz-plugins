@@ -58,7 +58,7 @@ function createClock() {
 export function createHost({ part = 'on', pageAllowed = false, engine = 'webkit', openWays = [] } = {}) {
   const version = (n, more) => ({ n, bytes: 2048, createdAt: '2027-01-01T10:00:00.000Z', by: 'agent', libraries: [], assets: [], ...more })
   const host = {
-    status: { parts: { artifacts: part, browser: 'off', computer: 'off' }, isSwitchedOn: part !== 'off', engine, pageAllowed, openWays, warnings: [] },
+    status: { parts: { artifacts: part, browser: 'off', computer: 'off' }, isSwitchedOn: part !== 'off', browser: null, engine, pageAllowed, openWays, warnings: [] },
     revision: 7,
     maxBytes: 500 * 1024 * 1024,
     totalBytes: 4096,
@@ -73,6 +73,11 @@ export function createHost({ part = 'on', pageAllowed = false, engine = 'webkit'
     add(id, { title = 'Plan', versions = 1, here = true, folder = 'project', kind = 'page', updatedAt = '2027-01-01T10:00:00.000Z' } = {}) {
       host.artifacts.set(id, { id, kind, title, folder, here, updatedAt, versions: Array.from({ length: versions }, (_, index) => version(index + 1)) })
       host.revision++
+    },
+    /** The browser part in a state, with the facts that the host gives then. */
+    setBrowser(state, facts = {}) {
+      host.status.parts.browser = state
+      host.status.browser = { allowedPorts: [], allowedHosts: [], decisions: [], ...facts }
     },
     addVersion(id, more) {
       const { versions } = host.artifacts.get(id)

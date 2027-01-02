@@ -31,6 +31,28 @@ const MESSAGES = Object.freeze({
   'part-off': () => 'This part is off. Switch it on in the settings of the plugin.',
   'asset-refused': ({ name, why }) => `The image ${visible(name, 60)} was refused: ${why}.`,
   'library-unknown': ({ name, why }) => `The library ${visible(name, 60)} cannot be used: ${why}.`,
+
+  // Browser testing (browser-testing.md, section 11).
+  'browser-off': () => 'Browser tests are off in this DSH process. They run in the test profile of the plugin: start that one and open a Session there.',
+  'browser-not-ready': () => 'The browser part is still checking itself. Try again in a few seconds.',
+  'browser-profile': () => 'The switch browser.enabled works only in a DSH profile of its own for tests. Take it out of this profile and put it into the test profile.',
+  'browser-system': () => 'Browser tests need Linux. On this system the part stays off.',
+  'browser-busy': () => 'Another DSH process with the same data folder runs the browser part. Stop that one first.',
+  'browser-test-folder': ({ fix = 'open a Session in the test folder' } = {}) => `Browser tests work only in the test folder: ${fix}.`,
+  'browser-not-found': () => 'No usable browser was found. Install Google Chrome, or set browser.executable to a Chromium that belongs to root or to the user of DSH and that nobody else can change.',
+  'browser-sandbox-missing': ({ isRoot = false } = {}) => (isRoot
+    ? 'The browser has no sandbox when DSH runs as root. Run DSH as a normal user.'
+    : 'The browser cannot use its sandbox. The system must allow user namespaces for it, or Google Chrome must be installed with its own sandbox program. Do not run DSH as root.'),
+  'browser-start-failed': ({ what = 'the browser' } = {}) => `The browser part could not start: ${what} failed. Look at the system, then restart DSH.`,
+  'browser-dsh-port-unknown': () => 'The port of this DSH is not known yet, so nothing is let through. Try again in a few seconds.',
+  'browser-output-folder': () => 'The folder .playwright-mcp of this Session cannot be used: it must be a real folder in a folder that DSH can write, hold only regular files, and stay below 1000 files and 200 MiB. The user should empty or remove it.',
+  'browser-tool-denied': () => 'This tool is not allowed in the test profile. Allowed are artifact, skill, ask_user_question and the browser tools for opening, reading and using a page.',
+  'browser-argument-denied': ({ field = 'an argument', expected = 'left out' } = {}) => `The browser tool was not run: ${visible(field, 60)} must be ${expected}.`,
+  'net-denied': () => 'This address is not allowed. Allowed are the preview address and the ports and hosts of the settings.',
+  'net-own-port': () => 'This port belongs to DSH and is never allowed.',
+  'net-private-address': () => 'This host leads to an address that is not public.',
+  'net-limit': () => 'The connection is over a limit of the filter.',
+  'net-failed': () => 'The host was not found or did not answer.',
 })
 
 /** All codes, in the order of the specification. */

@@ -2,10 +2,10 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { NOTICE } from '../src/tool.js'
-import { createAgent, DSH_VERSIONS } from './fakes/dsh.js'
+import { NOTICE, toolDefinition } from '../src/tool.js'
+import { createAgent, createDsh, DSH_VERSIONS } from './fakes/dsh.js'
 import { startPlugin } from './helpers/plugin.js'
-import { makeHome, placeArtifact, rootOf, treeOf } from './helpers/store.js'
+import { makeHome, openStore, placeArtifact, rootOf, treeOf } from './helpers/store.js'
 
 const create = async (use, options) => (await use({ action: 'create', title: 'Mine', html: '<p>mine</p>' }, options)).value.id
 const ABSENT = 'a'.repeat(16)
@@ -83,3 +83,21 @@ for (const version of DSH_VERSIONS) {
     for (const id of ['../x', '.', '', '/etc/passwd', '__proto__', 'A'.repeat(16)]) assert.equal((await use({ action: 'read', id })).value.code, 'not-found', id)
   })
 }
+
+test('TL-15, BT-28, T13: no preview address for an artifact of another workspace, a damaged one or a Session without a folder', async (t) => {
+  const store = openStore(makeHome(t))
+  const asked = []
+  const dsh = createDsh(DSH_VERSIONS[0])
+  dsh.ctx.tools.register(toolDefinition(store, undefined, { preview: async ({ id, version }) => { asked.push(id); return { ok: true, id, version, url: 'http://x' } }, versions: () => ({ plugin: '1' }) }))
+  const [here, elsewhere] = [makeHome(t), makeHome(t)]
+  const made = async (workspace) => (await store.create({ title: 'x', html: 'x', workspace, sessionId: 's' })).id
+  const [own, other] = [await made(here), await made(elsewhere)]
+  const use = async (id, cwd = here) => (await dsh.call('artifact', { action: 'preview', id }, { agent: createAgent({ cwd }) })).value
+  assert.equal((await use(other)).code, 'not-found')
+  assert.deepEqual(await use(other), await use('a'.repeat(16)))
+  for (const id of ['../x', '', '__proto__']) assert.equal((await use(id)).code, 'not-found')
+  assert.equal((await use(own)).ok, true)
+  assert.equal((await dsh.call('artifact', { action: 'preview', id: own }, { agent: createAgent() })).value.code, 'no-workspace')
+  assert.equal((await dsh.call('artifact', { action: 'preview', id: own })).value.code, 'no-workspace')
+  assert.deepEqual(asked, [own])
+})
