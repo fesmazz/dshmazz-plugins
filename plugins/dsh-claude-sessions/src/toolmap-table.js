@@ -104,6 +104,13 @@ export const DSH_SCHEMAS = deepFreeze({
   },
 })
 
+/**
+ * Another plugin of this repository, which can do part of what the old artifact and
+ * browser tools did. It is never needed. `host.js` looks for it at run time and puts this
+ * name, which is no tool name, beside the tools that the agent sees.
+ */
+export const ARTIFACTS_PLUGIN = '@fesmazz/dsh-artifacts'
+
 /** Targets that this plugin registers itself, so DSH does not list them. */
 export const PLUGIN_TOOLS = Object.freeze(['claude_sessions_links', 'claude_sessions_links_read'])
 
@@ -124,9 +131,10 @@ const JOB_ID = { to: 'job_id', from: ['task_id', 'shell_id', 'bash_id', 'id'] }
  * of `toolmap.js`. `detail` is the line of the "exists under another name" list
  * and `note`, for a result that differs, the line of `toolNotes`. `hintTools`
  * are the DSH tools that `hint` names; the hint is given only when all exist.
+ * `pluginFamily` is the family whose reason is given while `ARTIFACTS_PLUGIN` is there.
  */
 const map = (dsh, family, detail, rest) => ({ disposition: 'map', dsh, family, hint: null, hintTools: [], detail, note: null, build: null, args: [], ...rest })
-const other = (disposition, family, hint = null, { dsh = null, hintTools = [] } = {}) => ({ disposition, dsh, family, hint, hintTools })
+const other = (disposition, family, hint = null, { dsh = null, hintTools = [], pluginFamily = family } = {}) => ({ disposition, dsh, family, hint, hintTools, pluginFamily })
 
 const SUBAGENT_NOTE = '`subagent` returns at once; the child\'s answer arrives later as a notice. There is no `subagent_type` and no model alias.'
 const JOB_NOTE = 'Job ids in the imported history belong to the old session and do not exist here.'
@@ -255,8 +263,8 @@ const NATIVE_NAMES = new Map([['bash', 'Bash'], ['read', 'Read'], ['write', 'Wri
 
 /** MCP families after the exact names, first match wins (3.4). */
 const MCP_FAMILIES = deepFreeze([
-  { tokens: ['artifact', 'artifacts'], row: other('unsupported', 'artifacts') },
-  { tokens: ['browser', 'chrome', 'computer'], row: other('unsupported', 'browser-or-computer-use') },
+  { tokens: ['artifact', 'artifacts'], row: other('unsupported', 'artifacts', null, { pluginFamily: 'artifacts-plugin' }) },
+  { tokens: ['browser', 'chrome', 'computer'], row: other('unsupported', 'browser-or-computer-use', null, { pluginFamily: 'browser-plugin' }) },
   { tokens: ['ios', 'simulator'], row: other('unsupported', 'ios-simulator') },
   { pattern: /^mcp__[0-9a-f]{8}-[0-9a-f-]{27}__/, row: other('unsupported', 'connector') },
   { tokens: ['terminal'], row: other('note', 'terminal', 'Use `terminal_open`, `terminal_send`, `terminal_read`.', { hintTools: ['terminal_open', 'terminal_send', 'terminal_read'] }) },
@@ -320,6 +328,8 @@ export const FAMILY_REASONS = Object.freeze({
   'desktop-host': 'it controls the desktop app, which is not here',
   artifacts: 'there is no artifact store',
   'browser-or-computer-use': 'there is no browser or computer control',
+  'artifacts-plugin': `the old artifacts are not here; the plugin Artifacts (${ARTIFACTS_PLUGIN}) makes new ones with the tool \`artifact\``,
+  'browser-plugin': `there is no browser or computer control in this session; the plugin Artifacts (${ARTIFACTS_PLUGIN}) tests web apps with a browser, in a DSH profile of its own that the user starts`,
   'ios-simulator': 'there is no iOS simulator',
   connector: 'the connector belongs to the original app',
   terminal: 'terminals use other tools',

@@ -26,7 +26,7 @@ import { createListings, createPreviews } from './references.js'
 import { err, isErr, ok } from './result.js'
 import { createSeam } from './store-fs.js'
 import { createStore } from './store.js'
-import { classify, displayName } from './toolmap.js'
+import { classify, displayName, reasonFamily } from './toolmap.js'
 import { areUnchanged, linkGraph, optionsOf, previewTree, readTranscript, recheckTree, scanTranscript, wereSidecarsAsApproved } from './tree.js'
 
 registerCodes('ui', {
@@ -103,9 +103,9 @@ const rulesOf = (pack, mode, config) => ({
 function toolRows(tools, available) {
   let hidden = 0
   return tools.slice(0, MAX_TOOLS).map(({ name, ...tool }) => {
-    const { dsh, family } = classify(name)
+    const { dsh } = classify(name)
     const isSafe = displayName(name, 1) === name
-    return { ...tool, name: isSafe ? name : displayName(name, ++hidden), dsh, family, isAvailable: available === null || available.has(dsh) }
+    return { ...tool, name: isSafe ? name : displayName(name, ++hidden), dsh, family: reasonFamily(name, available), isAvailable: available === null || available.has(dsh) }
   })
 }
 

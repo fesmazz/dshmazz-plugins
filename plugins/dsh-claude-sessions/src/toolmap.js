@@ -12,7 +12,7 @@
  */
 
 import { fence, foldCompatibility } from './fence.js'
-import { DSH_SCHEMAS, FAMILY_REASONS, LIST_TEXT, NOTE_TEXT, STATUS_WORDS, findRow } from './toolmap-table.js'
+import { ARTIFACTS_PLUGIN, DSH_SCHEMAS, FAMILY_REASONS, LIST_TEXT, NOTE_TEXT, STATUS_WORDS, findRow } from './toolmap-table.js'
 
 const SAFE_NAME = /^[A-Za-z0-9_.:-]{1,64}$/
 const TEAMMATE_NAME = /^[a-z][a-z0-9-]{0,31}$/
@@ -84,6 +84,17 @@ export function dshToolFor(claudeTool) {
 /** The hint of a row, unless it names a DSH tool that the agent cannot see. */
 function usableHint(row, available) {
   return available instanceof Set && !row.hintTools.every((tool) => available.has(tool)) ? null : row.hint
+}
+
+/**
+ * The family whose reason is shown for a tool: another one while the plugin Artifacts is
+ * there. Without a list of tools nothing is said about that plugin.
+ * @param {string} name - a tool name of the transcript.
+ * @param {Set<string>|null} available - of `availableTools`.
+ */
+export function reasonFamily(name, available) {
+  const { row } = findRow(typeof name === 'string' ? name : '')
+  return available instanceof Set && available.has(ARTIFACTS_PLUGIN) ? row.pluginFamily ?? row.family : row.family
 }
 
 /** Convert the harmless type drifts of 3.3 rule 1. */
@@ -329,7 +340,8 @@ function inputQuote({ input, config }) {
  * @param {{tsMs?: number|null, config?: object, linked?: Map<string, string>|null,
  *   available?: Set<string>|null, unknownIndex?: number}} ctx - `linked` maps the
  *   linked-session ids confirmed at import to teammate names; `available` holds
- *   the DSH tools of `NAMED_TOOLS` the agent can see (null: trust the table);
+ *   the DSH tools of `NAMED_TOOLS` the agent can see (null: trust the table),
+ *   and `ARTIFACTS_PLUGIN` while that plugin is there;
  *   `unknownIndex` is the `n` of `displayName` for a name that cannot be shown.
  * @returns {object} a `CallMapping` (tool-mapping 2).
  */
@@ -406,7 +418,7 @@ function readStats(stats) {
   let unsafe = 0
   return (Array.isArray(stats) ? stats : []).filter((stat) => typeof stat?.name === 'string').map(({ name, calls }) => {
     if (!SAFE_NAME.test(name)) unsafe++
-    return { shown: displayName(name, unsafe), calls: Number.isSafeInteger(calls) && calls > 0 ? calls : 0, row: findRow(name).row }
+    return { name, shown: displayName(name, unsafe), calls: Number.isSafeInteger(calls) && calls > 0 ? calls : 0, row: findRow(name).row }
   })
 }
 
@@ -434,14 +446,14 @@ export function unavailable(stats, opts) {
   const room = limitOf({ noticeMaxLines: maxLines }, 'noticeMaxLines')
   const missing = []
   const renamed = []
-  for (const { shown, calls, row } of readStats(stats).sort(byUse)) {
+  for (const { name, shown, calls, row } of readStats(stats).sort(byUse)) {
     const mapped = row.disposition === 'map'
     if (mapped && available instanceof Set && !available.has(row.dsh)) {
       missing.push(LIST_TEXT.missing(shown, calls, LIST_TEXT.disabled(row.dsh), null))
     } else if (mapped) {
       renamed.push(LIST_TEXT.renamed(shown, row.dsh, row.detail))
     } else {
-      missing.push(LIST_TEXT.missing(shown, calls, FAMILY_REASONS[row.family], usableHint(row, available)))
+      missing.push(LIST_TEXT.missing(shown, calls, FAMILY_REASONS[reasonFamily(name, available)], usableHint(row, available)))
     }
   }
   return [

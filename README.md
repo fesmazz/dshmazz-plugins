@@ -11,7 +11,7 @@ the `@fesmazz/` scope.
 | Token & Balance | `@fesmazz/dsh-token-balance` | Shows DeepSeek balance, a 6/12/24/48-hour session-vs-all hover comparison and a right-Sidebar usage panel. [Details](docs/token-balance.md). |
 | Delegation Models | `@fesmazz/dsh-delegation-models` | Routes subagent delegations through named model profiles so a requested model is applied instead of inherited. [Configuration](docs/delegation-models.md). |
 | Claude Sessions | `@fesmazz/dsh-claude-sessions` | Continues a Claude Code session in DSH from its transcript, after a preview and your approval. Not released yet. [User guide](docs/claude-sessions.md). |
-| Artifacts | `@fesmazz/dsh-artifacts` | Lets the agent make HTML pages that are kept with their versions, in a right-Sidebar tab. In development: pages stay hidden until a safety test in real browsers has passed; code and download work. [Plan and specifications](docs/artifacts/README.md). |
+| Artifacts | `@fesmazz/dsh-artifacts` | Lets the agent make HTML pages that are kept with their versions, in a right-Sidebar tab, and test web apps with a browser in a DSH profile of its own (Linux, off by default). Not released yet: pages stay hidden until a safety test in real browsers has passed; code, compare, restore and download work. [User guide](docs/artifacts.md). |
 
 ## Install
 
@@ -36,6 +36,8 @@ load its client module.
   Token & Balance plugin.
 - `docs/claude-sessions.md` — user guide of the Claude Sessions plugin; its design
   documents are in `docs/claude-sessions/`.
+- `docs/artifacts.md` — user guide of the Artifacts plugin; its design documents are in
+  `docs/artifacts/`.
 - `docs/mockups/` — UI proposals awaiting owner review (V1.1/V1.2).
 - `AGENTS.md` — rules for agents working in this repository.
 - `pnpm-workspace.yaml` — workspace listing (`plugins/*`).
