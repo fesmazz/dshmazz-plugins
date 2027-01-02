@@ -24,6 +24,8 @@ jobs:
       - run: npm ci --ignore-scripts --no-audit --no-fund
         working-directory: docs/artifacts/evidence/browser-proof/dsh-${{ matrix.version }}
       - run: command -v tcpdump || (sudo apt-get update -q && sudo apt-get install -yq tcpdump)
+      # The image leaves Chrome writable for everyone; the plugin refuses such a browser (BT-5).
+      - run: sudo chmod -R go-w /opt/google && ls -ld /opt/google/chrome /opt/google/chrome/chrome
       - env: { LIVE_SUDO: '1' }
         run: |
           set -o pipefail
