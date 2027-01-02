@@ -151,7 +151,7 @@ bad='browser-output-folder: .playwright-mcp must be a real folder without links,
 [ -w . ] || refuse "$bad"
 if [ -L ${OUTPUT} ] || [ -e ${OUTPUT} ]; then
   [ ! -L ${OUTPUT} ] && [ -d ${OUTPUT} ] || refuse "$bad"
-  other=$(find ${OUTPUT} ! -type d ! -type f) || refuse "$bad"
+  other=$(find ${OUTPUT} ! -type d ! -type f 2>/dev/null) || refuse "$bad"
   [ -z "$other" ] || refuse "$bad"
 fi
 
@@ -322,6 +322,7 @@ export function createBrowserPart({ config, mode, store, documentOf, dataRoot, o
     if (exitCode === 1 && Object.hasOwn(SCRIPT_REFUSALS, refusal)) return failure(refusal, SCRIPT_REFUSALS[refusal])
     const isWithoutSandbox = /no usable sandbox|running as root without --no-sandbox|s(?:et)?uid sandbox|failed to move to new namespace/i.test(errors)
     if (isWithoutSandbox) return failure('browser-sandbox-missing')
+    if (exitCode === 'ENOENT' && !fs.existsSync(testFolder)) return failure('browser-test-folder', SCRIPT_REFUSALS['browser-test-folder'])
     if (exitCode === 'ENOENT') return failure('browser-start-failed', { what: `the program ${OWN_GROUP} of the package util-linux` })
     const isLibraryMissing = exitCode === 127 && /error while loading shared libraries|cannot open shared object/i.test(errors)
     return failure('browser-start-failed', { why: isLate ? 'timeout' : isLibraryMissing ? 'library' : 'exit' })

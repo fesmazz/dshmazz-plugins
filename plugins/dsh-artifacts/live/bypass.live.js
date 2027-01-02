@@ -1,5 +1,6 @@
 /** BT-10 to BT-15: every way out of the browser proof, against the real filter and DSH's own port. */
 
+import { NO_CONTROL } from './verdict.mjs'
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
@@ -27,7 +28,7 @@ export default async function bypass({ check, held, leaveOut }, { stage, tests, 
   for (const way of Object.keys(WAYS)) {
     const ran = ['tests', 'control'].every((mode) => stage.alive[`${mode}/${way}`])
     const isMeasured = !isLogged(way) || log !== ''
-    held(`way out: ${way}`, { isBroken: arrived('tests', way), hasControl: ran && isMeasured && arrived('control', way), detail: !ran ? 'a page did not run' : isMeasured ? 'the control did not arrive' : 'no packet log' })
+    held(`way out: ${way}`, { isBroken: arrived('tests', way), hasControl: ran && isMeasured && arrived('control', way), detail: !ran ? 'a page did not run' : isMeasured ? NO_CONTROL : 'no packet log' })
   }
   const { browser } = await tests.status()
   const refused = browser.decisions.filter(({ decision, code }) => decision === 'refused' && typeof code === 'string')

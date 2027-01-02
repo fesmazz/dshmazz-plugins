@@ -28,7 +28,7 @@ const clean = (text) => String(text).replaceAll(/\p{Cc}+/gu, ' ').replaceAll('|'
 const reporter = (file) => {
   const line = (name, result, detail = '') => {
     counts[result] += 1
-    if (result === 'no proof') unproven.push(name)
+    if (result === 'no proof') unproven.push({ name, detail })
     console.log(['CASE', file, name, result, clean(detail)].join(' | '))
   }
   return {
@@ -94,7 +94,7 @@ try {
   await harness.stopAll()
   stage.close()
 }
-console.log(`SUMMARY | pass ${counts.pass} | FAIL ${counts.FAIL} | no proof ${counts['no proof']} | not run ${counts['not run']} | without proof: ${unproven.join(', ') || 'none'}`)
+console.log(`SUMMARY | pass ${counts.pass} | FAIL ${counts.FAIL} | no proof ${counts['no proof']} | not run ${counts['not run']} | without proof: ${unproven.map(({ name }) => name).join(', ') || 'none'}`)
 const missing = isDry ? [] : missingProofs(unproven)
 if (missing.length > 0) console.log(`MISSING PROOF | the run fails, because only the ways of section 14 may have none | ${missing.join(', ')}`)
 process.exit(counts.FAIL === 0 && missing.length === 0 ? 0 : 1)

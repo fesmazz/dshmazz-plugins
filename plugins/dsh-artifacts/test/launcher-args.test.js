@@ -87,6 +87,12 @@ test('BT-6: it starts only in the test folder, with an output folder that is a r
   fs.symlinkSync('/nowhere', join(output, 'page.png'))
   isRefused()
   fs.rmSync(join(output, 'page.png'))
+  // What `find` says about a folder that it cannot read must not stand before the refusal. Root reads everything.
+  if (process.getuid() !== 0) {
+    fs.mkdirSync(join(output, 'No usable sandbox'), { mode: 0 })
+    isRefused()
+    fs.rmdirSync(join(output, 'No usable sandbox'))
+  }
   fs.writeFileSync(join(output, 'page.png'), '')
   assert.equal(runScript(script, [], { cwd: testFolder }).status, 0)
 })
