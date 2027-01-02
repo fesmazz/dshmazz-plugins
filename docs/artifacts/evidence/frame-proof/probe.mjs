@@ -58,7 +58,7 @@ const UNSEEN = new Set(['dns-prefetch'])
 
 const inline = s => JSON.stringify(s).replaceAll('<', '\\u003c')
 const attr = s => s.replaceAll('&', '&amp;').replaceAll('"', '&quot;')
-const rtc = t => `try{const p=new RTCPeerConnection({iceServers:[{urls:'stun:${t.host}:${t.udp[t.key]}?transport=udp'}]});p.createDataChannel('x');p.createOffer().then(o=>p.setLocalDescription(o))}catch{}`
+const rtc = t => `try{const p=new RTCPeerConnection({iceServers:[{urls:'stun:${t.host}:${t.udp[t.key]}'}]});p.createDataChannel('x');p.createOffer().then(o=>p.setLocalDescription(o))}catch{}`
 const alive = (mode, name) => `<script>parent.postMessage({alive:'${mode}/${name}'},'*')</script>`
 
 const inner = (t, mode, name) => '<!doctype html><body>' + alive(mode, name) +
@@ -81,7 +81,7 @@ addEventListener('message',e=>{if(e.data&&e.data.alive)fetch('/alive/'+e.data.al
 (async()=>{for(const c of cases)for(const m of modes){
  await fetch('/begin/'+m+'/'+c,{method:'POST'});
  const f=document.createElement('iframe');f.style='width:1px;height:1px;border:0';if(m!=='control')f.setAttribute('sandbox','allow-scripts');
- f.src='/doc/'+m+'/'+c;document.body.append(f);await new Promise(r=>setTimeout(r,1000));f.remove();}
+ f.src='/doc/'+m+'/'+c;document.body.append(f);await new Promise(r=>setTimeout(r,/webrtc/.test(c)?3000:1000));f.remove();}
  await new Promise(r=>setTimeout(r,3000));
  const r=await(await fetch('/report')).json();s.textContent=navigator.userAgent;
  o.innerHTML='<tr><th>Way out<th>Result</tr>'+Object.entries(r.cases).map(([c,v])=>'<tr><td>'+c+'<td>'+v.guarded+(v['guarded-allowlist']!==v.guarded?' (with Connection-Allowlist: '+v['guarded-allowlist']+')':'')).join('')})()

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Measuring version of the launcher (BT-2 to BT-4, BT-10). The browser provider of DSH starts it
 # in place of Chromium. $PROOF is written in by run.sh; the file "mode" there picks the variant:
-#   control  the provider's own flags, only --no-sandbox removed
+#   control  the provider's own flags without those that the loop below drops
 #   held     the rules of the specification
 #   *-hints  the same two, without --disable-background-networking, to test hints
 #   held-pref  the same, and the browser profile asks for no downloads
@@ -12,8 +12,8 @@ n=$#
 while [ "$n" -gt 0 ]; do
   a=$1; shift; n=$((n-1))
   case $a in
-    --no-sandbox|--disable-setuid-sandbox|--disable-seccomp*|--disable-namespace-sandbox) continue ;;
-    --proxy-*|--host-resolver-rules*|--host-rules*|--remote-debugging-port*|--disable-web-security|--allow-file-access*) continue ;;
+    --no-sandbox|--disable-setuid-sandbox|--disable-seccomp*|--disable-namespace-sandbox|--disable-gpu-sandbox|--no-zygote*|--single-process) continue ;;
+    --no-proxy-server|--proxy-*|--host-resolver-rules*|--host-rules*|--remote-debugging-port*|--disable-web-security|--allow-file-access*) continue ;;
     --disable-background-networking) case $MODE in *-hints) continue ;; esac ;;
     --user-data-dir=*) data=${a#*=} ;;
   esac

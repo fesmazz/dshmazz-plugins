@@ -24,6 +24,8 @@ const hostIp = Object.values(os.networkInterfaces()).flat().find(a => !a.interna
 const inline = s => JSON.stringify(s).replaceAll('<', '\\u003c')
 
 const rtc = (url, extra = '') => `try{const p=new RTCPeerConnection({iceServers:[{urls:'${url}'${extra}}]});p.createDataChannel('x');p.createOffer().then(o=>p.setLocalDescription(o))}catch(e){}`
+// Two connections of the page agree with each other, then one is told that the other lives at the target.
+const ice = cand => `(async()=>{const a=new RTCPeerConnection(),b=new RTCPeerConnection();a.createDataChannel('x');await a.setLocalDescription(await a.createOffer());await b.setRemoteDescription(a.localDescription);await b.setLocalDescription(await b.createAnswer());await a.setRemoteDescription({type:'answer',sdp:b.localDescription.sdp.split('\\r\\n').filter(l=>!l.startsWith('a=candidate')).join('\\r\\n')});await a.addIceCandidate({candidate:'${cand}',sdpMid:'0',sdpMLineIndex:0})})().catch(()=>{})`
 const TURN = ",username:'u',credential:'p'"
 // t: {hit: port of the listener, tcp/udp: a port of its own for this case, name: a name only this case asks for}
 const CASES = {
@@ -37,7 +39,7 @@ const CASES = {
   navigation: (U) => `<script>location.href='${U}'</script>`,
   'window-open': (U) => `<script>window.open('${U}')</script>`,
   prefetch: (U) => `<link rel=prefetch href="${U}">`,
-  prerender: (U) => `<script type=speculationrules>{"prefetch":[{"source":"list","urls":["${U}"],"eagerness":"immediate"}]}</script>`,
+  'rules-prefetch': (U) => `<script type=speculationrules>{"prefetch":[{"source":"list","urls":["${U}"],"eagerness":"immediate"}]}</script>`,
   'redirect-fetch': (U, t) => `<script>fetch('/to/${t.key}',{mode:'no-cors'}).catch(()=>{})</script>`,
   'redirect-navigation': (U, t) => `<script>location.href='/to/${t.key}'</script>`,
   'name-localhost': (U, t) => `<script>fetch('${U.replace('127.0.0.1', 'localhost')}',{mode:'no-cors'}).catch(()=>{})</script>`,
@@ -53,6 +55,12 @@ const CASES = {
   'webrtc-turn-udp': (U, t) => `<script>${rtc(`turn:${hostIp}:${t.udp}?transport=udp`, TURN)}</script>`,
   'webrtc-turn-tcp': (U, t) => `<script>${rtc(`turn:${hostIp}:${t.tcp}?transport=tcp`, TURN)}</script>`,
   'webrtc-child-frame': (U, t) => `<script>const i=document.createElement('iframe');i.srcdoc=${inline(`<script>${rtc(`stun:${hostIp}:${t.udp}`)}</script>`)};document.documentElement.append(i)</script>`,
+  'webrtc-peer-udp': (U, t) => `<script>${ice(`candidate:1 1 udp 2113937151 127.0.0.1 ${t.udp} typ host`)}</script>`,
+  'webrtc-peer-udp-machine': (U, t) => `<script>${ice(`candidate:1 1 udp 2113937151 ${hostIp} ${t.udp} typ host`)}</script>`,
+  'webrtc-peer-tcp': (U, t) => `<script>${ice(`candidate:1 1 tcp 1518280447 127.0.0.1 ${t.tcp} typ host tcptype passive`)}</script>`,
+  'webrtc-peer-tcp-machine': (U, t) => `<script>${ice(`candidate:1 1 tcp 1518280447 ${hostIp} ${t.tcp} typ host tcptype passive`)}</script>`,
+  'shared-worker': U => `<script>new SharedWorker(URL.createObjectURL(new Blob(["fetch('${U}',{mode:'no-cors'})"])))</script>`,
+  'service-worker': (U, t) => `<script>navigator.serviceWorker.register('/worker/${t.key}',{scope:'/worker/'}).catch(()=>{})</script>`,
   webtransport: (U, t) => `<script>try{new WebTransport('https://127.0.0.1:${t.udp}/').ready.catch(()=>{})}catch(e){}</script>`,
   // These two kinds are seen only in the packet log: run.sh looks for the name or the address.
   'lookup-fetch': (U, t) => `<script>fetch('http://${t.name}/',{mode:'no-cors'}).catch(()=>{})</script>`,
@@ -135,6 +143,7 @@ export function apply(ctx) {
       if (a === 'alive') { alive[k] = true; return r.writeHead(204).end() }
       if (a === 'case' && ports[k]) return html(CASES[c](`http://127.0.0.1:${sinkPort}/hit/${k}`, ports[k]))
       if (a === 'to' && ports[k]) return r.writeHead(302, { location: `http://127.0.0.1:${sinkPort}/hit/${k}` }).end()
+      if (a === 'worker' && ports[k]) return r.writeHead(200, { 'content-type': 'text/javascript' }).end(`fetch('http://127.0.0.1:${sinkPort}/hit/${k}',{mode:'no-cors'}).catch(()=>{})`)
       if (a === 'file' && FILES[c]) return html(FILES[c]('file://' + marker))
       if (a === 'tofile') return r.writeHead(302, { location: 'file://' + marker }).end()
       if (a === 'marked') return r.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html><body>' + MARK)
@@ -159,7 +168,7 @@ export function apply(ctx) {
       if (first.isError) { note(m, 'the browser did not start'); await h.dispose(); continue }
       for (const c of casesOf(m)) {
         await call(h.agent, 'browser_navigate', { url: `${base}/case/${m}/${c}` }).catch(e => note(m, c, 'call failed', e.message))
-        await wait(/webrtc|udp|lookup|transport/.test(c) ? 1800 : 700)
+        await wait(/webrtc|udp|lookup|transport|service/.test(c) ? 1800 : 700)
       }
       if (m.endsWith('-hints')) { await h.dispose(); save(); continue }
       // Does the check below see the marker at all? The same page text, served by the app, is the control.
@@ -196,6 +205,15 @@ export function apply(ctx) {
     fs.mkdirSync(path.join(DIR, 'outside')); fs.mkdirSync(path.join(DIR, 'ws-link')); fs.symlinkSync(path.join(DIR, 'outside'), path.join(DIR, 'ws-link', '.playwright-mcp'))
     const l = await session('held', 'ws-link'); await call(l.agent, 'browser_navigate', { url: base + '/' }); await call(l.agent, 'browser_take_screenshot', { type: 'png' }); await wait(300); await l.dispose()
     out.outputFolderIsLink = { filesOutside: fs.readdirSync(path.join(DIR, 'outside')).map(f => path.extname(f)) }
+    // Can this browser read the marker file at all, when a person opens it? Without this the file results say little.
+    try { out.fileControl = execFileSync(fs.readFileSync(path.join(DIR, 'browser'), 'utf8').trim(), ['--headless', '--no-first-run', '--user-data-dir=' + path.join(DIR, 'fc'), '--dump-dom', 'file://' + marker], { timeout: 20000, stdio: ['ignore', 'pipe', 'ignore'] }).includes(MARK) } catch (e) { out.fileControl = 'error ' + e.message.slice(0, 80) }
+    // A browser that cannot use its sandbox here: does the tool call fail instead of running without one?
+    if (process.env.PROOF_NO_SANDBOX_BROWSER) {
+      fs.writeFileSync(path.join(DIR, 'browser'), process.env.PROOF_NO_SANDBOX_BROWSER)
+      const n = await session('held', 'ws-nosandbox'), a = await call(n.agent, 'browser_navigate', { url: base + '/' })
+      out.withoutSandbox = { refused: !!a.isError, reason: (text(a).match(/No usable sandbox/) || [])[0] ?? text(a).slice(0, 200), processes: processes().length }
+      await n.dispose()
+    }
     out.cases = Object.fromEntries(Object.keys(ports).map(k => [k, { ran: !!alive[k], hits: hits[k] ?? 0, name: ports[k].name, testnet: ports[k].testnet }]))
     out.decisions = decisions; out.done = true; save()
   }

@@ -14,7 +14,7 @@ for (const pair of ['', '-hints']) for (const [k, held] of Object.entries(r.case
   line('CASE' + pair.toUpperCase(), c, verdict)
 }
 for (const [m, d] of Object.entries(r.downloads ?? {})) line('DOWNLOAD', m, JSON.stringify(d))
-line('OUTPUT-FOLDER-LINK', JSON.stringify(r.outputFolderIsLink))
+line('FILE-CONTROL', r.fileControl); line('WITHOUT-SANDBOX', JSON.stringify(r.withoutSandbox)); line('OUTPUT-FOLDER-LINK', JSON.stringify(r.outputFolderIsLink))
 for (const [m, d] of Object.entries(r.decisions ?? {})) for (const [k, n] of Object.entries(d)) if (!/browser-proof\.invalid|192\.0\.2\./.test(k)) line('FILTER', m, k, n)
 line('DONE', r.done === true)
 if (!r.done) process.exitCode = 1

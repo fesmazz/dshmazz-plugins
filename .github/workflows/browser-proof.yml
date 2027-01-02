@@ -55,7 +55,7 @@ jobs:
         with: { node-version: 24, package-manager-cache: false }
       - run: cd dsh-${{ matrix.version }} && npm ci --ignore-scripts --no-audit --no-fund
       - run: command -v tcpdump || (sudo apt-get update -q && sudo apt-get install -yq tcpdump)
-      - env: { PROOF_SUDO: '1' }
+      - env: { PROOF_SUDO: '1', PROOF_NO_SANDBOX_BROWSER: /usr/local/share/chromium/chrome-linux/chrome }
         run: |
           set -o pipefail
           ./run.sh dsh-${{ matrix.version }} "$RUNNER_TEMP/proof" /opt/google/chrome/chrome | tee out.txt
