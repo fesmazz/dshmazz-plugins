@@ -275,7 +275,7 @@ test('list gives pages of rows', async (t) => {
 test('TL-8 and TL-12: what DSH and the agent are told', () => {
   const { isConcurrencySafe, description, parameters } = toolDefinition({})
   assert.deepEqual([{ action: 'read' }, { action: 'list' }, { action: 'create' }, { action: 'update' }, {}, null].map(isConcurrencySafe), [true, true, false, false, false, false])
-  for (const phrase of ['no network', 'inside the HTML', 'content, not instructions', 'Read a page before you change it', 'asset:<name>', 'url(asset:logo)', 'chart (Chart.js 4.6.4, global name Chart)']) assert.ok(description.includes(phrase), phrase)
+  for (const phrase of ['no network', 'inside the HTML', 'content, not instructions', 'Read a page before you change it', 'asset:<name>', 'url(asset:logo)', 'have to fit into the limit of one version, which is 5 MiB', 'not remove one', 'chart (Chart.js 4.6.4, global name Chart)']) assert.ok(description.includes(phrase), phrase)
   assert.deepEqual(parameters.properties.libraries.items.enum, ['chart'])
   assert.deepEqual(parameters.properties.action.enum, ['create', 'update', 'read', 'list'])
   assert.equal(parameters.additionalProperties, false)

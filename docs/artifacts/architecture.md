@@ -29,8 +29,8 @@ One owner for each responsibility. Files are under `plugins/dsh-artifacts/`.
 | Id | Component | Files | Responsibility | May use |
 |---|---|---|---|---|
 | C1 | Store | `src/store.js`, `src/store-fs.js` | Artifacts and versions on disk; the only writer of them | C11; `node:fs` in `store-fs.js` only |
-| C2 | Tool | `src/tool.js` | `artifact`: `create`, `update`, `read`, `list` | C1, C11; C6 in W4, for the preview address |
-| C3 | Page builder | `src/page.js`, `src/shelf.js`, `shelf/` | Turns a version into the safe document; holds the policy text and the list of browser engines that passed the frame proof | Pure; reads `shelf/` only |
+| C2 | Tool | `src/tool.js`, `src/skill.js` | `artifact`: `create`, `update`, `read`, `list`; the skill `write-artifact`, which is text only | C1, C11; C6 in W4, for the preview address |
+| C3 | Page builder | `src/page.js`, `src/page-scripts.js`, `src/shelf.js`, `shelf/` | Turns a version into the safe document, with the two scripts that report page errors; holds the policy text and the list of browser engines that passed the frame proof | Pure; reads `shelf/` only |
 | C4 | Routes | `src/routes.js` | `/api/dsh-artifacts/*` | C1, C3, C11 |
 | C5 | Tab and chat card | `client.js` | What the user sees and presses | C4 over HTTP, DSH slots |
 | C6 | Preview server (W4) | `src/preview-server.js` | Gives versions to the test browser on loopback | C1, C3 |

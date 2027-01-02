@@ -39,7 +39,9 @@ Give \`assets: [{"name": "logo", "path": "images/logo.png"}]\` with a PNG, JPEG,
 - \`<img src="asset:logo" alt="Logo">\`, or in a script \`image.src = 'asset:logo'\`;
 - \`background: url(asset:logo)\` in a style.
 
-The reference must be the whole quoted text, so \`srcset\` with several does not work. Use an image once where you can, because each use repeats its bytes. Draw icons and simple pictures as inline SVG.
+The reference must be the whole quoted text, so \`srcset\` with several does not work. A name that the version does not have is reported as an error of the page. Use an image once where you can, because each use repeats its bytes. Draw icons and simple pictures as inline SVG.
+
+The page and all its images together have one limit, 5 MiB unless the user has set another one, so each image has to be smaller than that. An update can replace an image but not remove one: when an image has to go, make a new artifact without it.
 
 ## Good pages
 

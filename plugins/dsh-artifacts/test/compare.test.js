@@ -80,6 +80,15 @@ test('empty texts, equal texts, and texts without a common line', async () => {
   assert.deepEqual([counts(other), play(other, 'a\nb\nc')], [[3, 2], 'd\ne'])
 })
 
+test('texts that differ only in their line ends say so, also when they are long', async () => {
+  for (const [before, after] of [['a\r\nb\r\n', 'a\nb\n'], ['a\rb', 'a\r\nb'], ['a\n'.repeat(20_000), 'a\r\n'.repeat(20_000)]]) {
+    const tab = await compare(before, after)
+    assert.match(tab.text(), /Version 1 and version 2 differ only in how their lines end/)
+    assert.equal(tab.find('pre').length, 0)
+  }
+  for (const [before, after] of [['a\r\nb', 'a\nc'], ['a', 'a\r\n']]) assert.doesNotMatch((await compare(before, after)).text(), /how their lines end/)
+})
+
 test('random texts: the marks lead from the old text to the new one with the fewest changes', async () => {
   const random = createRandom(7)
   for (let round = 0; round < 60; round++) {

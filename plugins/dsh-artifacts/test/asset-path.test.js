@@ -104,6 +104,40 @@ test('AS-3: a file that is exchanged between check and read is refused', async (
   assert.deepEqual(assets, [{ name: 'a', type: 'png', data: IMAGES.png }])
 })
 
+test('AS-3: a folder that is exchanged before the check and put back after the opening is refused', async (t) => {
+  const workspace = makeHome(t)
+  const outside = makeHome(t)
+  const folder = join(workspace, 'in')
+  const file = join(folder, 'a.png')
+  fs.mkdirSync(folder)
+  for (const place of [folder, outside]) fs.writeFileSync(join(place, 'a.png'), IMAGES.png)
+  let state = 'before'
+  const promises = { ...fs.promises,
+    // The first look at the file, and the opening, see the file outside. The real path is right again.
+    async lstat(path, ...rest) {
+      if (path === file && state === 'before') {
+        fs.renameSync(folder, join(workspace, 'old'))
+        fs.symlinkSync(outside, folder)
+        state = 'out'
+      }
+      return fs.promises.lstat(path, ...rest)
+    },
+    async open(path, ...rest) {
+      const handle = await fs.promises.open(path, ...rest)
+      if (path === file && state === 'out') {
+        fs.rmSync(folder)
+        fs.renameSync(join(workspace, 'old'), folder)
+        state = 'back'
+      }
+      return handle
+    },
+  }
+  const store = openStore(makeHome(t), { backend: { promises, constants: fs.constants } })
+  const result = await store.takeImages(workspace, [{ name: 'a', path: 'in/a.png' }])
+  assert.equal(state, 'back')
+  assert.deepEqual([result.code, result.message], ['asset-refused', 'The image a was refused: it cannot be read, or it changed meanwhile.'])
+})
+
 test('a stopped call reads no more images', async (t) => {
   const store = openStore(makeHome(t), { limits: LIMITS })
   const stop = new AbortController()

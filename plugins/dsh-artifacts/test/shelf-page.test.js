@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import vm from 'node:vm'
-import { buildPage, MAX_IMAGE_TEXT } from '../src/page.js'
+import { buildPage, MAX_IMAGE_NOTES, MAX_IMAGE_TEXT } from '../src/page.js'
 import { registerRoutes } from '../src/routes.js'
 import { createStatus } from '../src/status.js'
 import { readConfig } from '../src/config.js'
@@ -13,6 +13,8 @@ import { image, makeHome, openStore, pageInput } from './helpers/store.js'
 const decode = (text) => text.replaceAll('&quot;', '"').replaceAll('&amp;', '&')
 const innerOf = (page) => decode(/ srcdoc="([^"]*)"/.exec(page)[1])
 const bodyOf = (input) => innerOf(buildPage({ title: 'A', ...input })).replace(/^<!doctype html><script>[^]*?<\/script>/, '')
+/** What the page reports as its first errors. */
+const notesOf = (input) => JSON.parse(/"notes":(\[.*?\])\}\)<\/script>/.exec(innerOf(buildPage({ title: 'A', ...input })))[1])
 const LOGO = { name: 'logo', type: 'png', data: Buffer.from('bytes') }
 const DATA = `data:image/png;base64,${LOGO.data.toString('base64')}`
 
@@ -46,6 +48,25 @@ test('PG-12: a name is replaced in quotes and in url(), and nowhere else', () =>
   assert.equal(bodyOf({ html: '"asset:logo"' }), '"asset:logo"', 'without images nothing changes')
 })
 
+test('PG-12: escaped quotes in a text of a script, and &quot; in url() of an attribute', () => {
+  const script = 'box.innerHTML = "<img src=\\"asset:logo\\">"; other = \'<img src=\\\'asset:logo\\\'>\''
+  const body = bodyOf({ html: script, images: [LOGO] })
+  const context = vm.createContext({ box: {} })
+  vm.runInContext(body, context)
+  assert.deepEqual([context.box.innerHTML, context.other], [`<img src="${DATA}">`, `<img src='${DATA}'>`])
+  assert.equal(bodyOf({ html: '<p style="background:url( &quot;asset:logo&quot; )">', images: [LOGO] }), `<p style="background:url( &quot;${DATA}&quot; )">`)
+  const same = ['"asset:logo\\"', '\\"asset:logo\\\'', '\\\\\\"asset:logo\\\\\\"', '&quot;asset:logo&quot;', 'url(&quot;asset:logo)', 'url(asset:logo&quot;)', 'url(&quot;asset:logo&quot;', 'url(&quot; asset:logo&quot;)']
+  for (const html of same) assert.equal(bodyOf({ html, images: [LOGO] }), html, html)
+})
+
+test('PG-12: an unknown name is told once as an error of the page, and only the first few', () => {
+  assert.deepEqual(notesOf({ html: '"asset:logo" url(asset:logo)', images: [LOGO] }), [])
+  const unknown = (name) => `The image ${name} is not one of this version, so asset:${name} shows nothing.`
+  assert.deepEqual(notesOf({ html: '"asset:lgo" url(asset:lgo) "asset:b"', images: [LOGO], notes: ['first'] }), ['first', unknown('lgo'), unknown('b')])
+  assert.deepEqual(notesOf({ html: '"asset:logo"' }), [unknown('logo')], 'also without any image')
+  assert.equal(notesOf({ html: Array.from({ length: 50_000 }, (_, index) => `"asset:n${index}"`).join('') }).length, MAX_IMAGE_NOTES)
+})
+
 test('PG-12: each image gets its type, and title and libraries are left alone', () => {
   const page = buildPage({ title: '"asset:logo"', html: '"asset:b"', images: [LOGO, { name: 'b', type: 'webp', data: Buffer.from('b') }], libraries: [{ code: '"asset:logo"' }] })
   assert.ok(innerOf(page).endsWith('<script>"asset:logo"</script>"data:image/webp;base64,Yg=="'))
@@ -57,11 +78,12 @@ test('uses of an image that would make the page endless stay as they are', () =>
   const page = buildPage({ title: 'A', html: '"asset:a"'.repeat(100_000), images: [{ name: 'a', type: 'png', data }] })
   assert.ok(page.length < MAX_IMAGE_TEXT + 3_000_000)
   assert.ok(page.includes('&quot;asset:a&quot;') && page.includes('data:image/png'))
+  assert.deepEqual(notesOf({ html: '"asset:a"'.repeat(100), images: [{ name: 'a', type: 'png', data }] }), ['The image a is missing in some places: the page uses its images too often and would become too large.'])
 })
 
 test('a page of many starts of url() takes no long time', () => {
   const start = performance.now()
-  for (const html of ['url('.repeat(1_000_000), `url(${' '.repeat(4_000_000)}`, '"asset:'.repeat(700_000), `url(asset:a${' '.repeat(4_000_000)}`]) buildPage({ title: 'A', html, images: [LOGO] })
+  for (const html of ['url('.repeat(1_000_000), `url(${' '.repeat(4_000_000)}`, '"asset:'.repeat(700_000), `url(asset:a${' '.repeat(4_000_000)}`, '\\'.repeat(4_000_000), 'url(&quot;asset:a'.repeat(200_000)]) buildPage({ title: 'A', html, images: [LOGO] })
   assert.ok(performance.now() - start < 5000)
 })
 

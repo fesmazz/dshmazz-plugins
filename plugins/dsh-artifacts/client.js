@@ -96,6 +96,7 @@ window.__ModuleLoader__.load({
       'compare.with': 'Compare with',
       'compare.what': 'Code of version {from} against version {to}: {removed} lines removed (-), {added} lines added (+).',
       'compare.same': 'The code of version {from} and version {to} is the same. Images and libraries are not compared here.',
+      'compare.line-ends': 'Version {from} and version {to} differ only in how their lines end. The text of the lines is the same.',
       'compare.plain': 'These versions are too long to mark the changes, so you see both, one after the other.',
       'compare.cut': 'Only the first changes are shown.',
       'compare.gap': '… {count} equal lines …',
@@ -210,6 +211,7 @@ window.__ModuleLoader__.load({
       'compare.with': 'Comparar com',
       'compare.what': 'Código da versão {from} em relação à versão {to}: {removed} linhas removidas (-), {added} linhas adicionadas (+).',
       'compare.same': 'O código da versão {from} e o da versão {to} são iguais. Imagens e bibliotecas não são comparadas aqui.',
+      'compare.line-ends': 'A versão {from} e a versão {to} só diferem na forma como as linhas terminam. O texto das linhas é o mesmo.',
       'compare.plain': 'Estas versões são longas demais para marcar as mudanças. Por isso, aparecem as duas, uma depois da outra.',
       'compare.cut': 'Aqui aparecem só as primeiras mudanças.',
       'compare.gap': '… {count} linhas iguais …',
@@ -335,7 +337,7 @@ window.__ModuleLoader__.load({
         .replace(/\[(?=[\s/]*(?:page-errors|artifact-data)|\/?INST\])/gi, '[\\')
         .replace(/<(?=[\s/]*(?:imported-quote|system-reminder|compacted-summary)|\||<\/?SYS>>)/gi, '<\\')
         .replace(/\|>/g, '|\\>')
-        .replace(/^([ \t>*_#-]*)(system|assistant|user|human|developer|tool)([ \t*_]*):/gim, '$1$2$3\\:')
+        .replace(/^([\s>*_#-]*)(system|assistant|user|human|developer|tool)([\s*_]*):/gim, '$1$2$3\\:')
     }
 
     /** The error in a message of the page document, or nothing for any other shape. */
@@ -460,11 +462,14 @@ window.__ModuleLoader__.load({
 
     /**
      * Compare two texts by lines. The work is bounded for every input.
-     * @returns {{isPlain: true, texts: string[], isCut: boolean}|{isPlain: false, added: number, removed: number, isCut: boolean, blocks: {kind: string, text?: string, count?: number}[]}}
-     *   All texts are ready to be shown (TB-17).
+     * @returns {{isPlain: true, texts: string[], isCut: boolean}|{isPlain: false, areLineEnds: boolean, added: number, removed: number, isCut: boolean, blocks: {kind: string, text?: string, count?: number}[]}}
+     *   All texts are ready to be shown (TB-17). `areLineEnds`: nothing else differs, and there are no blocks.
      */
     function compareTexts(before, after) {
       const texts = [before, after]
+      // Such a change cannot be seen in the lines, whatever their number.
+      const [one, two] = texts.map((text) => text.replace(/\r\n?/g, '\n'))
+      if (before !== after && one === two) return { isPlain: false, areLineEnds: true, added: 0, removed: 0, isCut: false, blocks: [] }
       const plain = () => ({ isPlain: true, texts: texts.map((text) => shown(text, SOURCE_SHOWN)), isCut: texts.some((text) => text.length > SOURCE_SHOWN) })
       if (before.length + after.length > COMPARE_BYTES || bytesOf(before) + bytesOf(after) > COMPARE_BYTES) return plain()
       const [from, to] = texts.map((text) => (text === '' ? [] : text.split('\n')))
@@ -487,7 +492,7 @@ window.__ModuleLoader__.load({
         else put('added', to[j++])
       }
       const countOf = (wanted) => runs.reduce((sum, { kind, lines }) => sum + (kind === wanted ? lines.length : 0), 0)
-      const result = { isPlain: false, added: countOf('added'), removed: countOf('removed'), isCut: false, blocks: [] }
+      const result = { isPlain: false, areLineEnds: false, added: countOf('added'), removed: countOf('removed'), isCut: false, blocks: [] }
       if (result.added + result.removed === 0) return result
 
       let room = SOURCE_SHOWN
@@ -1125,7 +1130,7 @@ window.__ModuleLoader__.load({
             return h(React.Fragment, { key: index }, h('strong', null, name), h('pre', { style: S.source, tabIndex: 0, role: 'region', 'aria-label': name }, text))
           }))
       }
-      if (result.blocks.length === 0) return h(React.Fragment, null, choice, h(Message, { text: t('compare.same', { from, to }) }))
+      if (result.blocks.length === 0) return h(React.Fragment, null, choice, h(Message, { text: t(result.areLineEnds ? 'compare.line-ends' : 'compare.same', { from, to }) }))
       return h(React.Fragment, null, choice,
         h(Small, null, t('compare.what', { from, to, added: result.added, removed: result.removed })),
         result.isCut && h(Small, null, t('compare.cut')),

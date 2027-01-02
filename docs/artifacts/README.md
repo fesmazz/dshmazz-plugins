@@ -1,23 +1,24 @@
 # Artifacts and app testing: documentation index
 
-Status: the plan is approved for waves W0 to W2; W3 to W6 wait for approval. Plugin: `@fesmazz/dsh-artifacts` (`plugins/dsh-artifacts/`); W1 (package, contracts, store) and W2 (tool, page document, routes, tab and card) are built and reviewed. No page is shown yet: that waits for the frame proof in real browsers.
+Status: the plan is approved for waves W0 to W3; W4 to W6 wait for approval. Plugin: `@fesmazz/dsh-artifacts` (`plugins/dsh-artifacts/`); W1 (package, contracts, store), W2 (tool, page document, routes, tab and card) and W3 (page errors, charts, images, compare) are built and reviewed. No page is shown yet: that waits for the frame proof in real browsers.
 
 It is meant to let an agent in DeepSeek Harness (DSH) make HTML pages that open inside the harness and keep their versions, test web apps
 with a headless browser, and, if a trial succeeds, operate a separate desktop to test desktop apps.
 
 | Document | Purpose | Status |
 |---|---|---|
-| [plan.md](plan.md) | Plan in waves: what DSH already has, design, security, work packages, owner decisions | Approved for W0 to W2 |
+| [plan.md](plan.md) | Plan in waves: what DSH already has, design, security, work packages, owner decisions | Approved for W0 to W3 |
 | [architecture.md](architecture.md) | Components, flows, trust boundaries, design answers, state ownership | Draft for review |
 | [decisions.md](decisions.md) | Owner decisions and design decisions | Draft for review |
 | [threat-model.md](threat-model.md) | Assets, actors, threats, rest risks | Draft for review |
-| [specs/store-and-tool.md](specs/store-and-tool.md) | Store, tool `artifact`, settings | Draft for review; built in W1 and W2 (images and libraries: W3) |
-| [specs/page-and-tab.md](specs/page-and-tab.md) | Page document, routes, tab, page errors | Draft for review; built in W2, pages hidden until the frame proof |
+| [specs/store-and-tool.md](specs/store-and-tool.md) | Store, tool `artifact`, settings | Draft for review; built in W1 to W3 |
+| [specs/page-and-tab.md](specs/page-and-tab.md) | Page document, routes, tab, page errors | Draft for review; built in W2 and W3, pages hidden until the frame proof |
 | [specs/browser-testing.md](specs/browser-testing.md) | Test browser, filter, guard, report | Short draft until W4 |
 | [specs/computer-testing.md](specs/computer-testing.md) | Separate desktop | Short draft until the trial |
 | [evidence/frame-proof.md](evidence/frame-proof.md) | Which ways out of a page are closed | Tool ready, browser run not done |
 | [evidence/browser-proof.md](evidence/browser-proof.md) | What the browser provider does | Partly measured |
 | [diagrams/svg/](diagrams/svg/) | Diagrams, light and dark ([sources](diagrams/src/)) | Rendered |
+| [retrospectives/wave-3.md](retrospectives/wave-3.md) | What W3 taught | Written |
 | [retrospectives/wave-2.md](retrospectives/wave-2.md) | What W2 taught | Written |
 | [retrospectives/wave-1.md](retrospectives/wave-1.md) | What W0 and W1 taught | Written |
 

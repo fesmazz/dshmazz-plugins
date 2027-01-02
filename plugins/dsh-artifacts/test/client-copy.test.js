@@ -68,6 +68,7 @@ async function textsOf(language) {
   const withSources = (one, two) => (host) => { add(host); host.sources = { 1: one, 2: two } }
   await show('compare', {}, withSources('1\n2\n3\n4\n5\n6', '1\n2\n3\n4\n5\n7'), openCompare)
   await show('compare, the same', {}, withSources('a', 'a'), openCompare)
+  await show('compare, line ends', {}, withSources('a\r\nb', 'a\nb'), openCompare)
   await show('compare, too long', {}, withSources('a\n'.repeat(20_000), 'b'), openCompare)
   await show('compare, cut', {}, withSources('a'.repeat(300_001), 'b'), openCompare)
   await show('libraries and images', {}, (host) => {

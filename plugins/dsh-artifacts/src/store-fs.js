@@ -178,8 +178,9 @@ export function createStoreFiles({ dataRoot, backend = fs, lockWaitMs = LOCK_WAI
    * An image of the workspace, for a copy into a version (AS-2, AS-3).
    *
    * Only the last step of a path may be no link; a folder before it may be one that stays
-   * in the workspace. The place is looked at again after the file is open, because a
-   * folder could have been exchanged for a link in between.
+   * in the workspace. A folder can be exchanged for a link at any moment, and back again.
+   * So after the file is open, its real path has to be the checked one, and the file that
+   * then stands there has to be the open one.
    * @param {string} workspace - a real path.
    * @param {string} path - of the agent, relative to the workspace.
    * @returns {Promise<Buffer>} or a refusal `asset-refused` that says why, without a path.
@@ -201,7 +202,7 @@ export function createStoreFiles({ dataRoot, backend = fs, lockWaitMs = LOCK_WAI
     if (!seen.isFile()) refuse('it is no regular file')
     if (seen.size > FIXED_LIMITS.imageBytes) refuse(`it has ${seen.size} bytes and an image can have ${FIXED_LIMITS.imageBytes}`)
     const isSame = (stats) => stats.dev === seen.dev && stats.ino === seen.ino && stats.size === seen.size
-    const data = await readRegular(file, FIXED_LIMITS.imageBytes, async (stats) => isSame(stats) && await real(file) === file).catch(() => undefined)
+    const data = await readRegular(file, FIXED_LIMITS.imageBytes, async (stats) => isSame(stats) && await real(file) === file && isSame(await api.lstat(file))).catch(() => undefined)
     if (data?.length !== seen.size) refuse('it cannot be read, or it changed meanwhile')
     return data
   }

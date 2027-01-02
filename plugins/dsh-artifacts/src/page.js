@@ -43,23 +43,39 @@ const STYLE = [
 
 /**
  * Where a page names an image: as the whole of a quoted text, or in `url(...)` (PG-12).
- * Groups: the quote and the name, or the start of `url(` and the name.
+ * The quotes may be `\"` inside a text of a script, and `&quot;` inside `url(...)` of an
+ * attribute. A `data:` address has no character that would need such a form itself.
+ * Groups: the quote and the name, or the start of `url(`, its quote or nothing, and the name.
  */
-const IMAGE_RE = /(["'])asset:([a-z0-9][a-z0-9-]{0,39})\1|([uU][rR][lL]\(\s*)asset:([a-z0-9][a-z0-9-]{0,39})(?=\s*\))/g
+const IMAGE_RE = /(\\?["'])asset:([a-z0-9][a-z0-9-]{0,39})\1|([uU][rR][lL]\(\s*)(&quot;|)asset:([a-z0-9][a-z0-9-]{0,39})(?=\4\s*\))/g
 /** Each use of an image repeats its bytes, so a page with many uses must end somewhere. */
 export const MAX_IMAGE_TEXT = 48 * 1024 * 1024
+/** Names of images that a page tells as its errors; the others stay silent. */
+export const MAX_IMAGE_NOTES = 5
 
-/** PG-12. An unknown name stays as it is, and so does a use for which there is no more room. */
+/**
+ * PG-12. An unknown name stays as it is, and so does a use for which there is no more room.
+ * @returns {{html: string, notes: string[]}} one note for each of the first such names.
+ */
 function withImages(html, images) {
-  if (images.length === 0) return html
   const addresses = new Map(images.map(({ name, type, data }) => [name, `data:image/${type};base64,${Buffer.from(data).toString('base64')}`]))
+  const notes = new Map()
   let room = MAX_IMAGE_TEXT
-  return html.replace(IMAGE_RE, (whole, quote, quoted, start, bare) => {
-    const address = addresses.get(quoted ?? bare)
-    if (address === undefined || address.length > room) return whole
+  const replaced = html.replace(IMAGE_RE, (whole, quote, quoted, start, startQuote, bare) => {
+    const name = quoted ?? bare
+    const address = addresses.get(name)
+    if (address === undefined || address.length > room) {
+      if (notes.size < MAX_IMAGE_NOTES) {
+        notes.set(name, address === undefined
+          ? `The image ${name} is not one of this version, so asset:${name} shows nothing.`
+          : `The image ${name} is missing in some places: the page uses its images too often and would become too large.`)
+      }
+      return whole
+    }
     room -= address.length
-    return quote === undefined ? `${start}${address}` : `${quote}${address}${quote}`
+    return quote === undefined ? `${start}${startQuote}${address}` : `${quote}${address}${quote}`
   })
+  return { html: replaced, notes: [...notes.values()] }
 }
 
 /** PG-13. The link to a source map leads nowhere in a page without network. */
@@ -68,11 +84,13 @@ const libraryTag = ({ code }) => `<script>${inScript(code.replace(/^\/\/[#@] sou
 const lineEndsIn = (text) => text.match(/\r\n|\r|\n/g)?.length ?? 0
 
 /** The inner document: our script, the libraries, and the artifact after all line ends of ours. */
-function innerOf({ html, images, libraries, notes }) {
+function innerOf({ html, images, libraries, notes: given }) {
+  const page = withImages(html, images)
+  const notes = [...given, ...page.notes]
   const tags = libraries.map(libraryTag).join('')
   // The number has no line end, so a first try gives the right count.
   const linesBefore = lineEndsIn(errorTag({ linesBefore: 0, notes }) + tags)
-  return `<!doctype html>${errorTag({ linesBefore, notes })}${tags}${withImages(html, images)}`
+  return `<!doctype html>${errorTag({ linesBefore, notes })}${tags}${page.html}`
 }
 
 /**
