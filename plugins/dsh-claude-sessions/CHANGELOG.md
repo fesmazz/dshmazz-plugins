@@ -20,6 +20,7 @@ First version, 0.1.0. How to use it: [docs/claude-sessions.md](../../docs/claude
 - **Gates, off by default.** A limit for added lines, a required line on cost in the brief of a subagent, and a list of models that may not do reviews. A gate whose settings are not valid blocks its own tools and says so.
 - **Ledger.** One private file in the DSH data folder remembers which Sessions continue which transcripts. It holds ids, counts and times, and no text of a session. It can be rebuilt with the slash command. A folder that every user can change is refused; one that only its group can change is used.
 - **DSH 0.3 and 0.4.** The plugin works with the changed Session, tool, Workspace and subagent services of these versions. DSH 0.4 refused to install it before. The tests run a second time with fakes of DSH 0.4, and the whole way was run on 0.2.2-rc.5, 0.3.0-rc.5 and 0.4.0-rc.2 with made-up sessions.
+- **Link to the plugin Artifacts.** For old artifact and browser tools, the preview and the notice of a new Session name `@fesmazz/dsh-artifacts` while that plugin is there. Without it the texts are as before, it is not needed, and old calls are never run.
 
 ### Limits
 

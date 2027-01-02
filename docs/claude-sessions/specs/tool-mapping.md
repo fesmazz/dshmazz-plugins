@@ -129,8 +129,8 @@ Keys not named above are dropped, never forwarded: DSH tool schemas are the cont
 | `^mcp__ccd_session_mgmt__list_events$` | map | linked-session | `claude_sessions_links_read`: `linkedId` ← session_id, sessionId, id; `before` ← before_uuid, before; `limit` |
 | `^mcp__ccd_session_mgmt__search_session_transcripts$` | map | linked-session | `claude_sessions_links_read`: `query` ← query, q; `linkedId` ← session_id when present |
 | `^mcp__ccd_session_mgmt__(archive_session\|stop_session\|set_session_model\|get_usage)$` | unsupported | desktop-host | none: these desktop-only operations are explained, not stubbed (Q5, decided) |
-| token `artifact` or `artifacts` | unsupported | artifacts | none |
-| token `browser`, `chrome` or `computer` | unsupported | browser-or-computer-use | none |
+| token `artifact` or `artifacts` | unsupported | artifacts | none; the reason of section 6 names the plugin Artifacts while it is there |
+| token `browser`, `chrome` or `computer` | unsupported | browser-or-computer-use | none; the same |
 | token `ios` or `simulator` | unsupported | ios-simulator | none |
 | `^mcp__[0-9a-f]{8}-[0-9a-f-]{27}__` (connector by uuid) | unsupported | connector | none |
 | token `terminal` | note | terminal | "Use `terminal_open`, `terminal_send`, `terminal_read`." (argument shapes unknown, so not converted, `Verify`) |
@@ -236,6 +236,8 @@ Tools that exist here under another name or with other arguments:
 Rules: sorted by call count descending then name; at most `noticeMaxLines` lines, then `and {n} more`; `reason` is the family label text (copy deck, [ui.md](ui.md) 8);
 a tool whose DSH target is not in `available` appears in the first list with reason "the DSH tool {dsh} is not enabled here". The text never contains transcript content except tool names.
 
+**The plugin Artifacts** (`@fesmazz/dsh-artifacts`) can do part of what the old artifact and browser tools did. While the agent sees its tool `artifact`, the reasons of these two families name it, in this list and in the preview. `host.js` looks for the tool at each use and tells it from a tool of the same name by its input (`baseVersion` and `replacements`). Nothing is imported or called, the disposition stays `unsupported`, and the notes of section 3.7 stay the same. Without the plugin, without a list of tools, and in the notices of restored linked sessions the reasons are the usual ones.
+
 ## 7. Alternatives kept cheap (Q5, decided: disable and explain)
 
 | Option | Cost | Risk | Switch |
@@ -255,6 +257,7 @@ a tool whose DSH target is not in `available` appears in the first list with rea
 | `test/toolmap-schema.test.js` | The live-schema check of 3.8 (a), (b), (c) |
 | `test/toolmap-results.test.js` | Every row of section 4 (string, null, text, image within and over limit, tool_reference, document, unknown part, error, truncated with and without sidecar) |
 | `test/toolmap-notes.test.js` | The exact note texts of 3.7; `unavailable()` ordering and the line cap; a tool missing from `available` becomes `tool-disabled` |
+| `test/artifacts-plugin.test.js` | The two reasons with the plugin Artifacts, without it, and with a foreign tool of the same name; old calls stay the same notes and nothing runs |
 | `test/toolmap-hostile.test.js` | `__proto__`/`constructor` keys, 1 MB strings, arguments that are arrays or strings, name with newline or backticks or over 64 characters (shown as `unknown tool #n`), family words inside longer tokens (`audio`, `bios`), a note containing `</system-reminder>`, bidi and NUL: output is fenced, capped, and never changes `kind` |
 | `test/toolmap-pure.test.js` | Static: no import except `./fence.js` and the table; no use of `Date.now`, `Math.random`, `process` |
 

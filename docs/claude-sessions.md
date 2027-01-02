@@ -21,7 +21,9 @@ It does:
 It does not:
 
 - change anything in your Claude folders, run `claude`, or read its credentials;
-- run old tool calls again: they are only shown as history;
+- run old tool calls again: they are only shown as history. For old artifact and browser
+  tools, the preview and the new Session name the plugin [Artifacts](artifacts.md) when
+  you have it. It is not needed;
 - run Claude Code hooks, or take over `allow` rules;
 - send anything back: Claude Code does not learn what you did in DSH.
 

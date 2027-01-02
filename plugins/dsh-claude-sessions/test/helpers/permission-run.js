@@ -26,7 +26,22 @@ async function attempt(run) {
 
 const started = (child) => new Promise((resolve, reject) => { child.once('error', reject).once('exit', resolve) })
 
+/**
+ * Node 24 turns `fsync` off as soon as the permission model is on, whatever was granted. It is no
+ * right to a place, so only this refusal is left out here. DSH does not use the permission model.
+ */
+async function allowSync() {
+  const handle = await fs.promises.open(process.argv[1])
+  const kind = Object.getPrototypeOf(handle)
+  await handle.close()
+  const { sync } = kind
+  kind.sync = async function () {
+    try { return await sync.call(this) } catch (error) { if (!/fsync API is disabled/.test(error?.message)) throw error }
+  }
+}
+
 async function main({ world, above, outside }) {
+  await allowSync()
   const { stat } = fs.promises
   let asked = 0
   fs.promises.stat = async (path, ...rest) => {

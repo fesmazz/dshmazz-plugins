@@ -97,14 +97,15 @@ export function runChecks() {
   const nameOf = (file) => relative(REPOSITORY, file)
   const docs = join(REPOSITORY, 'docs/artifacts')
   const plan = readFileSync(join(docs, 'plan.md'), 'utf8')
-  const documents = [...filesBelow(docs, /\.md$/), ...filesBelow(PACKAGE, /\.md$/)]
+  const guide = join(REPOSITORY, 'docs/artifacts.md')
+  const documents = [guide, ...filesBelow(docs, /\.md$/), ...filesBelow(PACKAGE, /\.md$/)]
   for (const file of documents) {
     for (const link of brokenLinks(file)) problems.push(`${nameOf(file)}: broken link ${link}`)
     for (const id of unknownMarkers(readFileSync(file, 'utf8'), plan)) problems.push(`${nameOf(file)}: ${id} is not in the list of the plan`)
   }
   const denyFile = process.env.DSH_ARTIFACTS_DENYLIST
   const denylist = denyFile ? readFileSync(denyFile, 'utf8').split('\n').map((word) => word.trim()).filter(Boolean) : []
-  const texts = [...filesBelow(docs, TEXT_FILE), ...filesBelow(PACKAGE, TEXT_FILE)]
+  const texts = [guide, ...filesBelow(docs, TEXT_FILE), ...filesBelow(PACKAGE, TEXT_FILE)]
   for (const file of texts) for (const problem of hygieneProblems(readFileSync(file, 'utf8'), denylist)) problems.push(`${nameOf(file)}: ${problem}`)
   const messages = commitMessages()
   if (messages === undefined) notes.push('commit messages were not checked: no git history with a branch main')

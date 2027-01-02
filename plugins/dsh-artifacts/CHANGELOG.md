@@ -6,10 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
-First version, 0.1.0, in development. No browser engine has passed the frame proof yet, so no page is shown; source and download work. Plan and specifications: [docs/artifacts](../../docs/artifacts/README.md).
+First version, 0.1.0, in development. No browser engine has passed the frame proof yet, so no page is shown; source and download work. How to use it: [docs/artifacts.md](../../docs/artifacts.md). Plan and specifications: [docs/artifacts](../../docs/artifacts/README.md).
 
 ### Added
 
+- **User guide, acceptance and live check.** The guide explains set-up, every setting and error code, what stays open and how to remove the plugin. The acceptance list names a test for each requirement and threat, and says which have none. `scripts/measure.js` measures size and speed.
 - **Browser tests, in a DSH profile of their own.** Linux only and off by default. `setup/tests-profile.patch.yml` makes the profile: no shell, file or web tool, Sessions and storage apart from the usual DSH. New settings `browser.allowedPorts`, `browser.allowedHosts`, `browser.testFolder` and `browser.executable`; a wrong entry is left out with a note and never opens more.
 - **Guard.** Registered first at every start. In the test profile only `artifact`, `skill`, questions to the user and 22 browser tools may run, for every caller, without file names, paths and other addresses than `http` and `https`, and only for a Session in the test folder. In every other profile the tools of the browser provider are denied.
 - **Start script of the browser.** It keeps the sandbox of Chromium, drops the flags that loosen it, sends all traffic to the filter of the plugin and refuses when its DSH process is gone. Each start checks the browser once, in a process group of its own that ends with it, and says why it cannot be used: no sandbox, a missing library, too slow, or a refusal of the script itself.

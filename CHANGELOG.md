@@ -70,7 +70,12 @@ releases and repository-level changes.
   `@mazz` belongs to someone else). `@fesmazz/dsh-token-balance` 1.2.0 and
   `@fesmazz/dsh-delegation-models` 0.1.1 carry the rename; this branch released
   the delegation rename as 0.3.1 after merging the change.
-- New plugin `@fesmazz/dsh-artifacts`, in development and without effect yet: package, contracts and store ([changelog](plugins/dsh-artifacts/CHANGELOG.md), [plan](docs/artifacts/README.md)).
+- New plugin `@fesmazz/dsh-artifacts`, not released yet: the agent makes HTML pages that are kept
+  with their versions, and tests web apps with a browser in a DSH profile of its own
+  ([changelog](plugins/dsh-artifacts/CHANGELOG.md), [user guide](docs/artifacts.md)). Pages stay hidden
+  until a safety test has passed.
+- `@fesmazz/dsh-claude-sessions` names the plugin Artifacts for old artifact and browser tools while it
+  is there, and the guide of `@fesmazz/dsh-delegation-models` has an example of a visual check.
 
 ## 2026-11-08 — repository 0.2.3
 

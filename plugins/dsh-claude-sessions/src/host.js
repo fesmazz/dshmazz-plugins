@@ -8,7 +8,7 @@
 
 import { cleanLabel } from './display.js'
 import { SESSION_FORMAT_VERSION } from './seed.js'
-import { NAMED_TOOLS } from './toolmap-table.js'
+import { ARTIFACTS_PLUGIN, NAMED_TOOLS } from './toolmap-table.js'
 
 const REQUIRED = Object.freeze({
   sessionPersistence: ['stat', 'create', 'open'],
@@ -141,11 +141,29 @@ export function isTurnOpen(ctx, session) {
 /** The definitions of the tools that an agent sees. DSH 0.3 and 0.4 name the method differently. */
 export const visibleTools = (tools, agent) => (typeof tools.definitions === 'function' ? tools.definitions(agent) : tools.getAll(agent))
 
-/** The DSH tools that history may name and the agent can see; null when unknown. */
+/**
+ * True when the tool `artifact` is the one of the plugin Artifacts of this repository. An
+ * unrelated plugin has a tool of that name too; only ours takes exact replacements on a
+ * base version. The tool is looked at and never called.
+ */
+function hasArtifactsPlugin(tools, agent) {
+  try {
+    const { properties } = tools.get('artifact', agent).parameters
+    return properties.baseVersion !== undefined && properties.replacements !== undefined
+  } catch {
+    return false
+  }
+}
+
+/**
+ * The DSH tools that history may name and the agent can see, and the name of the plugin
+ * Artifacts while it is there; null when unknown.
+ */
 export function availableTools(ctx, agent) {
   try {
     const tools = serviceOf(ctx, 'tools')
-    return new Set(NAMED_TOOLS.filter((name) => tools.get(name, agent) !== undefined))
+    const names = NAMED_TOOLS.filter((name) => tools.get(name, agent) !== undefined)
+    return new Set(hasArtifactsPlugin(tools, agent) ? [...names, ARTIFACTS_PLUGIN] : names)
   } catch {
     return null
   }

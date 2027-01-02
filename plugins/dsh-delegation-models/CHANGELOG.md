@@ -13,6 +13,7 @@
 - The rate card can have a second price for peak hours, as the bundled one has.
 - Auto-configure takes the path of a file, so that "re-apply when the source changes"
   works in the browser too.
+- The guide has an example of a visual check: a profile with a model that takes pictures.
 - The monitor counts the calls without a price, and is there before any profile is.
 
 ### Changed

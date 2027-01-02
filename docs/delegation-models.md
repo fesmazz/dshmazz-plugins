@@ -77,6 +77,41 @@ The original YAML config still works (same row id):
         reasoningEffort: high
 ```
 
+### Example: a visual check by a model that sees pictures
+
+Some models take pictures and some do not. In DSH 0.2.2-rc.5 and 0.4.0-rc.2
+`deepseek-flash` does and `deepseek-v4-pro` does not. So a Session on a model without
+pictures can give the look of a screen to a subagent with a profile for that:
+
+```yaml
+- id: delegation-models
+  name: '@fesmazz/dsh-delegation-models'
+  config:
+    profiles:
+      visual-check:
+        provider: deepseek-account
+        model: deepseek-flash
+```
+
+Use the provider that you are signed in to. Add the profile to those you have; without
+`defaultProfile`, the first one is also the default for every other delegation. Then ask
+the agent, for example:
+
+> Delegate with the profile `visual-check`: read the picture `shots/login-390.png` in this
+> folder. Say what overlaps, is cut off or is hard to read, and quote the text you see.
+> Do not change files.
+
+The subagent works in the same folder and reads the picture with the DSH tool `read_image`.
+Its answer is the word of a model: look at the picture yourself before you rely on it.
+
+This works without any other plugin. The plugin [Artifacts](artifacts.md) can make such
+pictures in its test profile, in the folder `.playwright-mcp` of the test folder.
+That profile has no subagents, on purpose. Copy the picture into an empty folder and open a
+Session of your usual DSH there. **Do not let it work in the test folder:** a tested
+page can leave files there, also an `AGENTS.md`, which DSH reads as instructions for an agent
+that has a shell. Pictures of a page can hold text that tries to instruct the agent, so check
+only pictures of apps that you trust.
+
 ## Rates
 
 A bundled USD snapshot (`per_1m_tokens`) of the
