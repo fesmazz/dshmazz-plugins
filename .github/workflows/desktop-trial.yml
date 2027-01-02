@@ -29,7 +29,12 @@ jobs:
         working-directory: docs/artifacts/evidence/desktop-trial/electron
       - env: { GH_TOKEN: '${{ github.token }}' }
         run: set -o pipefail; $T/setup.sh "$PWD" ${{ matrix.version }} 2>&1 | tee "$RUNNER_TEMP/out.txt"
-      - run: $T/as-dsh.sh podman build -t desk-trial - < $T/Containerfile 2>&1 | tee $RUNNER_TEMP/build.txt | tail -3 | sed 's/^/NOTE | setup | container | /' | tee -a "$RUNNER_TEMP/out.txt"; cat $RUNNER_TEMP/build.txt | grep -v '^Get:\|^Selecting\|^Unpacking\|^Preparing\|^Setting up' | tail -150
+      # Podman without root rights could not build this image here ("cp -p" fails inside), so the
+      # machine's own container service builds it. It runs without root rights all the same.
+      - run: |
+          set -o pipefail
+          docker build -q -t localhost/desk-trial - < $T/Containerfile
+          docker save localhost/desk-trial | $T/as-dsh.sh podman load 2>&1 | tail -1 | sed 's/^/NOTE | setup | container | /' | tee -a "$RUNNER_TEMP/out.txt"
       - run: $T/as-dsh.sh /opt/trial/repo/$T/rights.sh 2>&1 | tee -a "$RUNNER_TEMP/out.txt"
       - run: |
           for way in user box; do

@@ -48,10 +48,6 @@ echo 'dshuser ALL=(root) NOPASSWD: /usr/local/sbin/desk-enter ""' | sudo tee /et
 sudo chmod 440 /etc/sudoers.d/desk && sudo visudo -cqf /etc/sudoers.d/desk
 sudo install -d -o desk -g desk -m 755 /srv/desk-out
 sudo install -d -o dshuser -g dshuser -m 777 /srv/box-out
-# With podman 4.9's overlay and this kernel, "cp -p" fails inside a build. Plain copies work.
-sudo -u dshuser mkdir -p /home/dshuser/.config/containers
-echo '[storage]
-driver = "vfs"' | sudo -u dshuser tee /home/dshuser/.config/containers/storage.conf > /dev/null
 sudo loginctl enable-linger dshuser; sleep 2
 
 echo "NOTE | setup | system | $(. /etc/os-release; echo "$PRETTY_NAME"), kernel $(uname -r), podman $(podman --version | cut -d' ' -f3), $(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo -) = limit on user namespaces"
