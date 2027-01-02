@@ -53,4 +53,6 @@ Searched on 2027-01-01: `grep -rnE "lease" plugins --include=*.js` (no desktop o
 
 ## 6. For the trial to answer
 
+Answered on 2027-01-02 in [desktop-trial.md](../evidence/desktop-trial.md). After a "go", CT-7, CT-8 and section 1 change with it.
+
 Go needs all five actions of WP-50 twice in a row and CT-2 and CT-3 shown. Also: the tool names, V14, and which isolation is simpler.

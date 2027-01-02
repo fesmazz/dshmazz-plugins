@@ -16,6 +16,7 @@ with a headless browser, and, if a trial succeeds, operate a separate desktop to
 | [specs/browser-testing.md](specs/browser-testing.md) | Test browser, filter, guard, report | Approved and built in W4 |
 | [specs/computer-testing.md](specs/computer-testing.md) | Separate desktop | Short draft until the trial |
 | [evidence/frame-proof.md](evidence/frame-proof.md) | Which ways out of a page are closed | Chrome and Firefox on Linux done, Safari not |
+| [evidence/desktop-trial.md](evidence/desktop-trial.md) | Whether an agent can operate a desktop without a screen, apart from DSH | Measured on GitHub's machines; decision open |
 | [evidence/browser-proof.md](evidence/browser-proof.md) | What the browser provider does | Measured on GitHub's machines |
 | [acceptance.md](acceptance.md) | The test for each requirement and threat, what has none, size and speed | Written in W6 |
 | [live-check.md](live-check.md) | Sheet for the check on the owner's computer | Prepared, not done |
