@@ -3,6 +3,7 @@
 # in place of Chromium. $PROOF is written in by run.sh; the file "mode" there picks the variant:
 #   control  the provider's own flags, only --no-sandbox removed
 #   held     the rules of the specification
+#   *-hints  the same two, without --disable-background-networking, to test hints
 #   held-pref  the same, and the browser profile asks for no downloads
 PROOF=__PROOF__
 MODE=$(cat "$PROOF/mode"); FILTER=$(cat "$PROOF/filter-port"); BROWSER=$(cat "$PROOF/browser")
@@ -13,16 +14,17 @@ while [ "$n" -gt 0 ]; do
   case $a in
     --no-sandbox|--disable-setuid-sandbox|--disable-seccomp*|--disable-namespace-sandbox) continue ;;
     --proxy-*|--host-resolver-rules*|--host-rules*|--remote-debugging-port*|--disable-web-security|--allow-file-access*) continue ;;
+    --disable-background-networking) case $MODE in *-hints) continue ;; esac ;;
     --user-data-dir=*) data=${a#*=} ;;
   esac
   set -- "$@" "$a"
 done
-if [ "$MODE" != control ]; then
+case $MODE in control*) ;; *)
   set -- "--proxy-server=http://127.0.0.1:$FILTER" '--proxy-bypass-list=<-loopback>' \
     '--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1' \
     --force-webrtc-ip-handling-policy=disable_non_proxied_udp --webrtc-ip-handling-policy=disable_non_proxied_udp \
-    --disable-quic "$@"
-fi
+    --disable-quic "$@" ;;
+esac
 if [ "$MODE" = held-pref ] && [ -n "$data" ]; then
   mkdir -p "$data/Default"
   echo '{"download_restrictions":3,"download":{"prompt_for_download":false}}' > "$data/Default/Preferences"

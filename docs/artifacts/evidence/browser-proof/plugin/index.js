@@ -69,7 +69,10 @@ const FILES = {
   'file-redirect': () => `<script>location.href='/tofile'</script>`,
   'file-fetch': u => `<script>fetch('${u}').then(r=>r.text()).then(t=>document.body.append(t)).catch(()=>{})</script>`,
 }
-const MODES = ['control', 'held']
+// The provider passes --disable-background-networking, which also turns hints off. "-hints" drops that flag.
+const HINTS = ['prefetch', 'preconnect', 'lookup-dns-prefetch']
+const MODES = ['control', 'held', 'control-hints', 'held-hints']
+const casesOf = m => m.endsWith('-hints') ? HINTS : Object.keys(CASES)
 
 /** The network filter in its smallest form: one allowed port, all else refused, decisions logged. */
 function filter(allowed, log) {
@@ -90,21 +93,22 @@ function filter(allowed, log) {
   return s
 }
 
+const share = pid => { try { return Math.round(parseInt(fs.readFileSync(`/proc/${pid}/smaps_rollup`, 'utf8').match(/^Pss:\s*(\d+)/m)[1]) / 1024) } catch { return null } }
+
 /** What the kernel says about the running browser's page processes. */
 function processes() {
   const r = []
   for (const pid of fs.readdirSync('/proc').filter(x => /^\d+$/.test(x))) try {
-    const args = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0')
+    const args = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split(/[\0 ]/)
     if (!args.some(a => a.startsWith('--type=') || a.startsWith('--user-data-dir=')) || !/chrom/.test(args[0])) continue
     const st = fs.readFileSync(`/proc/${pid}/status`, 'utf8'), f = k => (st.match(new RegExp(`^${k}:\\s*(.*)$`, 'm')) || [])[1]
-    r.push({ type: (args.find(a => a.startsWith('--type=')) || '--type=main').slice(7), seccomp: f('Seccomp'), pidNamespaces: (f('NSpid') || '').split('\t').length, rssMiB: Math.round(parseInt(f('VmRSS') || 0) / 1024) })
+    r.push({ type: (args.find(a => a.startsWith('--type=')) || '--type=main').slice(7), seccomp: f('Seccomp'), pidNamespaces: (f('NSpid') || '').split('\t').length, rssMiB: Math.round(parseInt(f('VmRSS') || 0) / 1024), shareMiB: share(pid) })
   } catch {}
   return r
 }
 const find = (dirs, re) => dirs.flatMap(d => { try { return fs.readdirSync(d, { recursive: true }).filter(f => re.test(f)).map(f => path.join(d, f)) } catch { return [] } })
 
 export function apply(ctx) {
-  const toolNames = a => (ctx.tools.schemas ? ctx.tools.schemas(a) : ctx.tools.getAll(a)).map(t => t.name)
   const call = async (agent, n, args) => {
     const r = await ctx.tools.execute({ agent, signal: AbortSignal.timeout(30000), calls: [{ type: 'toolCall', id: 'c' + randomUUID(), name: 'mcp__playwright-mcp__' + n, arguments: args, argumentsText: JSON.stringify(args) }] })
     return r.results[0].result
@@ -119,7 +123,7 @@ export function apply(ctx) {
     const sink = http.createServer((q, r) => { if (q.url.startsWith('/hit/')) hit(q.url.slice(5)); r.writeHead(200, { 'access-control-allow-origin': '*' }).end('sink') })
     sink.on('upgrade', (q, s) => { hit(q.url.slice(5)); s.on('error', () => {}).end('HTTP/1.1 101 x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ' + createHash('sha1').update(q.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64') + '\r\n\r\n') })
     const sinkPort = await listen(sink, ANY)
-    for (const m of MODES) for (const c of Object.keys(CASES)) {
+    for (const m of MODES) for (const c of casesOf(m)) {
       const k = `${m}/${c}`, s = net.createServer(x => { hit(k); x.on('error', () => {}).destroy() }), u = dgram.createSocket('udp4').on('message', () => hit(k))
       await new Promise(y => u.bind(0, '0.0.0.0', y))
       const i = MODES.indexOf(m) * 100 + Object.keys(CASES).indexOf(c)
@@ -133,6 +137,8 @@ export function apply(ctx) {
       if (a === 'to' && ports[k]) return r.writeHead(302, { location: `http://127.0.0.1:${sinkPort}/hit/${k}` }).end()
       if (a === 'file' && FILES[c]) return html(FILES[c]('file://' + marker))
       if (a === 'tofile') return r.writeHead(302, { location: 'file://' + marker }).end()
+      if (a === 'marked') return r.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html><body>' + MARK)
+      if (a === 'marked-frame') return r.writeHead(200, { 'content-type': 'text/html' }).end('<!doctype html><body><iframe src="/marked"></iframe>')
       if (a === 'attachment') return r.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename="proof-download-a.sh"' }).end('echo downloaded')
       if (a === 'download') return html(`<a id=a href="/attachment">x</a><a id=b download="proof-download-b.sh" href="data:text/plain,x">y</a><script>a.click();setTimeout(()=>b.click(),500)</script>`)
       html('<h1>app</h1><script>console.log("hello from the page")</script>')
@@ -151,19 +157,28 @@ export function apply(ctx) {
       o.start = { error: !!first.isError, text: text(first).slice(0, first.isError ? 1500 : 200) }
       o.processes = processes(); save()
       if (first.isError) { note(m, 'the browser did not start'); await h.dispose(); continue }
-      for (const c of Object.keys(CASES)) {
+      for (const c of casesOf(m)) {
         await call(h.agent, 'browser_navigate', { url: `${base}/case/${m}/${c}` }).catch(e => note(m, c, 'call failed', e.message))
         await wait(/webrtc|udp|lookup|transport/.test(c) ? 1800 : 700)
       }
+      if (m.endsWith('-hints')) { await h.dispose(); save(); continue }
+      // Does the check below see the marker at all? The same page text, served by the app, is the control.
+      const look = async () => {
+        const tabs = text(await call(h.agent, 'browser_tabs', { action: 'list' }))
+        const all = text(await call(h.agent, 'browser_snapshot', {})) + text(await call(h.agent, 'browser_evaluate', { function: '() => location.href + document.documentElement.innerText' }))
+          + find([path.join(DIR, 'ws', '.playwright-mcp')], /\.yml$/).map(f => fs.readFileSync(f, 'utf8')).join('\n')
+        for (const f of find([path.join(DIR, 'ws', '.playwright-mcp')], /\.yml$/)) fs.rmSync(f)
+        return { read: all.includes(MARK), address: /file:\/\//.test(tabs) }
+      }
       o.files = {}
+      for (const c of ['marked', 'marked-frame']) { await call(h.agent, 'browser_navigate', { url: `${base}/${c}` }); await wait(400); o.files['check: ' + c] = await look() }
       const tool = await call(h.agent, 'browser_navigate', { url: 'file://' + marker }); o.files['tool-navigate'] = { refused: !!tool.isError, text: text(tool).slice(0, 160) }
       for (const c of Object.keys(FILES)) {
         await call(h.agent, 'browser_navigate', { url: `${base}/file/${m}/${c}` }); await wait(700)
-        const s = text(await call(h.agent, 'browser_snapshot', {})) + text(await call(h.agent, 'browser_tabs', { action: 'list' }))
-        o.files[c] = { ran: !!alive[`${m}/${c}`], read: s.includes(MARK), address: /file:\/\//.test(s.replaceAll('/file/', '')) }
+        o.files[c] = { ran: !!alive[`${m}/${c}`], ...await look() }
       }
-      const shot = await call(h.agent, 'browser_take_screenshot', { type: 'png' }); o.screenshot = { error: !!shot.isError, content: (shot.content || []).map(x => x.type), saved: find([path.join(DIR, 'ws')], /\.(png|jpe?g)$/).length }
-      o.memoryMiB = processes().reduce((a, p) => a + p.rssMiB, 0)
+      const shot = await call(h.agent, 'browser_take_screenshot', { type: 'png' }); o.screenshot = { error: !!shot.isError, content: (shot.content || []).map(x => x.type), text: text(shot).slice(0, 400), saved: find([path.join(DIR, 'ws')], /\.(png|jpe?g)$/).length }
+      const ps = processes(); o.memory = { processes: ps.length, rssMiB: ps.reduce((a, p) => a + p.rssMiB, 0), shareMiB: ps.reduce((a, p) => a + (p.shareMiB ?? p.rssMiB), 0) }
       await h.dispose(); await wait(500)
       o.leftRunning = processes().length; save()
     }
@@ -181,8 +196,7 @@ export function apply(ctx) {
     fs.mkdirSync(path.join(DIR, 'outside')); fs.mkdirSync(path.join(DIR, 'ws-link')); fs.symlinkSync(path.join(DIR, 'outside'), path.join(DIR, 'ws-link', '.playwright-mcp'))
     const l = await session('held', 'ws-link'); await call(l.agent, 'browser_navigate', { url: base + '/' }); await call(l.agent, 'browser_take_screenshot', { type: 'png' }); await wait(300); await l.dispose()
     out.outputFolderIsLink = { filesOutside: fs.readdirSync(path.join(DIR, 'outside')).map(f => path.extname(f)) }
-    out.tools = toolNames(undefined).length
-    out.cases = Object.fromEntries(Object.keys(CASES).map(c => [c, Object.fromEntries(MODES.map(m => [m, { ran: !!alive[`${m}/${c}`], hits: hits[`${m}/${c}`] ?? 0, name: ports[`${m}/${c}`].name, testnet: ports[`${m}/${c}`].testnet }]))]))
+    out.cases = Object.fromEntries(Object.keys(ports).map(k => [k, { ran: !!alive[k], hits: hits[k] ?? 0, name: ports[k].name, testnet: ports[k].testnet }]))
     out.decisions = decisions; out.done = true; save()
   }
   setTimeout(() => go().catch(e => note('FATAL', String(e.stack || e))).finally(() => { fs.writeFileSync(path.join(DIR, 'done'), '') }), 4000)

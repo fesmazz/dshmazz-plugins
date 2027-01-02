@@ -6,15 +6,15 @@ show() { for k in kernel.apparmor_restrict_unprivileged_userns kernel.unprivileg
 try() { # label, browser, extra flags
   local label=$1 b=$2; shift 2; local d; d=$(mktemp -d)
   "$b" --headless --disable-gpu --no-first-run --user-data-dir="$d" --remote-debugging-port=0 "$@" 'data:text/html,<p>x' > "$d/log" 2>&1 & local pid=$!
-  sleep 4; local state='did not start' detail=''
-  if kill -0 $pid 2>/dev/null; then
-    state=started
-    for p in $(pgrep -f -- "--type=renderer.*" ); do
+  local state='did not start' detail='' p
+  for _ in $(seq 1 24); do # started means: a page process exists
+    sleep .5; kill -0 $pid 2>/dev/null || break
+    p=$(pgrep -f -- '--type=renderer' | head -1); [ -n "$p" ] || continue
+    sleep .5; state=started
       detail="seccomp=$(awk '/^Seccomp:/{print $2}' /proc/$p/status) pid-namespaces=$(awk '/^NSpid:/{print NF-1}' /proc/$p/status) no-new-privs=$(awk '/^NoNewPrivs:/{print $2}' /proc/$p/status)"; break
-    done
-  fi
+  done
   echo "SANDBOX | $label | $state | $detail | $(grep -iE 'sandbox|namespace' "$d/log" | head -1 | cut -c1-220)"
-  kill $pid 2>/dev/null; wait $pid 2>/dev/null; rm -rf "$d"
+  kill $pid 2>/dev/null; wait $pid 2>/dev/null; pkill -f -- "--user-data-dir=$d" 2>/dev/null; sleep .5; rm -rf "$d"
 }
 echo "SYSTEM | $(. /etc/os-release; echo "$PRETTY_NAME") | $(uname -r) | $(show)"
 before_a=$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null); before_n=$(sysctl -n user.max_user_namespaces)
