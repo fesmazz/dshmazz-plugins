@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { errorOf, openPage } from './helpers/client-errors.js'
 import { ID, OTHER_ID, createHost, settle, start } from './helpers/client-dsh.js'
 import { textOf } from './helpers/client-react.js'
 
@@ -290,4 +291,17 @@ test('an error of the code view stays with its button while the text is asked fo
   await settle()
   assert.equal(source.count(), 3, 'asked again, and the answer is on its way')
   assert.equal(tab.has('button', 'Try again'), true)
+})
+
+test('TB-18: the steps of page errors keep the focus on the screen, and a new error does not move it', async () => {
+  const tab = await openPage({ answer: false })
+  tab.root.focus(tab.find('button', 'Code')[0])
+  await tab.say(errorOf('x'))
+  assert.equal(textOf(tab.root.focused()), 'Code')
+  await tab.press('Review errors')
+  assert.equal(tab.root.focused().props['aria-label'], 'Text for the message box')
+  await tab.press('Add to message')
+  assert.equal(textOf(tab.root.focused()), 'Add to message')
+  await tab.press('Close')
+  assert.equal(textOf(tab.root.focused()), 'Review errors')
 })

@@ -11,7 +11,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { failure } from './codes.js'
 import {
-  artifactBytes, FORMAT, formatMeta, IMAGE_TYPES, isArtifactId, isImageName, isLibraryList, isSameContent, isSessionId, isNewTitle, isStorableText, isWorkspace, KINDS, versionBytes,
+  artifactBytes, FORMAT, formatMeta, IMAGE_TYPES, imageTypeOf, isArtifactId, isImageName, isLibraryList, isSameContent, isSessionId, isNewTitle, isStorableText, isWorkspace, KINDS, versionBytes,
 } from './model.js'
 import { ok } from './result.js'
 import { createStoreFiles, Refusal, sha256 } from './store-fs.js'
@@ -153,6 +153,12 @@ export function createStore({ dataRoot, limits, now = Date.now, backend, lockWai
     return { id: meta.id, kind: meta.kind, title: meta.title, version: latest.n, bytes: versionBytes(latest) }
   }
 
+  /** What a write answers: also the libraries and images, because an update keeps those of its base. */
+  const describeWritten = (meta) => {
+    const { libraries, assets } = meta.versions.at(-1)
+    return { ...describe(meta), libraries, assets: assets.map(({ name, type, bytes }) => ({ name, type, bytes })) }
+  }
+
   /** The bytes of an image that a version already has. */
   const loadImage = async (root, id, n, image) => ({ file: fileOf(image), data: await files.readVersionFile(root, id, n, image, fileOf(image)) })
   const loadPage = (root, id, { n, bytes, sha256: hash }) => files.readVersionFile(root, id, n, { bytes, sha256: hash })
@@ -177,7 +183,7 @@ export function createStore({ dataRoot, limits, now = Date.now, backend, lockWai
   async function addVersion(root, sizes, meta, { next, title = meta.title, load }, assertGoOn) {
     const latest = meta.versions.at(-1)
     const isNew = next !== undefined && !(isSameContent(next, latest) && await isIntact(root, meta.id, latest))
-    if (!isNew && title === meta.title) return { ...describe(meta), unchanged: true }
+    if (!isNew && title === meta.title) return { ...describeWritten(meta), unchanged: true }
     const time = new Date(now()).toISOString()
     const changed = { ...meta, title, updatedAt: time }
     if (isNew) {
@@ -191,7 +197,7 @@ export function createStore({ dataRoot, limits, now = Date.now, backend, lockWai
       await files.commitMeta(root, changed, assertGoOn)
     }
     changes += 1
-    return describe(changed)
+    return describeWritten(changed)
   }
 
   function assertBase(meta, baseVersion) {
@@ -205,7 +211,7 @@ export function createStore({ dataRoot, limits, now = Date.now, backend, lockWai
      * @param {{title: string, html: string, workspace: string, sessionId: string, kind?: string, libraries?: object[], assets?: object[]}} input -
      *   `assets` are `{name, type, data}`; whoever calls has checked the bytes.
      * @param {{signal?: AbortSignal}} [options]
-     * @returns {Promise<object>} `id`, `kind`, `title`, `version`, `bytes`.
+     * @returns {Promise<object>} `id`, `kind`, `title`, `version`, `bytes`, `libraries` and `assets` (name, type, bytes).
      */
     create(input, { signal } = {}) {
       return write(async () => {
@@ -227,7 +233,7 @@ export function createStore({ dataRoot, limits, now = Date.now, backend, lockWai
           assertRoom(sizes, meta)
           await files.commitArtifact(root, meta, { page, images: images.map((image) => ({ file: fileOf(image), data: image.data })) }, assertGoOn)
           changes += 1
-          return describe(meta)
+          return describeWritten(meta)
         })
       })
     },
@@ -311,13 +317,15 @@ export function createStore({ dataRoot, limits, now = Date.now, backend, lockWai
 
     /**
      * The page of one version, the latest without `version`.
+     * @param {{id: string, version?: number, withImages?: boolean}} input - `withImages` adds
+     *   `images` (name, type, data), which makes a version with a damaged image unreadable.
      * @returns {Promise<object>} `id`, `kind`, `title`, `version`, `latest`, `html`,
      *   `bytes` of page and images, `libraries` and `assets` (name, type, bytes, sha256).
      */
     read(input) {
       return look(async () => {
         assertInput(input)
-        const { id, version } = input
+        const { id, version, withImages = false } = input
         assertId(id)
         assertField(version === undefined || typeof version === 'number', 'version', 'the number of a version')
         const root = await existingRoot()
@@ -326,7 +334,9 @@ export function createStore({ dataRoot, limits, now = Date.now, backend, lockWai
         if (entry === undefined) throw new Refusal('not-found')
         const html = (await loadPage(root, id, entry)).toString('utf8')
         const { kind, title, versions } = meta
-        return { id, kind, title, version: entry.n, latest: versions.length, html, bytes: versionBytes(entry), libraries: entry.libraries, assets: entry.assets }
+        const images = []
+        if (withImages) for (const image of entry.assets) images.push({ name: image.name, type: image.type, data: (await loadImage(root, id, entry.n, image)).data })
+        return { ...(withImages && { images }), id, kind, title, version: entry.n, latest: versions.length, html, bytes: versionBytes(entry), libraries: entry.libraries, assets: entry.assets }
       })
     },
 
@@ -386,6 +396,31 @@ export function createStore({ dataRoot, limits, now = Date.now, backend, lockWai
         if (!isWorkspace(workspace)) throw new Refusal('no-workspace')
         return { workspace }
       }, 'no-workspace')
+    },
+
+    /**
+     * Images of a workspace as `create` and `update` take them (AS-1 to AS-4). It stops as
+     * soon as they are together more than a version can hold, so a long list fills no memory.
+     * @param {string} workspace - of `workspaceOf`.
+     * @param {Array<{name: string, path: string}>} list
+     * @param {{signal?: AbortSignal}} [options]
+     * @returns {Promise<object>} `assets`: name, type and data, or the refusal of the first one that cannot be taken.
+     */
+    takeImages(workspace, list, { signal } = {}) {
+      return answer(async () => {
+        const assets = []
+        let size = 0
+        for (const { name, path } of list) {
+          if (signal?.aborted) throw new Refusal('cancelled')
+          const data = await files.readWorkspaceImage(workspace, path, name)
+          const type = imageTypeOf(data)
+          if (type === undefined) throw new Refusal('asset-refused', { name, why: 'its content is no PNG, JPEG, WebP or GIF' })
+          size += data.length
+          if (size > limits.versionBytes) throw new Refusal('too-large', { what: 'The list of images', size, limit: limits.versionBytes })
+          assets.push({ name, type, data })
+        }
+        return { assets }
+      }, 'write-failed')
     },
 
     /** The change number of this start (ST-18). */

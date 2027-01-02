@@ -80,10 +80,11 @@ for (const version of DSH_VERSIONS) {
     assert.deepEqual(await jsonOf(await post('restore', { id, version: 1, baseVersion: 2 })), { status: 200, body: { id, version: 3 } })
     const { body } = await jsonOf(await get(`meta?id=${id}`))
     for (const time of [body.createdAt, body.updatedAt, ...body.versions.map(({ createdAt }) => createdAt)]) assert.match(time, ISO_RE)
+    const bare = { libraries: [], assets: [], isTimed: true }
     const timeless = body.versions.map(({ createdAt, ...rest }) => ({ ...rest, isTimed: createdAt !== undefined }))
     assert.deepEqual([{ ...body, createdAt: 0, updatedAt: 0, versions: 0 }, timeless], [
       { id, kind: 'page', title: 'Sales', folder: 'project', createdAt: 0, updatedAt: 0, versions: 0 },
-      [{ n: 1, bytes: 21, by: 'agent', isTimed: true }, { n: 2, bytes: 3, by: 'agent', isTimed: true }, { n: 3, bytes: 21, by: 'user', restoredFrom: 1, isTimed: true }],
+      [{ n: 1, bytes: 21, by: 'agent', ...bare }, { n: 2, bytes: 3, by: 'agent', ...bare }, { n: 3, bytes: 21, by: 'user', restoredFrom: 1, ...bare }],
     ])
     assert.equal(await (await get(`source?id=${id}&v=1`)).text(), html)
     assert.equal(await (await get(`source?id=${id}&v=2`)).text(), 'two')

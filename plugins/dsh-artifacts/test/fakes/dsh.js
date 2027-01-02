@@ -292,7 +292,11 @@ export function createDsh(version, { agents = [] } = {}) {
     logger: { info() {}, error() {}, warn(text) { warnings.push(text) } },
   }
   return {
-    ctx: { ...services, get: (name) => services[name], effect, on: () => effect(() => () => {}) },
+    ctx: {
+      ...services, get: (name) => services[name], effect, on: () => effect(() => () => {}),
+      /** Runs `start` once all services are there, with a context that may use them; here they are there or never come. */
+      inject(names, start) { if (names.every((name) => services[name] !== undefined)) start(services) },
+    },
     call: tools.call,
     request: connection.request,
     warnings,

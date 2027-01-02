@@ -44,7 +44,9 @@ test('PG-14: the line is outside the frame, before it, and only our script hides
   assert.ok(page.indexOf('id="line"') < page.indexOf('<iframe'))
   // Without the script nothing else hides it.
   assert.ok(!/<p id="line"[^>]*(?:hidden|style)/.test(page))
-  assert.deepEqual([...outside.matchAll(/<script>(.*?)<\/script>/g)].map(([, code]) => code), ["if(window.parent!==window)document.getElementById('line').hidden=true"])
+  const [hider, relay, ...more] = [...outside.matchAll(/<script>([^]*?)<\/script>/g)].map(([, code]) => code)
+  assert.ok(relay.includes('relayScript') && !relay.includes('hidden') && more.length === 0)
+  assert.deepEqual([hider], ["if(window.parent!==window)document.getElementById('line').hidden=true"])
   assert.match(page, /body\{[^}]*overflow:hidden/)
 })
 

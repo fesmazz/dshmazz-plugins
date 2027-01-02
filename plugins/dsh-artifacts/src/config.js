@@ -21,6 +21,7 @@ const SETTINGS = Object.freeze({
 export const FIXED_LIMITS = Object.freeze({
   artifacts: 1000,
   imagesPerVersion: MAX_IMAGES,
+  imageBytes: 5 * MIB,
   replacementsPerUpdate: 50,
   readCharacters: 20_000,
   maxReadCharacters: 50_000,

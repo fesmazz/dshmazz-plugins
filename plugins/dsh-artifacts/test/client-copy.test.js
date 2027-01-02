@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { CODES } from '../src/codes.js'
+import { errorOf, openPage } from './helpers/client-errors.js'
 import { ID, OTHER_ID, createHost, resultOf, runningCall, start } from './helpers/client-dsh.js'
 
 const SOURCE = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
@@ -60,6 +61,31 @@ async function textsOf(language) {
   for (const code of ['damaged', 'newer-format']) await show(code, {}, (host) => { host.failures.meta = { code, status: 409 } }, open)
   await show('store full', {}, (host) => { host.totalBytes = host.maxBytes })
   await show('page', { pageAllowed: true, openWays: ['preconnect', 'webrtc'] }, add, open)
+  const openCompare = async (tab) => {
+    await open(tab)
+    await tab.press(language === 'en' ? 'Compare' : 'Comparar')
+  }
+  const withSources = (one, two) => (host) => { add(host); host.sources = { 1: one, 2: two } }
+  await show('compare', {}, withSources('1\n2\n3\n4\n5\n6', '1\n2\n3\n4\n5\n7'), openCompare)
+  await show('compare, the same', {}, withSources('a', 'a'), openCompare)
+  await show('compare, too long', {}, withSources('a\n'.repeat(20_000), 'b'), openCompare)
+  await show('compare, cut', {}, withSources('a'.repeat(300_001), 'b'), openCompare)
+  await show('libraries and images', {}, (host) => {
+    add(host)
+    Object.assign(host.artifacts.get(ID).versions[1], { libraries: [{ name: 'chart', version: '4.6.4' }], assets: [{ name: 'logo', type: 'png', bytes: 2048 }] })
+  }, open)
+  const word = (en, pt) => (language === 'en' ? en : pt)
+  for (const answer of [true, false]) {
+    const tab = await openPage({ language, answer })
+    await tab.say(errorOf('x'))
+    texts.errors = tab.text()
+    await tab.press(word('Review errors', 'Ver erros'))
+    texts.review = tab.text()
+    await tab.press(word('Add to message', 'Adicionar à mensagem'))
+    texts[answer ? 'added' : 'refused quote'] = tab.text()
+    if (!answer) await tab.press(word('Copy', 'Copiar'))
+    if (!answer) texts['not copied'] = tab.text()
+  }
   const host = createHost()
   add(host)
   const dsh = await start({ host, language })
@@ -78,7 +104,7 @@ test('every state has a text in both languages, and no key shows through', async
   for (const [name, text] of Object.entries(en)) {
     assert.ok(text.length > 5, name)
     assert.notEqual(pt[name], text, name)
-    for (const shown of [text, pt[name]]) assert.doesNotMatch(shown, /\b(?:part|engine|list|row|error|card|page|version)\.[a-z]|\{\w+\}/, name)
+    for (const shown of [text, pt[name]]) assert.doesNotMatch(shown, /\b(?:part|engine|list|row|errors?|card|page|version|compare|view)\.[a-z]|\{\w+\}/, name)
   }
   assert.equal(new Set(Object.values(en)).size, Object.keys(en).length, 'no two states look the same')
 })

@@ -58,5 +58,5 @@ test('an unknown key is named in one clean line and ignored', () => {
 test('the limits of the store are bytes and counts', () => {
   assert.deepEqual(storeLimits(readConfig({}).config), { versionBytes: 5 * MIB, versions: 50, storeBytes: 500 * MIB, artifacts: 1000, images: 20 })
   assert.deepEqual(storeLimits(readConfig({ 'artifacts.maxVersionMiB': 1, 'artifacts.maxVersions': 5, 'artifacts.maxStoreMiB': 50 }).config), { versionBytes: MIB, versions: 5, storeBytes: 50 * MIB, artifacts: 1000, images: 20 })
-  assert.deepEqual(FIXED_LIMITS, { artifacts: 1000, imagesPerVersion: 20, replacementsPerUpdate: 50, readCharacters: 20000, maxReadCharacters: 50000, listRows: 50, maxListRows: 100 })
+  assert.deepEqual(FIXED_LIMITS, { artifacts: 1000, imagesPerVersion: 20, imageBytes: 5 * MIB, replacementsPerUpdate: 50, readCharacters: 20000, maxReadCharacters: 50000, listRows: 50, maxListRows: 100 })
 })

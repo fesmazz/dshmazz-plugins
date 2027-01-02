@@ -5,6 +5,7 @@
 
 import { readConfig, storeLimits } from './src/config.js'
 import { registerRoutes } from './src/routes.js'
+import { SKILL } from './src/skill.js'
 import { createStatus } from './src/status.js'
 import { createStore, dataRootOf } from './src/store.js'
 import { toolDefinition } from './src/tool.js'
@@ -34,13 +35,26 @@ function startArtifacts(ctx, parts, warn) {
   }
   try {
     registerRoutes(ctx, parts)
-    return true
   } catch {
     removeTool()
     parts.status.setArtifacts('off', 'DSH did not accept the routes of the plugin, so the part is off.')
     warn('DSH did not accept the routes, so the part is off')
     return false
   }
+  addSkill(ctx, warn)
+  return true
+}
+
+/**
+ * The skill "how to write an artifact". A DSH without skills works too, because the
+ * description of the tool holds what an agent must know.
+ */
+function addSkill(ctx, warn) {
+  const failed = () => warn('DSH did not accept the skill of the plugin; the tool works without it')
+  try {
+    // Runs when the service is there, which can be later, and never in a profile without it.
+    ctx.inject(['skills'], (inner) => { try { inner.skills.register(SKILL) } catch { failed() } })
+  } catch { failed() }
 }
 
 /**
