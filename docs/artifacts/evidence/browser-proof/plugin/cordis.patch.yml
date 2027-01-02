@@ -1,0 +1,12 @@
+- insert:
+    - id: browser-use
+      name: '@deepseek-ai/dsh-browser-use'
+    - id: pw-provider
+      name: '@deepseek-ai/dsh-experimental-browser-use-playwright-mcp'
+      config:
+        mode: launch
+        headless: true
+        executablePath: __PROOF__/launcher.sh
+    - id: probe-browser
+      name: 'probe-browser'
+      inject: [tools, agents, browserUse]

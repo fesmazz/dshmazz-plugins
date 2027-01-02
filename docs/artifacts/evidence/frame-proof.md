@@ -2,7 +2,7 @@
 
 Question: which ways out does the two-frame page document stop, and which stay open?
 
-**State on 2027-01-01: the tool is ready, the browser run is not done.** The environment where this was written does not allow a browser to be installed. No result below comes from a browser. Until the run exists, every way out counts as open, as the plan says, and WP-02 is not complete.
+**State on 2027-01-02: run in Chrome and Firefox on Linux; Safari is not run.** The run on the owner's Mac and phone is still the gate for M1, and the list of proven engines stays empty until then.
 
 ## What was checked here
 
@@ -10,7 +10,8 @@ Question: which ways out does the two-frame page document stop, and which stay o
 |---|---|
 | `node probe.mjs --self-test` (Node 22): every guarded page has the rules in its header and one inner frame with its own `sandbox`; each counter moves for HTTP, WebSocket, TCP and UDP; a way out without a working control is never reported as closed | pass |
 | A DSH route returns the plugin's own CSP header unchanged (0.2.2-rc.5 and 0.4.0-rc.2, throw-away plugin) | pass |
-| Chromium, Firefox, Safari on a phone | **not run** |
+| Chrome and Firefox | see [Results](#results) |
+| Safari on a phone | **not run** |
 
 ## What published sources say
 
@@ -57,6 +58,10 @@ Then press "Download", open the file, wait 10 seconds and open the report again:
 
 | Browser and version | Date | From the route | Downloaded file |
 |---|---|---|---|
-| Chrome | not run | | |
-| Firefox | not run | | |
+| Chrome 158, Linux, no screen ([run](https://github.com/fesmazz/dshmazz-plugins/actions/runs/53228526786)) | 2027-01-02 | All 15 ways of EN-5 and `prefetch` closed. With `Connection-Allowlist`, as the plugin sends it, also `preconnect`, WebRTC and `dns-prefetch`; without it these are open | `preconnect` and WebRTC open |
+| Firefox 161, Linux, no screen (same run) | 2027-01-02 | All 15 ways of EN-5 and `prefetch` closed. **Open:** WebRTC, `dns-prefetch`, `preconnect` (seen in an earlier run) | WebRTC open |
 | Safari on the phone (gate for M1) | not run | | |
+
+`dns-prefetch` was read from the packet log of the test machine, not by the page test itself. The test uses the plugin's rules, headers and frames, not the plugin's own route.
+
+**Fault found by this run.** Until commit `7fb6fc6` the WebRTC cases of `probe.mjs` used an address that browsers refuse, so they could only answer "no proof". Use that commit or a later one.

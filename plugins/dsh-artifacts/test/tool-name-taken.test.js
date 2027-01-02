@@ -14,7 +14,7 @@ for (const version of DSH_VERSIONS) {
     const { ctx, recorded, request, warnings } = createDsh(version)
     ctx.tools.register(other)
     assert.equal(applyIn(home, ctx), undefined)
-    assert.deepEqual(recorded(), { tools: ['artifact'], guards: 0, routes: [STATUS], tabs: [], slots: [], skills: [] })
+    assert.deepEqual(recorded(), { tools: ['artifact'], guards: 1, routes: [STATUS], tabs: [], slots: [], skills: [] })
     assert.equal(ctx.tools.get('artifact'), other)
     assert.equal((await (await request(STATUS)).json()).parts.artifacts, 'name-taken')
     assert.match(warnings.join(), /another plugin has a tool named artifact/)
@@ -27,5 +27,16 @@ for (const version of DSH_VERSIONS) {
     applyIn(makeHome(t), ctx)
     assert.deepEqual(recorded().routes, [STATUS])
     assert.equal((await (await request(STATUS)).json()).parts.artifacts, 'name-taken')
+  })
+
+  // As root the part refuses earlier, for another reason.
+  test(`${version}: the browser part names the taken name as the cause`, { skip: (process.platform !== 'linux' || process.getuid() === 0) && 'for Linux, not as root' }, async (t) => {
+    const { ctx, request } = createDsh(version, { profileName: 'tests' })
+    ctx.tools.register(other)
+    applyIn(makeHome(t), ctx, { 'browser.enabled': true })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    const { browser } = await (await request(STATUS)).json()
+    assert.equal(browser.code, 'part-off')
+    assert.match(browser.message, /another plugin already has a tool named artifact/)
   })
 }

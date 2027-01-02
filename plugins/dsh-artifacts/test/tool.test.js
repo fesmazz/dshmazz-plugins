@@ -14,11 +14,11 @@ const textOf = (result) => result.content[0].text
 const create = (use, extra = {}) => use({ action: 'create', title: 'Sales', html: HTML, ...extra })
 
 /** The tool on a store of the test's choice. */
-function toolOn(t, version, options = {}) {
+function toolOn(t, version, options = {}, browser = undefined) {
   const home = makeHome(t)
   const store = openStore(home, options)
   const dsh = createDsh(version)
-  dsh.ctx.tools.register(toolDefinition(store))
+  dsh.ctx.tools.register(toolDefinition(store, undefined, browser))
   const agent = createAgent({ cwd: makeHome(t) })
   return { home, store, agent, use: (args, more) => dsh.call('artifact', args, { agent, ...more }) }
 }
@@ -280,3 +280,61 @@ test('TL-8 and TL-12: what DSH and the agent are told', () => {
   assert.deepEqual(parameters.properties.action.enum, ['create', 'update', 'read', 'list'])
   assert.equal(parameters.additionalProperties, false)
 })
+
+/** A browser part that gives addresses and says what it was asked. */
+function fakeBrowser(answer = ({ id, version }) => ({ ok: true, id, version, url: `http://127.0.0.1:4002/token/${id}/${version}`, more: 1 })) {
+  const asked = []
+  return { asked, preview: async (wanted) => { asked.push(wanted); return answer(wanted) }, versions: () => ({ plugin: '0.1.0' }) }
+}
+
+test('TL-3, TL-15: without the browser part neither action is there, in no text and no schema', async (t) => {
+  const { use } = toolOn(t, DSH)
+  const without = toolDefinition({})
+  assert.doesNotMatch(JSON.stringify([without.description, without.parameters, without.output.schema]), /preview|report|browser/i)
+  for (const action of ['preview', 'report']) {
+    const { value, meta } = await use({ action, id: 'a'.repeat(16) })
+    assert.deepEqual([value.code, meta.action], ['bad-input', 'unknown'])
+    assert.ok(value.message.includes('create, update, read, list.'), value.message)
+  }
+  const { description, parameters, isConcurrencySafe } = toolDefinition({}, undefined, fakeBrowser())
+  assert.deepEqual(parameters.properties.action.enum, ['create', 'update', 'read', 'list', 'preview', 'report'])
+  assert.ok(description.startsWith(without.description) && /preview \(id\).*report \(title, target, steps\)/s.test(description))
+  for (const [name, action] of [['title', 'report'], ['id', 'preview'], ['version', 'preview']]) assert.match(parameters.properties[name].description, new RegExp(`^[a-z, ]*\\b${action}\\b[a-z, ]*:`), name)
+  assert.deepEqual(['preview', 'report'].map((action) => isConcurrencySafe({ action })), [true, false], 'BT-41')
+})
+
+for (const version of DSH_VERSIONS) {
+  test(`${version}: BT-28: preview gives the address in its answer and not in the card`, async (t) => {
+    const browser = fakeBrowser()
+    const { use } = toolOn(t, version, {}, browser)
+    const { id } = (await create(use)).value
+    await use({ action: 'update', id, baseVersion: 1, html: 'two' })
+    const latest = await use({ action: 'preview', id })
+    const url = `http://127.0.0.1:4002/token/${id}/2`
+    assert.deepEqual(latest.value, { ok: true, id, version: 2, url })
+    assert.ok(textOf(latest).endsWith(url))
+    assert.deepEqual(latest.meta, { ok: true, action: 'preview', id, version: 2 })
+    assert.equal((await use({ action: 'preview', id, version: 1 })).value.version, 1)
+    assert.deepEqual(browser.asked, [{ id, version: 2 }, { id, version: 1 }])
+    for (const args of [{ version: '1' }, { version: 1.5 }, { title: 'x' }, { id: undefined }]) assert.equal((await use({ action: 'preview', ...JSON.parse(JSON.stringify({ id, ...args })) })).value.code, 'bad-input')
+    assert.equal(browser.asked.length, 2)
+  })
+
+  test(`${version}: BT-28: a part that is not on answers its own code`, async (t) => {
+    const { use } = toolOn(t, version, {}, fakeBrowser(() => ({ ok: false, code: 'browser-busy', message: 'Busy.' })))
+    const { id } = (await create(use)).value
+    const { value, meta, content } = await use({ action: 'preview', id })
+    assert.deepEqual(value, { ok: false, code: 'browser-busy', message: 'Busy.' })
+    assert.deepEqual(meta, { ok: false, action: 'preview', code: 'browser-busy', message: 'Busy.' })
+    assert.equal(content[0].text, 'browser-busy: Busy.')
+  })
+
+  test(`${version}: TL-9: a report whose call was stopped after the write is named`, async (t) => {
+    const controller = new AbortController()
+    const { use, store } = toolOn(t, version, {}, fakeBrowser())
+    const before = store.create
+    store.create = async (...args) => { const made = await before(...args); controller.abort(); return made }
+    const { isError, error } = await use({ action: 'report', title: 'T', target: 'app', steps: [{ text: 'a', result: 'fail' }] }, { signal: controller.signal })
+    assert.ok(isError && /the change had been saved: artifact/.test(error.message))
+  })
+}

@@ -24,8 +24,8 @@ test('TB-15: every text that the code names exists, and every text is used', asy
   const { en } = await dictionaries()
   const code = SOURCE.slice(SOURCE.indexOf('// ---- text from outside ----'))
   const named = [...code.matchAll(/'([a-z]+(?:[.-][a-z-]+)*)'/g)].map(([, key]) => key)
-  const families = [...code.matchAll(/`(part|engine|card|error)\.\$\{/g)].map(([, family]) => family)
-  assert.deepEqual([...new Set(families)].sort(), ['card', 'engine', 'error', 'part'])
+  const families = [...code.matchAll(/`(part|engine|card|error|state|problem)\.\$\{/g)].map(([, family]) => family)
+  assert.deepEqual([...new Set(families)].sort(), ['card', 'engine', 'error', 'part', 'problem', 'state'])
   const isUsed = (key) => named.includes(key) || families.includes(key.split('.')[0])
   assert.deepEqual(Object.keys(en).filter((key) => !isUsed(key)), [])
   for (const [, key] of code.matchAll(/\bt\('([^']+)'/g)) assert.ok(Object.hasOwn(en, key), key)
@@ -34,7 +34,11 @@ test('TB-15: every text that the code names exists, and every text is used', asy
 test('every code that a route of the tab can give has its own text', async () => {
   const { en } = await dictionaries()
   const byTool = ['bad-input', 'no-workspace', 'text-not-found', 'text-not-unique', 'text-overlap', 'cancelled', 'name-taken', 'part-off', 'asset-refused', 'library-unknown']
-  for (const code of CODES) assert.equal(Object.hasOwn(en, `error.${code}`), !byTool.includes(code), code)
+  const isOfBrowser = (code) => /^(?:browser|net)-/.test(code)
+  for (const code of CODES) assert.equal(Object.hasOwn(en, `error.${code}`), !byTool.includes(code) && !isOfBrowser(code), code)
+  // The status names these; the others go only to the agent.
+  const byGuard = ['browser-not-ready', 'browser-tool-denied', 'browser-argument-denied']
+  for (const code of CODES) assert.equal(Object.hasOwn(en, `problem.${code}`), (isOfBrowser(code) && !byGuard.includes(code)) || ['part-off', 'store-place-unsafe'].includes(code), code)
 })
 
 /** Brings the tab and the card into each state and gives the text of it. */
@@ -61,6 +65,18 @@ async function textsOf(language) {
   for (const code of ['damaged', 'newer-format']) await show(code, {}, (host) => { host.failures.meta = { code, status: 409 } }, open)
   await show('store full', {}, (host) => { host.totalBytes = host.maxBytes })
   await show('page', { pageAllowed: true, openWays: ['preconnect', 'webrtc'] }, add, open)
+  const SHOWN = { allowedPorts: [5173], allowedHosts: [{ host: 'a.example', port: 443 }], decisions: [{ decision: 'refused', host: 'b.example', port: 80, code: 'net-denied' }] }
+  await show('browser checking', {}, (host) => host.setBrowser('checking', SHOWN))
+  await show('browser on', {}, (host) => host.setBrowser('on', { ...SHOWN, version: 'Chrome 1' }))
+  await show('browser on, nothing listed', {}, (host) => host.setBrowser('on'))
+  for (const code of [...CODES.filter((code) => code.startsWith('browser-')), 'part-off', 'store-place-unsafe']) {
+    // Codes that only the agent gets look like an unknown one here.
+    if (['browser-not-ready', 'browser-tool-denied', 'browser-argument-denied'].includes(code)) continue
+    await show(code, {}, (host) => host.setBrowser('refused', { code, message: 'english note' }))
+  }
+  await show('browser, unknown code', {}, (host) => host.setBrowser('refused', { code: 'x' }))
+  for (const code of CODES.filter((code) => code.startsWith('net-'))) await show(code, {}, (host) => host.setBrowser('on', { decisions: [{ decision: 'refused', host: 'b.example', port: 80, code }] }))
+  await show('part off, browser too', { part: 'off' }, (host) => host.setBrowser('refused', { code: 'part-off', message: 'english note' }))
   const openCompare = async (tab) => {
     await open(tab)
     await tab.press(language === 'en' ? 'Compare' : 'Comparar')
@@ -92,6 +108,7 @@ async function textsOf(language) {
   const dsh = await start({ host, language })
   texts.working = dsh.mountCard(runningCall).text()
   texts.created = dsh.mountCard(resultOf({ ok: true, action: 'create', id: ID, version: 1, title: 'X' })).text()
+  for (const action of ['preview', 'report']) texts[action] = dsh.mountCard(resultOf({ ok: true, action, id: ID, version: 1 })).text()
   texts.failed = dsh.mountCard(resultOf(undefined, { isError: true, content: [] })).text()
   // A route that never answers: the state while it loads.
   const slow = createHost()
@@ -105,7 +122,7 @@ test('every state has a text in both languages, and no key shows through', async
   for (const [name, text] of Object.entries(en)) {
     assert.ok(text.length > 5, name)
     assert.notEqual(pt[name], text, name)
-    for (const shown of [text, pt[name]]) assert.doesNotMatch(shown, /\b(?:part|engine|list|row|errors?|card|page|version|compare|view)\.[a-z]|\{\w+\}/, name)
+    for (const shown of [text, pt[name]]) assert.doesNotMatch(shown, /\b(?:part|engine|list|row|errors?|card|page|version|compare|view|problem|state)\.[a-z]|\{\w+\}/, name)
   }
   assert.equal(new Set(Object.values(en)).size, Object.keys(en).length, 'no two states look the same')
 })

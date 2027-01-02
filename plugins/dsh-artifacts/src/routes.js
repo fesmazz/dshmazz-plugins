@@ -7,9 +7,9 @@
  */
 
 import { failure } from './codes.js'
+import { createDocumentOf } from './document.js'
 import { isSessionId, versionBytes, visible } from './model.js'
-import { buildPage, ENGINES, NO_PAGE_TEXT, NOT_CHECKED_TEXT, PAGE_HEADERS, pageAccess } from './page.js'
-import { shelf as ownShelf } from './shelf.js'
+import { ENGINES, NO_PAGE_TEXT, NOT_CHECKED_TEXT, PAGE_HEADERS, pageAccess } from './page.js'
 
 /** RT-1: every route. The ones that change something are the POST ones (RT-2). */
 export const ROUTES = Object.freeze([
@@ -117,17 +117,11 @@ const folderOf = (workspace) => visible(workspace.split('/').at(-1) || '/', 255)
  * @param {(id: string) => object|undefined} parts.sessionOf - a live Session of DSH.
  * @param {number} parts.maxBytes - how much the store holds at most.
  * @param {readonly object[]} [parts.engines] - another list than `ENGINES`, for tests.
- * @param {object} [parts.shelf] - another one of `createShelf`, for tests.
+ * @param {(version: object) => string} [parts.documentOf] - of `createDocumentOf`.
  */
-function handlers({ store, status, sessionOf, maxBytes, engines = ENGINES, shelf = ownShelf }) {
+function handlers({ store, status, sessionOf, maxBytes, engines = ENGINES, documentOf = createDocumentOf() }) {
   const accessOf = (request) => pageAccess(request.headers.get('user-agent'), engines)
   const readVersion = async (query, more) => need(await store.read({ id: idOf(query), version: versionOf(query), ...more }))
-
-  /** The document of a version. A library that cannot be used is left out, and the page says so (AS-8). */
-  function documentOf(version) {
-    const found = version.libraries.map((library) => shelf.load(library))
-    return buildPage({ ...version, libraries: found.filter(({ ok }) => ok), notes: found.filter(({ ok }) => !ok).map(({ message }) => message) })
-  }
 
   /** RT-9: the folder of a live Session, or undefined. */
   async function workspaceOf(session) {
@@ -140,8 +134,8 @@ function handlers({ store, status, sessionOf, maxBytes, engines = ENGINES, shelf
 
   return {
     async status(request) {
-      const { parts, isSwitchedOn, warnings } = status.view(await store.place())
-      return json({ parts, isSwitchedOn, ...accessOf(request), warnings })
+      const { parts, isSwitchedOn, browser, warnings } = status.view(await store.place())
+      return json({ parts, isSwitchedOn, browser, ...accessOf(request), warnings })
     },
 
     revision: () => json({ revision: need(store.revision()).revision }),

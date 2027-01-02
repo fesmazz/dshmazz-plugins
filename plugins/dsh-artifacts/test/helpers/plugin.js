@@ -28,12 +28,12 @@ export function applyIn(home, ctx, config) {
  * @returns {object} the stand-in, `home`, a real folder `workspace`, `agent` in it, and
  *   `use(args, options)` for one call of the tool.
  */
-export function startPlugin(t, version, { config, agents = [] } = {}) {
+export function startPlugin(t, version, { config, agents = [], ...options } = {}) {
   const home = makeHome(t)
   const workspace = join(makeHome(t), 'project')
   fs.mkdirSync(workspace)
   const agent = createAgent({ id: 'session-1', cwd: workspace })
-  const dsh = createDsh(version, { agents: [agent, ...agents] })
+  const dsh = createDsh(version, { agents: [agent, ...agents], ...options })
   applyIn(home, dsh.ctx, config)
   const use = (args, options = {}) => dsh.call('artifact', args, { agent, ...options })
   const get = async (route, headers) => dsh.request(`/api/dsh-artifacts/${route}`, { headers })

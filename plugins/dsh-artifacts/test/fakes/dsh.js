@@ -264,12 +264,14 @@ export function createAgent({ id = 'session-1', cwd } = {}) {
 /**
  * One DSH of a version.
  * @param {string} version - one of `DSH_VERSIONS`.
- * @param {{agents?: object[]}} [options] - agents whose Sessions are live.
+ * @param {{agents?: object[], profileName?: string, services?: object}} [options] - agents whose Sessions are
+ *   live, the name of the profile (`packages/boot/app-boot/src/profile-context.ts`), and services more, such
+ *   as `webServer` or `workingDirectory`, which `ctx.get` gives.
  * @returns {{ctx: object, call: Function, request: Function, recorded: Function, warnings: string[], unload: Function}}
  *   `ctx` goes to `apply`; `call` runs a tool and `request` a route; `recorded` shows
  *   what is registered now; `unload` ends the plugin, and its registrations with it.
  */
-export function createDsh(version, { agents = [] } = {}) {
+export function createDsh(version, { agents = [], profileName, services: more = {} } = {}) {
   if (!DSH_VERSIONS.includes(version)) throw new TypeError(`no stand-in for DSH ${version}`)
   const disposers = new Set()
   const warnings = []
@@ -290,6 +292,7 @@ export function createDsh(version, { agents = [] } = {}) {
     tools: tools.api, connection: connection.api, sidebarRightTabs: tabs.api, slots: slots.api, skills: skills.api,
     sessions: { get: (id) => live.get(id) },
     logger: { info() {}, error() {}, warn(text) { warnings.push(text) } },
+    ...(profileName !== undefined && { profileContext: Object.freeze({ name: profileName }) }), ...more,
   }
   return {
     ctx: {

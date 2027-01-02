@@ -597,3 +597,20 @@ test('the libraries and images of the version on view are named, and no image is
   const other = await mountTab({ params: { id: ID } })
   assert.doesNotMatch(other.text(), /Libraries|Images/)
 })
+
+test('the browser part is shown only while its switch is on, with the lists, the last refused addresses and a way to look again', async () => {
+  const host = createHost()
+  const without = await (await start({ host })).mountTab()
+  assert.doesNotMatch(without.text(), /Browser tests/)
+  const refused = (n, more) => ({ time: 't', decision: 'refused', host: `h${n}.example`, port: 443, code: 'net-denied', ...more })
+  host.setBrowser('checking', { allowedPorts: [5173, 8080], allowedHosts: [{ host: 'a.example', port: 8443 }] })
+  const tab = await (await start({ host })).mountTab()
+  assert.match(tab.text(), /Browser tests.*being checked.*may open: 5173, 8080.*may open: a\.example:8443/s)
+  host.setBrowser('on', { version: 'Chrome 1', decisions: [...Array.from({ length: 12 }, (_, n) => refused(n)), refused(11), refused(3, { port: 80, code: 'net-own-port' }), { ...refused(99), decision: 'allowed' }] })
+  await tab.press('Check again')
+  assert.match(tab.text(), /Ready\..*Browser: Chrome 1/s)
+  // The newest first, each place once, ten at most.
+  const places = tab.find('li').map((node) => /^\S+/.exec(tab.find('bdi').map((name) => name.children?.[0] ?? '').find((name) => node.children.some((child) => child.children?.[0] === name)))?.[0])
+  assert.deepEqual(places, ['h3.example:80', ...Array.from({ length: 9 }, (_, n) => `h${11 - n}.example:443`)])
+  assert.match(tab.text(), /h3\.example:80 \(a port of DSH, never allowed\)/)
+})

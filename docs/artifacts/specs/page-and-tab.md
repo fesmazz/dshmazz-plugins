@@ -70,7 +70,7 @@ Registered with `ctx.connection.fetch.register`, which asks for the DSH session 
 
 | Route | Method | Input | Answer |
 |---|---|---|---|
-| `status` | GET | none | State of each part, `isSwitchedOn` (the setting `artifacts.enabled`), `warnings`, engine, `pageAllowed`, open ways (EN-1) |
+| `status` | GET | none | State of each part, `isSwitchedOn` (the setting `artifacts.enabled`), `browser` (W4: [browser testing](browser-testing.md), section 10), `warnings`, engine, `pageAllowed`, open ways (EN-1) |
 | `revision` | GET | none | Change number (store ST-18) |
 | `list` | GET | `session` | Rows of all workspaces with `here` (RT-9), last folder name, sizes, `damaged`, `newerFormat` |
 | `meta` | GET | `id` | Title, versions, Session |
@@ -148,8 +148,8 @@ There is no host route for this, so no other site can start it.
 | PV-1 | `http://127.0.0.1:<port>/<token>/<id>/<version>`; a free port and a token of 32 hex characters, both new for each start. |
 | PV-2 | Only GET, only with `Host: 127.0.0.1:<port>`, only this shape. Everything else is 404 without a reason. |
 | PV-3 | Body and headers are those of section 2. |
-| PV-4 | It runs only while the browser part is on, asks for no DSH cookie and never sends one. |
-| PV-5 | It serves only versions whose address was asked for in this start. Only the tool `artifact` may ask, and only for an id that passes TL-2 for the calling Session ([store and tool](store-and-tool.md), TL-15). The action is specified in [browser testing](browser-testing.md) before W4 is built. |
+| PV-4 | It starts and stops with the browser part, listens on `127.0.0.1` only, asks for no DSH cookie and never sends one. |
+| PV-5 | It serves only versions whose address was asked for in this start, at most the last 200. Only the action `preview` of the tool `artifact` may ask, and only for an id that passes TL-2 for the calling Session ([browser testing](browser-testing.md), BT-28). |
 
 ## 9. State ownership
 
@@ -162,7 +162,7 @@ Searches as in [architecture](../architecture.md) section 7, and `grep -rn "inpu
 | Message draft | DSH `ui-conversation` | `insertQuote` only | owner found, used | none |
 | Open tab and layout | DSH right Sidebar | C5 registers | `dsh.sidebar-right.v1.<sessionId>` | none |
 | Engines that passed | C3, constant | C4 | none | none |
-| Preview address and the versions asked for | C6, memory of this start | C2 asks (TL-15); C8 reads the port | none | none |
+| Preview address and the versions asked for | C6, memory of this start | C2 asks (TL-15); C7 gets the port for its rules | none | none |
 
 ## 10. Acceptance
 

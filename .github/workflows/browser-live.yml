@@ -1,0 +1,37 @@
+# Live suite of browser testing in the artifacts plugin (plugins/dsh-artifacts/live/).
+# Runs only on a push to the branch feat/w4-browser-testing. Reads the repository, uses no secrets.
+name: browser-live
+on:
+  push:
+    branches: [feat/w4-browser-testing]
+permissions:
+  contents: read
+concurrency:
+  group: browser-live
+  cancel-in-progress: true
+jobs:
+  live:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix: { version: [0.2.2-rc.5, 0.4.0-rc.2] }
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with: { node-version: 24, package-manager-cache: false }
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: docs/artifacts/evidence/browser-proof/dsh-${{ matrix.version }}
+      - run: command -v tcpdump || (sudo apt-get update -q && sudo apt-get install -yq tcpdump)
+      # The image leaves Chrome writable for everyone; the plugin refuses such a browser (BT-5).
+      - run: sudo chmod -R go-w /opt/google && ls -ld /opt/google/chrome /opt/google/chrome/chrome
+      - env: { LIVE_SUDO: '1' }
+        run: |
+          set -o pipefail
+          plugins/dsh-artifacts/live/run.sh docs/artifacts/evidence/browser-proof/dsh-${{ matrix.version }} "$RUNNER_TEMP/live" | tee "$RUNNER_TEMP/out.txt"
+      - if: always()
+        run: |
+          cd "$RUNNER_TEMP" && [ -f out.txt ] || exit 0
+          split -C 3500 out.txt part.
+          for f in part.*; do awk '{gsub(/%/,"%25"); printf "%s%%0A", $0}' "$f" | sed "s/^/::notice title=live-${{ matrix.version }}::/"; echo; done

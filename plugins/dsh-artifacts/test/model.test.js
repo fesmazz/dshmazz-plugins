@@ -89,9 +89,9 @@ test('page errors and reports have a closed shape', () => {
   assert.ok(isPageError({ kind: 'error', text: 'x', count: 1 }))
   assert.deepEqual(PAGE_ERROR_KINDS, ['error', 'rejection', 'console', 'blocked'])
   for (const value of [{ kind: 'other', text: 'x', count: 1 }, { kind: 'error', text: 'é'.repeat(1025), count: 1 }, { kind: 'error', text: 'x', count: 1000 }, { kind: 'error', text: 'x', count: 1, more: 1 }, null]) assert.equal(isPageError(value), false)
-  const report = { target: 'app', steps: [{ text: 'open', result: 'not-run' }], consoleErrors: [], pictures: ['start'], model: 'm', versions: { dsh: '0.4.0' } }
-  assert.ok(isReport(report))
-  for (const extra of [{ steps: [{ text: 'open', result: 'ok' }] }, { pictures: ['../x'] }, { versions: { dsh: 1 } }, { more: 1 }]) assert.equal(isReport({ ...report, ...extra }), false)
+  const report = { title: 'T', target: 'app', steps: [{ text: 'open', result: 'not-run' }] }
+  assert.ok(isReport(report) && isReport({ ...report, consoleErrors: ['x'], pictures: [{ name: 'start', path: 'a.png' }], model: 'm' }))
+  for (const extra of [{ steps: [{ text: 'open', result: 'ok' }] }, { pictures: [{ name: '../x', path: 'a' }] }, { pictures: ['start'] }, { versions: {} }, { more: 1 }]) assert.equal(isReport({ ...report, ...extra }), false)
 })
 
 test('foreign text in a message is short and has nothing hidden', () => {
@@ -101,9 +101,10 @@ test('foreign text in a message is short and has nothing hidden', () => {
 })
 
 test('every code of the specification exists and has a message', () => {
-  const specification = readFileSync(new URL('../../../docs/artifacts/specs/store-and-tool.md', import.meta.url), 'utf8')
-  const table = specification.split('## 6. Error codes')[1].split('\n## ')[0]
-  const named = [...table.matchAll(/^\| ([^|]+) \|/gm)].flatMap(([, cell]) => [...cell.matchAll(/`([a-z-]+)`/g)].map(([, code]) => code))
+  const named = [['store-and-tool.md', '## 6. Error codes'], ['browser-testing.md', '## 11. Error codes']].flatMap(([file, heading]) => {
+    const table = readFileSync(new URL(`../../../docs/artifacts/specs/${file}`, import.meta.url), 'utf8').split(heading)[1].split('\n## ')[0]
+    return [...table.matchAll(/^\| ([^|]+) \|/gm)].flatMap(([, cell]) => [...cell.matchAll(/`([a-z-]+)`/g)].map(([, code]) => code))
+  })
   assert.deepEqual([...CODES].sort(), named.sort())
   for (const code of CODES) {
     const result = failure(code, { field: 'html', latest: 3, index: 1, count: 2, first: 1, second: 2, size: 9, limit: 8, fix: 'x', name: 'a', why: 'b' })

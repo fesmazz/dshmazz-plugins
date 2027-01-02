@@ -1,6 +1,6 @@
 # Implementation plan in waves: @fesmazz/dsh-artifacts
 
-Status: Approved for W0 to W3 on 2027-01-01; W4 to W6 wait for approval. Written 2027-01-01. [Docs index](README.md) · [Repository rules](../../AGENTS.md)
+Status: Approved for W0 to W3 on 2027-01-01 and for W4 on 2027-01-02; W5 and W6 wait for approval. Written 2027-01-01. [Docs index](README.md) · [Repository rules](../../AGENTS.md)
 
 **Objective.** One new DeepSeek Harness (DSH) plugin with three parts, each with its own switch:
 
@@ -90,11 +90,11 @@ checks the inner frame's navigation against the outer `frame-src` (a `srcdoc` fr
 so a downloaded page would lose it otherwise. WP-02 proves the design in Chromium and Firefox before W2 uses it; Safari on the phone is a gate for M1. The tab shows no page in a browser engine that has not passed; source and download stay.
 The page is self-contained because the DSH cookie is `SameSite=Strict` and a sandboxed page cannot load further files with it.
 
-**A test, from agent to report.** The user starts a Session with browser tools → C8 starts Chromium → every request goes to C7 → allowed: C6 and the app ports the user listed →
+**A test, from agent to report.** The user opens a Session in the test profile, a second DSH process without a shell → C8 starts Chromium → every request goes to C7 → allowed: C6 and the app ports and hosts the user listed →
 the agent reads snapshots, console and screenshots → C9 saves the report as an artifact, seen in the same tab.
 
 **On disk:** `$DSH_HOME/dsh-artifacts/<id>/meta.json` (title, kind, workspace, Session, version list) and `v/<n>/index.html` with `v/<n>/assets/`. Folders 0700, files 0600, atomic writes.
-`run/` beside them holds only the run file and the start script, which no provider tool may read or write. It is not an artifact. Files of the test browser stay in the provider's own folder. There is no global index file; the list is read from the folders, so there is nothing to get out of step. Default limits: 5 MiB for a version, 50 versions, 500 MiB in all; a full store refuses and deletes nothing by itself.
+`run/` beside them holds only the start script and a throw-away home, which no provider tool may read or write. It is not an artifact. Files of the test browser stay in the provider's own folder. There is no global index file; the list is read from the folders, so there is nothing to get out of step. Default limits: 5 MiB for a version, 50 versions, 500 MiB in all; a full store refuses and deletes nothing by itself.
 
 **Browser route chosen:** DSH's Playwright provider with our launcher as `executablePath`. The provider has no option for a proxy or the sandbox and clears the environment variables that would set them.
 Two fallbacks for WP-03: `mode: attach` to a Chromium that the plugin starts (only one Session can hold it), or `@playwright/mcp` through the plain DSH MCP client (own flags, but one browser for all Sessions).
@@ -125,17 +125,17 @@ The plan does not promise that a page cannot send data out. It names the ways th
 | T6 | Another site, or an app on another port of the same host, calls a route that changes something: restore, delete, stop | DSH's `Origin` check (`packages/client/connection/README.md`), plus our own check and JSON-only bodies on **every** such route | `routes-origin.test.js`, which goes through the route list, so a new route cannot be missed |
 | T7 | Page errors carry instructions to the agent | Shown first, then a quote in the draft after a second press; no route, the user sends it; cut to size; fenced as data | `errors-fence.test.js` |
 | T8 | An asset path reads a private file into a page | Images only, checked by content; real path inside the Session's folder; no links | `asset-path.test.js` |
-| T9 | **Provider tools act outside the page**, in the Playwright server process, outside the filter and DSH's shell sandbox. `browser_run_code_unsafe` is on by default (`@playwright/mcp` 0.0.80 `README.md`: "RCE-equivalent"). Screenshot, snapshot, evaluate and others take `filename`; `browser_file_upload` and `browser_drop` take `paths`. The server compares paths as text only, so a link in the workspace leads out, and it saves page downloads by itself (`playwright-core` 1.63.0-alpha-2026-08-31 `lib/coreBundle.js` 8370, 65054, 64751) | `ctx.tools.guard` checks **names and arguments**: unsafe code always denied; unknown tools denied until listed; every `filename` and every non-empty `paths` denied; the provider's folder `.playwright-mcp` checked for links (T20); downloads stay open (V15) | `guard-tools.test.js`, `guard-args.test.js`, `guard-output-folder.test.js`, `live/guard.live.js` |
+| T9 | **Provider tools act outside the page**, in the Playwright server process, outside the filter and DSH's shell sandbox. `browser_run_code_unsafe` is on by default (`@playwright/mcp` 0.0.80 `README.md`: "RCE-equivalent"). Screenshot, snapshot, evaluate and others take `filename`; `browser_file_upload` and `browser_drop` take `paths`. The server compares paths as text only, so a link in the workspace leads out, and it saves page downloads by itself (`playwright-core` 1.63.0-alpha-2026-08-31 `lib/coreBundle.js` 8370, 65054, 64751) | `ctx.tools.guard` checks **names and arguments**: unsafe code always denied; unknown tools denied until listed; every `filename` and every non-empty `paths` denied; the provider's folder `.playwright-mcp` checked for links and size (T20); downloads land only in the test folder (V15) | `guard-tools.test.js`, `guard-args.test.js`, `guard-output-folder.test.js`, `live/guard.live.js` |
 | T10 | A tested page reaches the DSH port, the private network, link-local addresses or the internet | Filter with default deny; only exact loopback ports the user listed; other hosts only from the user's list, resolved and pinned by the filter and refused when private | `net-rules.test.js`, `proxy-hostile.test.js` |
 | T11 | The browser goes around the filter: loopback bypass, WebSocket, WebRTC or UDP, DNS | Launcher flags: proxy, `<-loopback>` in the bypass list, no UDP outside the proxy, no own name resolution; exact flags `Verify` in WP-03 | `launcher-args.test.js`, `live/bypass.live.js` (one case for each) |
 | T12 | Page code breaks out of Chromium. The provider starts it without Chromium's sandbox on Linux | The launcher removes `--no-sandbox`; where the host cannot run the sandbox, the part refuses to start (OD-4) | `launcher-args.test.js`, `live/sandbox.live.js` |
 | T13 | A local process guesses the preview address | Loopback only, random port, 128-bit path for each start, `Host` check, only GET | `preview-server.test.js` |
-| T14 | The browser part stops ordinary work. A missing Chromium does not stop a Session: it starts at the first call that needs it. A start failure of the provider does reject the creation or resume of a Session | Separate test setup (OD-6); the status view checks before the user switches it on; the guide says how to undo | `status.test.js`, live check |
+| T14 | The browser part stops ordinary work. A missing Chromium does not stop a Session: it starts at the first call that needs it. A start failure of the provider does reject the creation or resume of a Session | A test profile of its own, with its own Sessions and storage (OD-6); a self-check at each start; the guide says how to undo | `status.test.js`, live check |
 | T15 | The desktop agent reaches DSH files, sessions or keys | Another operating system user or container without the DSH home; the DSH user gets only one fixed command into it | `live/desktop-isolation.live.js` |
 | T16 | Two Sessions use one desktop, or one runs without end | Lease, time limit, stop button; the guard denies all others | `lease.test.js` |
-| T17 | **A tested page instructs the agent.** Snapshots, console and page text reach an agent that may hold a shell | Test Sessions run in a preset or profile without shell and write tools, or with approval for each call (V8). The rest risk is in OD-6 and in the guide | `live/injection.live.js`: planted instructions in text, console and a picture lead to no command and no file |
+| T17 | **A tested page instructs the agent.** Snapshots, console and page text reach an agent that may hold a shell | Tests run in a DSH profile and process without shell and write tools, where the guard holds every call to one list (V8). The rest risk is in OD-6 and in the guide | `live/injection.live.js`: planted instructions in text, console and a picture lead to no command and no file |
 | T18 | The test browser opens local files. The filter never sees `file://` | Playwright MCP blocks `file://` by default; we rely on that and test it. The launcher adds no option that loosens it | `live/local-file.live.js` (address, redirect, link, frame) |
-| T19 | The browser part is switched off or the plugin removed while the provider rows remain, so provider tools run without the guard | The guard is registered whenever the plugin is loaded, whatever the switch says; the launcher refuses when the part is off or the plugin is gone; the guide says: remove the provider rows **first** | `guard-always-on.test.js`, `launcher-off.test.js` (off, and plugin gone) |
+| T19 | The browser part is switched off or the plugin removed while the provider rows remain, so provider tools run without the guard | The guard is registered whenever the plugin is loaded, whatever the switch says; the start script is removed on unload and refuses when its DSH process is gone; the guide says: remove the provider rows **first** | `guard-always-on.test.js`, `launcher-off.test.js` (off, and plugin gone) |
 
 **Security passes** (one independent, read-only, premium-tier review for each group, after the ordinary review): **SA** artifacts in the harness (WP-12, 20 to 23), before M1; **SB** browser (WP-40 to 43), before M3;
 **SC** desktop (WP-51, 52), before M5; **SR** release pass over the whole plugin without the desktop, feedback (WP-30 to 32) included, in WP-62. Four passes, three if W5 is a "no-go". A fault in W3 is therefore found late; this is accepted.
@@ -153,9 +153,9 @@ In DSH 0.2.2-rc.5: READMEs of `packages/deliverables`, `packages/storage`, `pack
 | Settings | DSH profile row of this plugin, read by C11 | The user edits it in DSH | Sibling plugins do the same | none |
 | Page errors | The tab's memory, for the open page | Into the draft, as a quote, on a press | none | none |
 | Test reports | C1, as an artifact of kind `report` | C9 writes through C1 | none | none |
-| Preview address and filter port | C6 and C7, memory for each start | The launcher reads them from a 0600 run file that C8 writes | none | none |
+| Preview address and filter port | C6 and C7, memory for each start | C8 writes the filter port into the start script (0700) | none | none |
 | Allowed app ports and hosts | Settings (C11) | C7 reads; no tool of this plugin changes them | none | none |
-| Files of the test browser | DSH's browser provider, `.playwright-mcp` in the workspace | C8 only checks the folder; C9 takes pictures from tool results | none: the plugin has no folder for them | none |
+| Files of the test browser | DSH's browser provider, `.playwright-mcp` in the workspace | C8 only checks the folder; C9 copies pictures from it by the image rules | none: the plugin has no folder for them | none |
 | Write lock of the store | C1, file `lock` | Every write and cleanup | none | none |
 | Browser and its pages | DSH's browser provider, for each Session | The agent through provider tools | `dsh-browser-use` allows one provider | none |
 | Desktop lease | C10, memory | Guard, tab | The DSH provider does not serialize Sessions (its README) | none |
@@ -269,15 +269,17 @@ Done when: `client.test.js` (the module loads with a stub, pure helpers), `clien
 
 ### W4: browser testing
 
-**WP-40 preview-server.** Deliver C6 and the action of the tool `artifact` that gives a preview address, for the calling Session's workspace only; its contract is added to `specs/browser-testing.md` first. C6 starts at the first use and ends with the plugin. Done when: `preview-server.test.js` passes (wrong path, wrong `Host`, other methods, no folder list, closed after unload), `tool-scope.test.js` covers the new action, and the headers equal those of WP-22. State: preview address.
+The contract of all four is [browser testing](specs/browser-testing.md); its section 12 tells the local tests from those that need GitHub's machine. Work goes on one branch. Writer A builds `net-rules.js`, `proxy.js` and `preview-server.js`; writer B all other files.
 
-**WP-41 net-filter.** First a documents-only pull request: `specs/browser-testing.md` completed with the results of WP-03 and the answers to OD-3, OD-4 and OD-6, reviewed and approved. Then `src/net-rules.js` (pure decision) and `src/proxy.js` (HTTP and CONNECT, loopback only, limits for connections and time). Default: only C6 and the listed app ports. Known DSH ports stay refused even when listed. Done when: `net-rules.test.js` (IPv4, IPv6, mapped and odd number forms, private, link-local and shared ranges), `proxy-hostile.test.js` (redirects, changed names, oversized headers, half-open connections) and a WebSocket case pass. State: allowed ports and hosts.
+**WP-40 preview-server.** Deliver C6 and the action `preview` of the tool `artifact`, for the calling Session's workspace only. C6 starts and ends with the browser part. Done when: `preview-server.test.js` passes (wrong path, wrong `Host`, other methods, no folder list, closed after unload), `tool-scope.test.js` covers the new action, and the headers equal those of WP-22. State: preview address.
 
-**WP-42 launcher-guard.** Deliver C8 and `src/status.js`: a start script written at plugin start (0700), the run file, flags from WP-03, removal of `--no-sandbox`, refusal without the sandbox; the guard with an allow list of provider tools, the argument rules of T9, the folder check of T20 and the mark of T27, registered whenever the plugin is loaded (T19); the test preset of OD-6; the status view of section 4 in `client.js`, which reads the `status` route of WP-22 and names the missing piece. The setup text gives the provider rows, because the provider is not a bundle and must match the DSH version exactly.
-Done when: `launcher-args.test.js`, `launcher-off.test.js`, `guard-tools.test.js`, `guard-args.test.js`, `guard-output-folder.test.js`, `guard-test-session.test.js`, `guard-always-on.test.js`, `status.test.js` and the live cases `bypass`, `sandbox`, `guard`, `local-file` pass. State: preview address and filter port. Note: no secret in the run file.
+**WP-41 net-filter.** First the documents: `specs/browser-testing.md` completed with the results of WP-03 and the answers to OD-3, OD-4 and OD-6, and reviewed. Then `src/net-rules.js` (pure decision) and `src/proxy.js` (HTTP and CONNECT, loopback only, limits for connections and time), and the lists in `src/config.js`. Default: only C6. DSH's own port and 3080 stay refused even when listed. Done when: `net-rules.test.js` (IPv4, IPv6, mapped and odd number forms, private, link-local and shared ranges), `proxy-hostile.test.js` (redirects, changed names, oversized headers, half-open connections, WebSocket) and `config.test.js` pass. State: allowed ports and hosts.
 
-**WP-43 test-report.** Deliver a skill (plan, act by accessibility snapshot, check console and failed requests, pictures only when the look matters, two widths, stop after a set number of steps) and `src/report.js` (kind `report`: target, steps with pass, fail or not run, console errors, pictures, model and versions). The skill says when to hand the visual check to an image-capable model.
-Done when: `report.test.js`, `skill.test.js` pass and a live run on a sample app with three planted faults reports all three and no false pass, and `live/injection.live.js` passes in the test preset. State: test reports.
+**WP-42 launcher-guard.** Deliver C8 and the browser part of `src/status.js`: the start script written at plugin start (0700), flags from WP-03, removal of `--no-sandbox`, the self-check; the guard with its two modes, the argument rules of T9 and the folder check of T20, registered whenever the plugin is loaded (T19); the file `setup/tests-profile.patch.yml` for the test profile of OD-6, with the provider rows, because the provider is not a bundle and must match the DSH version exactly; the status view of section 4 in `client.js`, which reads the `status` route of WP-22 and names the missing piece.
+Done when: `launcher-args.test.js`, `launcher-off.test.js`, `launcher-start.test.js`, `guard-tools.test.js`, `guard-args.test.js`, `guard-output-folder.test.js`, `guard-test-session.test.js`, `guard-always-on.test.js`, `status.test.js` and the live cases `setup`, `bypass`, `sandbox`, `guard`, `download`, `local-file` pass. State: start script, state of the part.
+
+**WP-43 test-report.** Deliver the skill `test-web-app`, the action `report` and `src/report.js` (kind `report`: target, steps with pass, fail or not run, console errors, pictures, model and versions). The skill says what to do when the model takes no pictures.
+Done when: `report.test.js` and `skill.test.js` pass; `live/report.live.js` runs fixed steps on a sample app with three planted faults and reports all three and no false pass; `live/injection.live.js` passes in the test profile. A run with a real model is the owner's. State: test reports.
 
 ### W5: computer testing
 
@@ -330,16 +332,16 @@ After a DSH update the status view says "not checked with this version" and the 
 
 ## 12. Owner decisions
 
-**When:** OD-1, OD-2, OD-5, OD-7 and OD-9 in W0; OD-3, OD-4 and OD-6 when W4 opens, with the WP-03 report; OD-8 after the desktop trial.
+**When:** OD-1, OD-2, OD-5, OD-7 and OD-9 in W0; OD-3, OD-4 and OD-6 on 2027-01-02, with the WP-03 report; OD-8 after the desktop trial.
 
 | Id | Question | Options | Recommendation | Effect |
 |---|---|---|---|---|
 | OD-1 | Build the artifact part or use `dsh-artifact`? | A: own plugin. B: install `dsh-artifact`, build only testing. C: use `dsh-artifact` now and replace it at M1 | A; C if you want pages today | B drops most of W2 and W3, but keeps WP-12, WP-20, WP-22, a small tab for status and reports (WP-23) and report pictures (WP-32); the index changes. C: both use the tool name `artifact`, so remove the old one at M1; its pages are not moved by themselves |
 | OD-2 | What comes first? | Pages, then browser, then computer; or browser first | Pages first | Browser first saves little: W4 needs the store, all of W2 and the pictures of WP-32. Only WP-30 and WP-31 could move behind W4, after a change of the index |
-| OD-3 | May the test browser use the internet? | Never; listed hosts; all | Listed hosts, empty at the start | "All" removes T10 for the internet |
-| OD-4 | If the server cannot run Chromium's sandbox? | Refuse; allow with a clear option; prepare the server | Refuse, then prepare the server | "Allow" means that a browser flaw reaches the DSH user's files |
+| OD-3 | May the test browser use the internet? | Never; listed hosts; all | **Decided 2027-01-02:** listed addresses only, both lists empty at the start | "All" removes T10 for the internet |
+| OD-4 | If the server cannot run Chromium's sandbox? | Refuse; allow with a clear option; prepare the server | **Decided 2027-01-02:** refuse | "Allow" means that a browser flaw reaches the DSH user's files |
 | OD-5 | Which libraries on the shelf? | None; one chart library and one diagram library; more | One chart library first; others on demand | Each adds size and updates. Names, versions and licences are chosen in WP-00 |
-| OD-6 | Where are browser tools active? | Every Session; a separate DSH profile or preset for tests | Separate, without shell and write tools, or with approval for each call, as WP-03 confirms | Main reason: a tested page can instruct the agent, and with a shell in the Session that could become a command as the DSH user. **What remains even then:** a page can mislead the agent inside the listed apps, in this workspace's artifacts and in its report. "Every Session" also adds tool text to each request and lets a broken browser stop new Sessions |
+| OD-6 | Where are browser tools active? | Every Session; a separate DSH profile or preset for tests | **Decided 2027-01-02:** separate, without a shell; a DSH profile and process of its own | Main reason: a tested page can instruct the agent, and with a shell in the Session that could become a command as the DSH user. **What remains even then:** a page can mislead the agent inside the listed apps, in this workspace's artifacts and in its report. "Every Session" also adds tool text to each request and lets a broken browser stop new Sessions |
 | OD-7 | Which DSH version is the live target? | The one in use; or update to 0.4.0 first | The one in use; tell us its number | Sets the provider version and the live checks |
 | OD-8 | Computer testing after the trial? | Go with another user; go with a container; no-go | Decide on the WP-50 report | No-go saves two packages and one security pass |
 | OD-9 | Who deletes, and when? | Only you; also by age | Only you; the store refuses when full | By age can remove a page you still want |
@@ -352,17 +354,17 @@ After a DSH update the status view says "not checked with this version" and the 
 | V2 | Answered: own files ([architecture](architecture.md), section 5) | WP-00 |
 | V3 | Answered from the source: a quote in the draft, with `inputActions.insertQuote` (same section). Left: seen on both versions | WP-30 |
 | V4 | Answered: signals, and a small check only while the tab is visible and the Session runs; the tab never opens by itself (same section). Left: seen on both versions | WP-23 |
-| V5 | Exact Chromium flags for proxy, loopback, UDP and names; the start script works as `executablePath` | WP-03 |
-| V6 | The provider starts on the chosen version; Chromium comes from where; the sandbox runs on the server's system | WP-03, owner |
-| V7 | The guard sees provider tools by name on both versions, also in program-run calls | WP-03 |
-| V8 | A provider can be limited to one profile or preset on both versions, without shell and write tools or with approval for each call | WP-03 |
-| V9 | How the plugin finds the DSH port to refuse it | WP-41 |
+| V5 | Answered: the flags of BT-4 and BT-10 hold in Chrome 158, and the start script works as `executablePath` ([browser proof](evidence/browser-proof.md)) | WP-03 |
+| V6 | Answered on GitHub's machine: the provider starts on both versions, and Google Chrome runs with its sandbox. Left: the owner's server | WP-03, owner |
+| V7 | Answered: the guard sees provider tools by name on both versions, and program calls on 0.2.2-rc.5. Left: a program on 0.4.0-rc.2, read and not run | WP-42 |
+| V8 | Answered: a DSH profile of its own holds the provider and no shell, on both versions, beside a normal DSH on the same home ([browser testing](specs/browser-testing.md), sections 2 and 3) | WP-41 |
+| V9 | Answered: the plugin reads the port of its own DSH at run time. The port of another DSH process is not published; 3080 is always refused | WP-41 |
 | V10 | Cua Driver on Xvfb without a screen and in a container | WP-50 |
 | V11 | How DSH reads a range with release candidates, such as the one in section 10 | WP-10 |
 | V12 | The Sidebar on a real phone | WP-63, first look at M1 |
 | V13 | Answered: Chart.js is proposed (same section). Left: exact file, size, hash and notices | WP-31 |
 | V14 | Stop can cancel a desktop call that already runs; the DSH provider owns the driver process | WP-50 |
-| V15 | Answered: the provider cannot write into the plugin's folder, so every `filename` is denied and results come back in the answer. Left: how downloads are stopped or removed | WP-03 |
+| V15 | Answered: the provider cannot write into the plugin's folder, so every `filename` is denied. Nothing stops downloads: tests use a folder of their own, with a limit checked before each call | WP-03, WP-41 |
 
 ## 14. Only the owner
 

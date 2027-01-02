@@ -1,0 +1,50 @@
+# The test profile of dsh-artifacts, for DSH 0.2.2-rc.5 and 0.4.0-rc.2 (docs/artifacts/specs/browser-testing.md, section 3).
+#
+# 1. Make the profile, once. The command replaces a profile of that name, with its plugins and settings:
+#      dsh tests --from-default-profile web --dump-config > /dev/null
+# 2. Add this plugin and, in the exact version of your DSH, the browser provider:
+#      dsh plugin --profile tests add <this plugin> @deepseek-ai/dsh-browser-use@<version> @deepseek-ai/dsh-experimental-browser-use-playwright-mcp@<version>
+# 3. Copy this file into the profile, and change the last row of the copy. Without DSH_HOME the folder is ~/.dsh:
+#      cp "${DSH_HOME:-$HOME/.dsh}/profiles/tests/node_modules/@fesmazz/dsh-artifacts/setup/tests-profile.patch.yml" "${DSH_HOME:-$HOME/.dsh}/profiles/tests/cordis.patch.yml"
+# 4. Make the test folder and start the profile there, beside your usual DSH:
+#      mkdir -m 700 ~/dsh-tests
+#      cd ~/dsh-tests && dsh tests --no-open --port 3081
+#
+# Do not add plugins with a shell, file or web tool to this profile.
+
+# Sessions and storage apart from your usual DSH: two processes must not share them.
+- id: session-persistence-jsonl
+  config: { root: !!js dshHomePath('sessions-tests') }
+- id: storage-json
+  config: { root: !!js dshHomePath('storages-tests') }
+# The one preset has no shell, file, web or subagent tool.
+- id: preset-standard
+  config:
+    id: standard
+    order: 1
+    plugins:
+      - id: persona
+        name: '@deepseek-ai/dsh-persona'
+        config: { prefix: 'You test web apps with the browser tools. You are powered by the {{model}} model.' }
+      - { id: tool-skill, name: '@deepseek-ai/dsh-tool-skill' }
+      - { id: tool-ask-user, name: '@deepseek-ai/dsh-tool-ask-user' }
+      - id: compaction
+        name: cordis:group
+        group: true
+        isolate: { compaction: true }
+        config:
+          - { id: compaction-basic, name: '@deepseek-ai/dsh-compaction-basic' }
+- { id: preset-ptc, disabled: true }
+- { id: preset-cordis, disabled: true }
+- { id: preset-minimal, disabled: true }
+# DSH 0.2.2-rc.5 does not have this one and only warns.
+- { id: preset-chat, disabled: true }
+- insert:
+    - { id: browser-use, name: '@deepseek-ai/dsh-browser-use' }
+    - id: browser-provider
+      name: '@deepseek-ai/dsh-experimental-browser-use-playwright-mcp'
+      config: { mode: launch, headless: true, executablePath: !!js "dshHomePath('dsh-artifacts', 'run', 'chromium')" }
+# allowedPorts: ports of apps on this computer. Never list the port of a DSH.
+# allowedHosts: other hosts, such as example.com or example.com:8443.
+- id: artifacts
+  config: { browser.enabled: true, browser.allowedPorts: [5173], browser.allowedHosts: [] }

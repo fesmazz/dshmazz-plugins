@@ -3,19 +3,34 @@
  * route `status` and the tab show it.
  */
 
-/** The states of the artifact part. The two other parts come in W4 and W5 and are off. */
+import { failure } from './codes.js'
+
+/** The states of the artifact part. Those of the browser part are in `launcher.js`; the computer part comes in W5 and is off. */
 export const ARTIFACT_STATES = Object.freeze(['on', 'off', 'name-taken', 'store-place-unsafe'])
 
-const LATER_PARTS = ['browser', 'computer']
-
 /**
- * @param {{config: Record<string, boolean|number>, warnings: string[]}} settings - of `readConfig`.
+ * @param {{config: Record<string, any>, warnings: string[]}} settings - of `readConfig`.
  */
 export function createStatus({ config, warnings }) {
   let artifacts = config['artifacts.enabled'] ? 'on' : 'off'
   const notes = [...warnings]
-  for (const part of LATER_PARTS) if (config[`${part}.enabled`]) notes.push(`${part}.enabled has no effect: this version of the plugin does not have that part yet.`)
+  if (config['computer.enabled']) notes.push('computer.enabled has no effect: this version of the plugin does not have that part yet.')
+  let browser
+  /** What the tab shows of the browser part: no path and no preview address. */
+  function browserView() {
+    if (!config['browser.enabled']) return { state: 'off', browser: null }
+    const { state, code, message, version } = browser?.state() ?? { state: 'refused', ...failure('browser-start-failed', { what: 'the plugin' }) }
+    return {
+      state,
+      browser: {
+        ...(code !== undefined && { code, message }), ...(version !== undefined && { version }),
+        allowedPorts: config['browser.allowedPorts'], allowedHosts: config['browser.allowedHosts'], decisions: browser?.decisions() ?? [],
+      },
+    }
+  }
   return {
+    /** The part of `createBrowserPart`, which is asked at each view. */
+    setBrowser(part) { browser = part },
     /** Set when the plugin starts. `note` is one line for the user. */
     setArtifacts(state, note) {
       if (!ARTIFACT_STATES.includes(state)) throw new TypeError(`unknown state "${state}"`)
@@ -28,8 +43,10 @@ export function createStatus({ config, warnings }) {
      */
     view(place) {
       const isUnsafe = artifacts === 'on' && place?.ok === false
+      const { state, browser: browserFacts } = browserView()
       return {
-        parts: { artifacts: isUnsafe ? 'store-place-unsafe' : artifacts, browser: 'off', computer: 'off' },
+        parts: { artifacts: isUnsafe ? 'store-place-unsafe' : artifacts, browser: state, computer: 'off' },
+        browser: browserFacts,
         /** The setting of the artifact part: `off` can also mean that DSH refused it. */
         isSwitchedOn: config['artifacts.enabled'],
         warnings: isUnsafe ? [...notes, place.message] : [...notes],
