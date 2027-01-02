@@ -11,12 +11,14 @@ Status: Draft for review (WP-00), 2027-01-01. [Index](README.md) · [Architectur
 | OD-5 | One chart library first; others on demand | Decided 2027-01-01; library proposed in DR-08 |
 | OD-7 | The live target is the DSH version in use | Decided 2027-01-01; the number is still to confirm |
 | OD-9 | Only the user deletes; a full store refuses | Decided 2027-01-01 |
-| OD-3, OD-4, OD-6 | Internet for the test browser; no Chromium sandbox; where browser tools are active | Open until W4 |
+| OD-3 | The test browser reaches only the addresses that the user lists; both lists are empty at the start | Decided 2027-01-02 |
+| OD-4 | Without Chromium's sandbox the browser part refuses; there is no setting against it | Decided 2027-01-02 |
+| OD-6 | Browser tools work only in a separate setup without a terminal | Decided 2027-01-02; built as a DSH profile of its own (DR-14) |
 | OD-8 | Computer testing after the trial | Open until the trial report |
 
 ## Design decisions
 
-Proposed with this packet. They hold when the reviews of WP-00 pass.
+DR-01 to DR-13 and DR-15 were proposed in WP-00. DR-14 is new text, and DR-16 to DR-18 are new, with WP-41; they hold when its review passes.
 
 | Id | Decision | Consequences |
 |---|---|---|
@@ -32,6 +34,9 @@ Proposed with this packet. They hold when the reviews of WP-00 pass.
 | DR-10 | The tab never opens by itself; a card in the chat opens it | The chat is never covered without a press |
 | DR-11 | Expected failures are answers with a code, not exceptions | The agent can react; the part never stops a Session |
 | DR-12 | Openness is stated, never implied: a way out is closed only with a recorded run for that engine | No page in an engine without a run; tab and guide name the open ways |
-| DR-13 | The guard denies every `filename` and every non-empty `paths` of the browser provider | No upload test in the first version; pictures come from tool results; the plugin has no folder for files of the test browser |
-| DR-14 | Test Sessions use an allow list and a mark that passes to children and to whoever receives their result (BT-22). Waits for OD-6 | A marked Session cannot go back to a shell; the user starts another Session for that |
-| DR-15 | The browser part fails closed: no sandbox, no filter, no run file or a linked output folder means no browser | Setup faults stop tests, never ordinary work |
+| DR-13 | The guard denies every `filename` and every non-empty `paths` of the browser provider | No upload test in the first version; pictures reach a report from the provider's own folder, by the image rules AS-1 to AS-5; the plugin has no folder for files of the test browser |
+| DR-14 | Tests run in a DSH profile and process of their own; there the guard holds every call to one list (BT-22). In place of a mark on single Sessions | Nothing has to follow children, programs or results. The user starts a second DSH on another port; its Sessions and storage are kept apart; to write code the user goes back to the usual DSH |
+| DR-15 | The browser part fails closed: no sandbox, no filter, no start script, a linked output folder or an unknown DSH port means no browser | Setup faults stop tests, never ordinary work |
+| DR-16 | Tests use a folder of their own, because nothing switches downloads off (BT-32, BT-33) | Files named by a tested page never land in a project. An artifact made in a project folder cannot be previewed by a test (TL-2) |
+| DR-17 | The switch in one of DSH's own profiles does not start the browser part (BT-31) | A mistake in the settings takes no tool from the normal Sessions |
+| DR-18 | Linux only, and a self-check at each start | The status says before the first test whether browser and sandbox work |

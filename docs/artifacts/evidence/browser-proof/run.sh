@@ -3,8 +3,8 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd); version=$1; work=$2; browser=$3
 [ ! -e "$work" ] || { echo "work folder exists" >&2; exit 2; }
-mkdir -p "$work/home/profiles/web/node_modules/probe-browser"; work=$(cd "$work" && pwd)
-modules="$here/$version/node_modules"; profile="$work/home/profiles/web"
+mkdir -p "$work/dsh-home/profiles/web/node_modules/probe-browser"; work=$(cd "$work" && pwd)
+modules="$here/$version/node_modules"; profile="$work/dsh-home/profiles/web"
 ln -s "$modules/@deepseek-ai" "$profile/node_modules/@deepseek-ai"
 cp "$here"/plugin/{index.js,package.json} "$profile/node_modules/probe-browser/"
 sed "s#__PROOF__#$work#" "$here/launcher.sh" > "$work/launcher.sh"; chmod 700 "$work/launcher.sh"
@@ -16,7 +16,7 @@ if [ -n "${PROOF_SUDO:-}" ]; then
   sudo -n tcpdump -lnn -i any 'udp port 53 or udp port 5353 or net 192.0.2.0/24' > "$work/packets.txt" 2> "$work/tcpdump.err" &
   sleep 1
 fi
-DSH_HOME="$work/home" PROOF="$work" timeout 480 "$here/$version/node_modules/.bin/dsh" --profile web --no-open --port "${PROOF_PORT:-39117}" > "$work/dsh.log" 2>&1 &
+DSH_HOME="$work/dsh-home" PROOF="$work" timeout 480 "$here/$version/node_modules/.bin/dsh" --profile web --no-open --port "${PROOF_PORT:-39117}" > "$work/dsh.log" 2>&1 &
 dsh=$!
 for _ in $(seq 1 470); do [ -e "$work/done" ] && break; kill -0 $dsh 2>/dev/null || break; sleep 1; done
 kill $dsh 2>/dev/null || true; wait $dsh 2>/dev/null || true

@@ -2,7 +2,7 @@
 
 Status: Draft for review (WP-00), 2027-01-01. [Index](README.md) · [Plan](plan.md) · [Decisions](decisions.md) · [Threat model](threat-model.md)
 
-Specifications: [store and tool](specs/store-and-tool.md) · [page and tab](specs/page-and-tab.md) · [browser testing](specs/browser-testing.md) (draft) · [computer testing](specs/computer-testing.md) (draft).
+Specifications: [store and tool](specs/store-and-tool.md) · [page and tab](specs/page-and-tab.md) · [browser testing](specs/browser-testing.md) · [computer testing](specs/computer-testing.md) (draft).
 Where a specification and the plan differ, the specification wins. Section 8 lists what changed since the first text of the plan.
 
 Sources are cited as `deepseek-harness@<version> <path>`. "Both versions" means 0.2.2-rc.5 and 0.4.0-rc.2. `Verify` marks a fact that is not confirmed yet.
@@ -29,13 +29,13 @@ One owner for each responsibility. Files are under `plugins/dsh-artifacts/`.
 | Id | Component | Files | Responsibility | May use |
 |---|---|---|---|---|
 | C1 | Store | `src/store.js`, `src/store-fs.js` | Artifacts and versions on disk; the only writer of them | C11; `node:fs` in `store-fs.js` only |
-| C2 | Tool | `src/tool.js`, `src/skill.js` | `artifact`: `create`, `update`, `read`, `list`; the skill `write-artifact`, which is text only | C1, C11; C6 in W4, for the preview address |
+| C2 | Tool | `src/tool.js`, `src/skill.js` | `artifact`: `create`, `update`, `read`, `list`; the skill `write-artifact`, which is text only. W4, test profile only: `preview` and `report` | C1, C11; in W4 C6 for the preview address and C9 for the report, handed in by `index.js` |
 | C3 | Page builder | `src/page.js`, `src/page-scripts.js`, `src/shelf.js`, `shelf/` | Turns a version into the safe document, with the two scripts that report page errors; holds the policy text and the list of browser engines that passed the frame proof | Pure; reads `shelf/` only |
 | C4 | Routes | `src/routes.js` | `/api/dsh-artifacts/*` | C1, C3, C11 |
 | C5 | Tab and chat card | `client.js` | What the user sees and presses | C4 over HTTP, DSH slots |
 | C6 | Preview server (W4) | `src/preview-server.js` | Gives versions to the test browser on loopback | C1, C3 |
 | C7 | Network filter (W4) | `src/net-rules.js`, `src/proxy.js` | The only way out for the test browser | C11 |
-| C8 | Launcher and guard (W4) | `src/launcher.js`, `src/guard.js` | Starts Chromium; refuses unsafe provider calls | C6, C7, C11 |
+| C8 | Launcher and guard (W4) | `src/launcher.js`, `src/guard.js`, `setup/` | Starts and stops the browser part and writes the start script of Chromium; holds all tool calls of a test process to a fixed list; the file for the test profile | C6, C7, C11 |
 | C9 | Test skill and report (W4) | `src/skill.js`, `src/report.js` | Steps for the agent; the result saved as an artifact | C1 |
 | C10 | Desktop lease (W5) | `src/lease.js` | One Session at a time, time limit, stop | C11 |
 | C11 | Settings, shapes and checks | `src/config.js`, `src/codes.js`, `src/model.js`, `src/result.js`, `src/status.js` | Options, error codes, shapes of artifact, error and report, shape of an answer, state of each part | none |
@@ -61,7 +61,7 @@ Rendered pictures, light and dark, are in [`diagrams/svg/`](diagrams/svg/). `dia
 
 **An error, from page to agent (W3).** A small script in the inner frame reports errors to the outer document, which passes them to the tab. The user presses "Review errors", sees the exact text and then presses "Add to message". The text goes into the message box as a quote. The agent gets it only when the user sends the message.
 
-**A test (W4).** See [browser testing](specs/browser-testing.md). C6 serves the same document as C4, so a test sees what the user sees.
+**A test (W4).** The user starts a second DSH process with a profile of its own, without a shell, in a folder for tests. See [browser testing](specs/browser-testing.md). C6 serves the same document as C4, so a test sees what the user sees.
 
 ## 4. Trust boundaries
 
@@ -72,7 +72,7 @@ The ids are those of the [threat model](threat-model.md), section 3, which owns 
 | B1 | Page code and the viewer's browser | Two frames without `allow-same-origin`; closed policy; no page in an engine without a passed proof | page-and-tab PG, EN |
 | B2 | Agent's tool call and the store | Own workspace only; ids from the plugin; no delete | store-and-tool TL, ST |
 | B3 | Requests and the routes | DSH cookie, own `Origin` check, JSON-only bodies | page-and-tab RT |
-| B4 | Tested page and the test browser, host and network | Filter with default deny, guard | browser-testing |
+| B4 | Tested page and the test browser, host and network | Filter with default deny, guard, browser with its own sandbox | browser-testing |
 | B5 | Page output and the model | Errors only on the user's acts; stored text marked as data | page-and-tab ER, store-and-tool TL-14 |
 | B6 | Local processes and preview server or filter | Loopback, random path | page-and-tab PV, browser-testing |
 | B7 | Operated desktop and the DSH user | Separate user or container | computer-testing |
@@ -151,6 +151,7 @@ For a later diagram library: Mermaid 13.0.0 (MIT, 16.7 MB, many packages) or nom
 | Tool name `artifact` taken | The artifact part is off and says so | Remove the other plugin |
 | Store folder unsafe or missing | The part is off and says why; DSH still starts | Fix the folder |
 | Browser engine without proof | No page; source and download stay | Run the frame proof, add the engine |
+| Browser part cannot start: no browser, no sandbox, no test folder, wrong profile | It is `refused` with a code and the next step; browser calls are denied; artifacts work | Follow the message, then reload the plugin |
 | Plugin removed | Files stay; nothing else depends on them | Delete the folder by hand |
 
 `apply` never throws for one of these. A fault in one part never stops a Session or another part.
@@ -175,7 +176,7 @@ Community: `lib/store.js` of `dsh-artifact` 0.8.1. Details of C1 and C5 state ar
 | Open tab and layout | DSH right Sidebar | C5 registers | `dsh.sidebar-right.v1.<sessionId>` | none |
 | Library files and hashes | `shelf/manifest.json` | C3 | none | none |
 | Test reports | C1, kind `report` | C9 through C1 | none | none |
-| Preview address, filter port, allowed hosts, files of the test browser, browser, desktop lease | as in [plan](plan.md) section 6 and the two drafts | as there | as there | none |
+| Preview address, filter port, start script, test folder, browser, desktop lease | as in [browser testing](specs/browser-testing.md) section 13, [plan](plan.md) section 6 and the draft on computer testing | as there | as there | none |
 
 ## 8. Changes since the first text of the plan
 
@@ -189,9 +190,12 @@ The plan is corrected in place and says the same.
 | Tab only (WP-23) | Also a card in the chat | The way to open the tab |
 | Workspace of a Session | The directory in the Session **header**, not the current one | An agent can change the current directory (`packages/session/working-directory`), which would widen its own scope |
 | Folder `run/files/` for files of the test browser (T9) | No such folder; every `filename` and every non-empty `paths` is denied | The provider cannot write there ([browser proof](evidence/browser-proof.md)) |
+| Test Sessions marked after the first browser call; the mark travels to children and results (BT-22) | A profile and process of its own, in which every call is held to one list | The mark needed to follow every result; a whole process needs nothing to follow |
+| A run file beside the start script | The script holds the values | One file less to check |
+| Browser tests in the workspace of the project | Only in a folder for tests | Downloads cannot be switched off |
 
 DSH exact routes take no path parameters (`packages/client/connection/src/rpc-host.ts`, `registerFetchRoute`), so ids travel in the query.
 
 ## 9. Carried open points
 
-V1 (WP-02, and the owner for Safari) · V5, V6, V15 (WP-03, WP-42) · V7 is answered except program calls on 0.4.0-rc.2 · V8 is answered except the preset (WP-42) · V9 (WP-41) · V10, V14 (WP-50) · V11 (WP-10) · V12 (M1, WP-63).
+V1 (WP-02, and the owner for Safari) · V5, V8, V9 and V15 are answered ([browser testing](specs/browser-testing.md), section 2) · V6: the owner's server · V7 is answered; a program on 0.4.0-rc.2 is read, not run (WP-42) · V10, V14 (WP-50) · V11 (WP-10) · V12 (M1, WP-63).
