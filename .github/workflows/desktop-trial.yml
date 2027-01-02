@@ -1,0 +1,51 @@
+# Desktop trial (WP-50): does Cua Driver work on a screen without a monitor, apart from DSH?
+# Runs only on a push to the branch proof/desktop. Reads the repository, uses no secrets of its owner.
+name: desktop-trial
+on:
+  push:
+    branches: [proof/desktop]
+permissions:
+  contents: read
+concurrency:
+  group: desktop-trial
+  cancel-in-progress: true
+jobs:
+  trial:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix: { version: [0.2.2-rc.5, 0.4.0-rc.2] }
+    env: { T: docs/artifacts/evidence/desktop-trial }
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with: { node-version: 24, package-manager-cache: false }
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: docs/artifacts/evidence/desktop-trial/dsh-${{ matrix.version }}
+      # Electron needs its own install step, which fetches the program.
+      - run: npm ci --ignore-scripts --no-audit --no-fund && node node_modules/electron/install.js
+        working-directory: docs/artifacts/evidence/desktop-trial/electron
+      - env: { GH_TOKEN: '${{ github.token }}' }
+        run: set -o pipefail; $T/setup.sh "$PWD" ${{ matrix.version }} 2>&1 | tee "$RUNNER_TEMP/out.txt"
+      - run: $T/as-dsh.sh podman build -q -t desk-trial - < $T/Containerfile 2>&1 | tail -5 | sed 's/^/NOTE | setup | container | /' | tee -a "$RUNNER_TEMP/out.txt"
+      - run: $T/as-dsh.sh /opt/trial/repo/$T/rights.sh 2>&1 | tee -a "$RUNNER_TEMP/out.txt"
+      - run: |
+          for way in user box; do
+            out=/srv/$([ $way = user ] && echo desk || echo box)-out
+            $T/as-dsh.sh mkdir -p /home/dshuser/work-$way
+            $T/as-dsh.sh timeout -k 10 270 "$(command -v node)" /opt/trial/repo/$T/trial.mjs /opt/trial/repo/$T/dsh-${{ matrix.version }} /home/dshuser/work-$way $way $out 2>&1 | tee -a "$RUNNER_TEMP/out.txt"
+            sudo pkill -x cua-driver; sudo pkill -x Xvfb; sleep 1
+          done; true
+      - if: always()
+        run: |
+          cd "$RUNNER_TEMP" && [ -f out.txt ] || exit 0
+          split -C 3500 out.txt part.
+          for f in part.*; do awk '{gsub(/%/,"%25"); printf "%s%%0A", $0}' "$f" | sed "s/^/::notice title=trial-${{ matrix.version }}::/"; echo; done
+      - if: always()
+        run: |
+          for f in /home/dshuser/work-user/gtk.png /home/dshuser/work-user/electron.png /home/dshuser/work-box/electron.png; do
+            sudo test -f $f && echo "::notice title=picture $f::$(sudo base64 -w0 $f | head -c 60000)"
+          done; true
+      - run: "! grep -E '^CASE.*[|] FAIL [|]' \"$RUNNER_TEMP/out.txt\" && [ $(grep -c '^SUMMARY' \"$RUNNER_TEMP/out.txt\") = 2 ]"

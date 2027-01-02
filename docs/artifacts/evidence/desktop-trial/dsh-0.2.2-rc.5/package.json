@@ -1,0 +1,9 @@
+{
+ "name": "desktop-trial-dsh-0.2.2-rc.5",
+ "private": true,
+ "dependencies": {
+  "@deepseek-ai/dsh": "0.2.2-rc.5",
+  "@deepseek-ai/dsh-computer-use": "0.2.2-rc.5",
+  "@deepseek-ai/dsh-experimental-computer-use-cua-driver-mcp": "0.2.2-rc.5"
+ }
+}

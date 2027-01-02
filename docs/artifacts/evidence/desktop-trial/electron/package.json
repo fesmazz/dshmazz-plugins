@@ -1,0 +1,6 @@
+{
+ "name": "desktop-trial-electron",
+ "private": true,
+ "main": "main.js",
+ "dependencies": { "electron": "45.8.3" }
+}
