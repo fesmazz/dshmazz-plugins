@@ -1,0 +1,63 @@
+# Browser proof of the artifacts plugin (WP-03, and WP-02 in Chrome and Firefox).
+# Runs only on a push to the branch proof/browser. Reads the repository, uses no secrets.
+name: browser-proof
+on:
+  push:
+    branches: [proof/browser]
+permissions:
+  contents: read
+concurrency:
+  group: browser-proof
+  cancel-in-progress: true
+defaults:
+  run:
+    working-directory: docs/artifacts/evidence/browser-proof
+jobs:
+  sandbox:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with: { persist-credentials: false }
+      - run: |
+          set -o pipefail
+          list=(/opt/google/chrome/chrome); c=$(readlink -f "$(command -v chromium || command -v chromium-browser || true)"); [ -z "$c" ] || list+=("$c")
+          ./sandbox.sh "${list[@]}" | tee out.txt
+      - if: always()
+        run: 'awk ''{gsub(/%/,"%25"); printf "%s%%0A", $0}'' out.txt | cut -c1-3900 | sed "s/^/::notice title=sandbox::/"'
+  frames:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix: { browser: [chrome, firefox] }
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with: { node-version: 24, package-manager-cache: false }
+      - run: |
+          set -o pipefail
+          case ${{ matrix.browser }} in chrome) b=/opt/google/chrome/chrome;; *) b=$(readlink -f "$(command -v firefox)");; esac
+          "$b" --version; ./frames.sh ${{ matrix.browser }} "$b" | tee out.txt
+      - if: always()
+        run: 'awk ''{gsub(/%/,"%25"); printf "%s%%0A", $0}'' out.txt | cut -c1-3900 | sed "s/^/::notice title=frames-${{ matrix.browser }}::/"'
+  dsh:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix: { version: [0.2.2-rc.5, 0.4.0-rc.2] }
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with: { node-version: 24, package-manager-cache: false }
+      - run: cd dsh-${{ matrix.version }} && npm ci --ignore-scripts --no-audit --no-fund
+      - run: command -v tcpdump || (sudo apt-get update -q && sudo apt-get install -yq tcpdump)
+      - env: { PROOF_SUDO: '1' }
+        run: |
+          set -o pipefail
+          ./run.sh dsh-${{ matrix.version }} "$RUNNER_TEMP/proof" /opt/google/chrome/chrome | tee out.txt
+      - if: always()
+        run: 'split -C 3500 out.txt part. ; for f in part.*; do awk ''{gsub(/%/,"%25"); printf "%s%%0A", $0}'' "$f" | sed "s/^/::notice title=dsh-${{ matrix.version }}::/"; echo; done'

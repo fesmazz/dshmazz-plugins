@@ -1,0 +1,31 @@
+#!/bin/sh
+# Measuring version of the launcher (BT-2 to BT-4, BT-10). The browser provider of DSH starts it
+# in place of Chromium. $PROOF is written in by run.sh; the file "mode" there picks the variant:
+#   control  the provider's own flags, only --no-sandbox removed
+#   held     the rules of the specification
+#   held-pref  the same, and the browser profile asks for no downloads
+PROOF=__PROOF__
+MODE=$(cat "$PROOF/mode"); FILTER=$(cat "$PROOF/filter-port"); BROWSER=$(cat "$PROOF/browser")
+data=
+n=$#
+while [ "$n" -gt 0 ]; do
+  a=$1; shift; n=$((n-1))
+  case $a in
+    --no-sandbox|--disable-setuid-sandbox|--disable-seccomp*|--disable-namespace-sandbox) continue ;;
+    --proxy-*|--host-resolver-rules*|--host-rules*|--remote-debugging-port*|--disable-web-security|--allow-file-access*) continue ;;
+    --user-data-dir=*) data=${a#*=} ;;
+  esac
+  set -- "$@" "$a"
+done
+if [ "$MODE" != control ]; then
+  set -- "--proxy-server=http://127.0.0.1:$FILTER" '--proxy-bypass-list=<-loopback>' \
+    '--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1' \
+    --force-webrtc-ip-handling-policy=disable_non_proxied_udp --webrtc-ip-handling-policy=disable_non_proxied_udp \
+    --disable-quic "$@"
+fi
+if [ "$MODE" = held-pref ] && [ -n "$data" ]; then
+  mkdir -p "$data/Default"
+  echo '{"download_restrictions":3,"download":{"prompt_for_download":false}}' > "$data/Default/Preferences"
+fi
+mkdir -p "$PROOF/browser-home"
+exec env -i PATH=/usr/bin:/bin HOME="$PROOF/browser-home" LANG=C.UTF-8 "$BROWSER" "$@"
