@@ -11,7 +11,7 @@ sha=120cd7f40340c5e012422aca393932767e228c224dd8b9df2124ca29c5e48226
 
 sudo apt-get update -q > /dev/null
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends xvfb dbus-x11 at-spi2-core openbox \
-  python3-gi gir1.2-gtk-3.0 libxi6 libxtst6 gsettings-desktop-schemas podman uidmap > /dev/null
+  python3-gi python3-gi-cairo gir1.2-gtk-3.0 libxi6 libxtst6 gsettings-desktop-schemas podman uidmap > /dev/null
 
 echo "== Cua Driver $driver"
 name=cua-driver-rs-$driver-linux-x86_64-binary.tar.gz tag=cua-driver-rs-v$driver
@@ -31,6 +31,16 @@ sudo mkdir -p /opt/trial/repo/docs/artifacts/evidence /opt/trial/repo/plugins
 sudo cp -r "$here" /opt/trial/repo/docs/artifacts/evidence/
 sudo cp -r "$repo/plugins/dsh-artifacts" /opt/trial/repo/plugins/
 sudo chown -R root:root /opt/trial && sudo chmod -R go-w,a+rX /opt/trial
+
+# As Ubuntu does for its own browsers: this one program may make user namespaces, which Chromium's sandbox needs.
+sudo tee /etc/apparmor.d/trial-electron > /dev/null <<'P'
+abi <abi/4.0>,
+include <tunables/global>
+profile trial-electron /opt/trial/electron/node_modules/electron/dist/electron flags=(unconfined) {
+  userns,
+}
+P
+sudo apparmor_parser -r /etc/apparmor.d/trial-electron
 
 sudo useradd -m desk && sudo useradd -m dshuser && sudo chmod 700 /home/dshuser /home/desk
 sudo install -m 755 "$here/desk-enter.sh" /usr/local/sbin/desk-enter

@@ -78,7 +78,7 @@ async function drive(desk, app, title, round) {
     const worked = []
     for (const [name, place] of tries) {
       if ('x' in place && !Number.isFinite(place.x)) { note(`${app}: ${what}`, 'no frame for a point'); continue }
-      if (place.element_token !== undefined) { const fresh = (await look()).elements.find((entry) => nameOf(entry).startsWith(nameOf(element).slice(0, 12)) && entry.role === element.role); place.element_token = fresh?.element_token ?? place.element_token }
+      if (place.element_token !== undefined) { const fresh = (await look()).elements.find((entry) => entry.role === element.role && (entry.label ?? '') === (element.label ?? '')); place.element_token = fresh?.element_token ?? place.element_token }
       const before = seen()
       const answer = await desk(tool, { ...target, ...more, ...place })
       const isSeen = await until(() => seen() > before, 1500)
@@ -115,8 +115,7 @@ async function clean_stop(dsh, name) {
   const isGone = await until(() => leftovers().length === 0, 12_000)
   check(name, before > 0 && isGone, `${before} processes before; after ${Date.now() - began} ms: ${leftovers().join('; ') || 'none'}`)
   note(`${name}, time`, `${Date.now() - began} ms`)
-  if (!isGone) return false
-  return true
+  return isGone
 }
 
 try {
@@ -172,7 +171,9 @@ try {
   // And the hard way: the end of DSH during a call.
   const running = desk('drag', drag).catch((error) => error)
   await wait(1500)
+  const ending = Date.now()
   await clean_stop(dsh, 'V14: the end of DSH during a call ends the desktop too')
+  check('V14: and that within 3 seconds, not at the end of the call', Date.now() - ending < 3000, `${Date.now() - ending} ms`)
   const last = moves(); await wait(1500)
   check('V14: no move comes after that', moves() === last, `${last} then ${moves()}`)
   await Promise.race([running, wait(100)])

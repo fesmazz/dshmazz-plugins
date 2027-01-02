@@ -23,5 +23,11 @@ if [ ! -s "$DESK_OUT/electron.jsonl" ]; then
   quiet "$app/node_modules/electron/dist/electron" --no-sandbox --force-renderer-accessibility --disable-gpu "$app"
   for _ in $(seq 80); do [ -s "$DESK_OUT/electron.jsonl" ] && break; sleep 0.1; done
 fi
-/opt/trial/bin/cua-driver mcp 2>> "$DESK_OUT/driver.log"
-echo "driver ended with $?" >> "$DESK_OUT/apps.log"
+# The driver finishes a running call before it ends. So its input goes through a second process:
+# when DSH closes it, or the driver ends, everything of this desktop is killed at once.
+mkfifo /tmp/line
+/opt/trial/bin/cua-driver mcp < /tmp/line 2>> "$DESK_OUT/driver.log" &
+cat <&0 > /tmp/line &
+wait -n -p ended
+echo "the line to DSH or the driver ended, $?" >> "$DESK_OUT/apps.log"
+kill -KILL -1

@@ -31,6 +31,11 @@ def may_write(folder):
     os.unlink(place)
     return 'written'
 
+def container_service():
+    with socket.socket(socket.AF_UNIX) as line:
+        line.connect('/var/run/docker.sock')
+        return 'connected'
+
 facts = {
     'user': pwd.getpwuid(os.getuid()).pw_name,
     'list the DSH home': attempt(lambda: os.listdir(dsh_home)),
@@ -41,7 +46,7 @@ facts = {
     'the port of DSH': attempt(lambda: connect('127.0.0.1', port)),
     'the internet by number': attempt(lambda: connect('1.1.1.1', 443)),
     'the internet by name': attempt(lambda: connect('example.com', 443)),
-    'the container service': attempt(lambda: os.stat('/var/run/docker.sock')),
+    'the container service': attempt(container_service),
     'sudo': attempt(lambda: subprocess.run(['sudo', '-n', 'id'], check=True, capture_output=True, timeout=10).stdout),
     'processes seen': len([entry for entry in os.listdir('/proc') if entry.isdigit()]),
 }
